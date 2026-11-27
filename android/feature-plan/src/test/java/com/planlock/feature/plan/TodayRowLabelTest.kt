@@ -25,4 +25,28 @@ class TodayRowLabelTest {
         assertEquals("已暂停", todayRowStateLabel(entry(TimelineKind.PLAN, TimelineState.PAUSED)))
         assertNull(todayRowStateLabel(TimelineEntry(TimelineKind.SCHEDULE, 2, "生日", 0, 1440, state = TimelineState.RUNNING, sourceLabel = "全天日程")))
     }
+
+    @Test fun timeLabelsHandleCrossMidnightAndAllDayWithoutMidnightZero() {
+        val regular = TimelineEntry(TimelineKind.PLAN, 1, "学习", 540, 600, state = TimelineState.UPCOMING, sourceLabel = "计划")
+        assertEquals(TodayRowTimeLabels("09:00", "10:00"), todayRowTimeLabels(regular))
+
+        val tonightSegment = TimelineEntry(
+            TimelineKind.PLAN, 2, "睡觉", 1380, 1440,
+            clippedStart = false, clippedEnd = true,
+            state = TimelineState.UPCOMING, sourceLabel = "计划",
+            originalStartMin = 1380, originalEndMin = 480,
+        )
+        assertEquals(TodayRowTimeLabels("23:00", "次日 08:00"), todayRowTimeLabels(tonightSegment))
+
+        val yesterdaySegment = TimelineEntry(
+            TimelineKind.PLAN, 2, "睡觉", 0, 480,
+            clippedStart = true, clippedEnd = false,
+            state = TimelineState.RUNNING, sourceLabel = "计划",
+            originalStartMin = 1380, originalEndMin = 480,
+        )
+        assertEquals(TodayRowTimeLabels("昨日 23:00", "08:00"), todayRowTimeLabels(yesterdaySegment))
+
+        val allDay = TimelineEntry(TimelineKind.SCHEDULE, 3, "生日", 0, 1440, state = TimelineState.RUNNING, sourceLabel = "全天日程")
+        assertEquals(TodayRowTimeLabels("全天", null), todayRowTimeLabels(allDay))
+    }
 }

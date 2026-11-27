@@ -1,6 +1,7 @@
 package com.planlock.feature.plan
 
 import com.planlock.app.record.TimelineEntry
+import com.planlock.app.record.entity.PlanSnapshotEntity
 import com.planlock.app.record.entity.ScheduleSnapshotEntity
 import com.planlock.app.record.TimelineKind
 import com.planlock.app.record.TimelineState
@@ -103,5 +104,96 @@ class TodayAllDayTest {
         assertEquals("日程", todayRowStatus(birthday))
         assertEquals("计划 · 进行中", todayRowStatus(timed(10, "Run", 900, 960, TimelineState.RUNNING)))
         assertEquals("日程 · 待开始", todayRowStatus(timed(11, "会议", 1000, 1060, TimelineState.UPCOMING, TimelineKind.SCHEDULE)))
+    }
+
+    // BUG-148：跨午夜计划在日晷保留双段弧，但在今日列表 / 计数 / 简报归并为 1 条且还原完整起止
+    @Test fun crossMidnightPlanMergesIntoSingleListEntryAndKeepsDualDialArcs() {
+        val sleep = PlanSnapshotEntity(
+            id = 22,
+            userId = 1,
+            name = "睡觉",
+            type = "sleep",
+            startTime = "23:00",
+            endTime = "08:00",
+            repeatRule = "{\"type\":\"daily\"}",
+            color = null,
+            icon = null,
+            remindAdvanceMin = 15,
+            remindMethods = null,
+            status = 1,
+            version = 0,
+        )
+        val study = PlanSnapshotEntity(
+            id = 23,
+            userId = 1,
+            name = "上午学习",
+            type = "study",
+            startTime = "09:00",
+            endTime = "10:00",
+            repeatRule = "{\"type\":\"daily\"}",
+            color = null,
+            icon = null,
+            remindAdvanceMin = 15,
+            remindMethods = null,
+            status = 1,
+            version = 0,
+        )
+
+        // 00:50：昨日延续段 RUNNING，今晚新开段 UPCOMING -> 合并为 1 条 RUNNING，放在首位（正在进行）
+        val earlyEntries = todayTimeline(date, listOf(sleep, study), emptyList(), 50)
+        assertEquals(2, earlyEntries.count { it.id == 22L })
+        assertEquals(3, todayDialLayers(earlyEntries).arcs.size)
+        val earlyList = todayListEntries(earlyEntries)
+        assertEquals(listOf("睡觉", "上午学习"), earlyList.map { it.title })
+        val mergedEarly = earlyList.first()
+        assertEquals(TimelineState.RUNNING, mergedEarly.state)
+        assertEquals(1380, mergedEarly.originalStartMin)
+        assertEquals(480, mergedEarly.originalEndMin)
+        assertFalse(mergedEarly.clippedStart)
+        assertTrue(mergedEarly.clippedEnd)
+        assertEquals(TodayRowTimeLabels("23:00", "次日 08:00"), todayRowTimeLabels(mergedEarly))
+        assertEquals("正在进行「睡觉」，专心就好。", todayBriefLine(earlyList, isToday = true))
+
+        // 10:00：昨日延续段 ENDED，今晚新开段 UPCOMING -> 合并为 1 条 UPCOMING，落在今晚 23:00 位置
+        val morningEntries = todayTimeline(date, listOf(sleep, study), emptyList(), 600)
+        val morningList = todayListEntries(morningEntries)
+        assertEquals(listOf("上午学习", "睡觉"), morningList.map { it.title })
+        assertEquals(TimelineState.UPCOMING, morningList.last().state)
+        assertEquals("下一项 23:00「睡觉」。", todayBriefLine(morningList, isToday = true))
+
+        // 23:30 且今晚已提前结束 -> 合并为 1 条 ENDED，保留 occurrenceEnded=true
+        val endedTonight = sleep.copy(endedOccurrenceDate = date)
+        val endedEntries = todayTimeline(date, listOf(endedTonight), emptyList(), 1410)
+        val endedList = todayListEntries(endedEntries)
+        assertEquals(1, endedList.size)
+        assertEquals(TimelineState.ENDED, endedList.single().state)
+        assertTrue(endedList.single().occurrenceEnded)
+        assertEquals("计划 · 今天已结束", todayRowStatus(endedList.single()))
+    }
+
+    @Test fun todayListEntriesRespectsStatePriorityAndPreservesSingleSidedCrossMidnight() {
+        val yesterdayPaused = TimelineEntry(
+            TimelineKind.PLAN, 1, "跨夜A", 0, 360,
+            clippedStart = true, clippedEnd = false,
+            state = TimelineState.PAUSED, sourceLabel = "计划",
+            originalStartMin = 1380, originalEndMin = 360,
+        )
+        val tonightEnded = TimelineEntry(
+            TimelineKind.PLAN, 1, "跨夜A", 1380, 1440,
+            clippedStart = false, clippedEnd = true,
+            state = TimelineState.ENDED, sourceLabel = "计划",
+            originalStartMin = 1380, originalEndMin = 360,
+        )
+        val singleTail = TimelineEntry(
+            TimelineKind.SCHEDULE, 9, "单边跨夜日程", 0, 120,
+            clippedStart = true, clippedEnd = false,
+            state = TimelineState.ENDED, sourceLabel = "日程",
+            originalStartMin = 1350, originalEndMin = 120,
+        )
+        val merged = todayListEntries(listOf(yesterdayPaused, singleTail, tonightEnded))
+        assertEquals(2, merged.size)
+        assertEquals(TimelineState.PAUSED, merged[0].state)
+        assertEquals(TodayRowTimeLabels("23:00", "次日 06:00"), todayRowTimeLabels(merged[0]))
+        assertEquals(TodayRowTimeLabels("昨日 22:30", "02:00"), todayRowTimeLabels(merged[1]))
     }
 }

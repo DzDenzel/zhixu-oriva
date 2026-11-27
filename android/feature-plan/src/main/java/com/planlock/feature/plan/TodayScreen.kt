@@ -450,6 +450,7 @@ private fun TodayOverviewContent(
 ) {
     val isToday = model.selectedKey == model.todayKey
     val entries = model.timeline
+    val listEntries = remember(entries) { todayListEntries(entries) }
     val typeOf: (TimelineEntry) -> String? = { e ->
         if (e.kind == TimelineKind.PLAN) model.plans.firstOrNull { it.id == e.id }?.type else null
     }
@@ -462,7 +463,7 @@ private fun TodayOverviewContent(
             TodayHeader(model.clock, syncStatus, actions.onCreate)
         }
         item {
-            AssistantBrief(entries, isToday, model.weather, actions.onAsk, actions.onWeatherInfo)
+            AssistantBrief(listEntries, isToday, model.weather, actions.onAsk, actions.onWeatherInfo)
         }
         item {
             // 日晷：今日页的主角。弧段按类别着色，进行中为朱色加粗。
@@ -500,7 +501,7 @@ private fun TodayOverviewContent(
                                 style = V2Tokens.numeralLarge.themed().copy(fontSize = dialSp(38f), lineHeight = dialSp(44f)), color = InkTone.text)
                         }
                         // v4.3（审查 U7g）：没有安排时盘内直接说一句，而不是只留空盘
-                        Text(if (entries.isNotEmpty()) "${entries.size} 项安排" else if (isToday) "今日无事" else "这天无事",
+                        Text(if (listEntries.isNotEmpty()) "${listEntries.size} 项安排" else if (isToday) "今日无事" else "这天无事",
                             style = InkText.caption.copy(fontSize = dialSp(12f), lineHeight = dialSp(16f)), color = InkTone.soft)
                     }
                 }
@@ -523,9 +524,9 @@ private fun TodayOverviewContent(
                 model.active?.let { plan -> NowStrip(plan, model.nowMinutes) { actions.onPause(plan) } }
             }
         }
-        if (entries.isNotEmpty()) {
+        if (listEntries.isNotEmpty()) {
             item { Spacer(Modifier.height(12.dp)) }
-            itemsIndexed(entries, key = { _, entry -> "entry-${entry.kind}-${entry.id}-${entry.startMin}" }) { index, entry ->
+            itemsIndexed(listEntries, key = { _, entry -> "entry-${entry.kind}-${entry.id}-${entry.startMin}" }) { index, entry ->
                 TimelineRow(entry, entryHue(entry, typeOf(entry)), todayRowKind(entry, typeOf(entry)), Modifier.inkReveal(3 + index, introKey = TODAY_INTRO, introLeadMs = com.planlock.design.TODAY_INTRO_LEAD_MS)) {
                     if (entry.kind == TimelineKind.PLAN) actions.onOpenPlan(entry.id) else actions.onOpenSchedule(entry.id)
                 }
@@ -638,7 +639,7 @@ private fun WeekIndicator(todayKey: String, selectedKey: String, plans: List<Pla
                 label = listOf("一", "二", "三", "四", "五", "六", "日")[dayIndex],
                 dayOfMonth = day.get(Calendar.DAY_OF_MONTH),
                 dateKey = key,
-                count = todayTimeline(key, plans, schedules, if (key == todayKey) nowMinutes else 0).size,
+                count = todayListEntries(todayTimeline(key, plans, schedules, if (key == todayKey) nowMinutes else 0)).size,
             )
         }
     }
@@ -763,6 +764,7 @@ private fun TimelineRow(entry: TimelineEntry, hue: InkHue.Hue, kind: String, mod
     val ended = entry.state == TimelineState.ENDED || entry.state == TimelineState.PAUSED
     val color = hue.color()
     val press = com.planlock.design.rememberInkPress()
+    val timeLabels = todayRowTimeLabels(entry)
     Row(
         modifier.fillMaxWidth().padding(vertical = 4.dp).then(Modifier.inkPressScale(press)).clip(RoundedCornerShape(16.dp))
             .background(if (ended) InkTone.sunk.copy(alpha = .6f) else hue.tint())
@@ -773,11 +775,17 @@ private fun TimelineRow(entry: TimelineEntry, hue: InkHue.Hue, kind: String, mod
         Column(Modifier.padding(start = 14.dp, end = 10.dp, top = 13.dp, bottom = 13.dp).widthIn(min = 42.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (running) { InkPulseDot(color, dotSize = 7.dp); Spacer(Modifier.width(6.dp)) }
-                Text(if (entry.isAllDay) "全天" else "%02d:%02d".format(Locale.US, (entry.startMin / 60) % 24, entry.startMin % 60),
-                    style = InkText.caption.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), color = if (ended) InkTone.soft else color)
+                Text(timeLabels.start,
+                    style = InkText.caption.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                    color = if (ended) InkTone.soft else color,
+                    maxLines = 1, softWrap = false)
             }
-            if (!entry.isAllDay) Text("%02d:%02d".format(Locale.US, (entry.endMin / 60) % 24, entry.endMin % 60),
-                style = InkText.caption.copy(fontSize = 11.sp), color = InkTone.soft)
+            timeLabels.end?.let { endLabel ->
+                Text(endLabel,
+                    style = InkText.caption.copy(fontSize = 11.sp),
+                    color = InkTone.soft,
+                    maxLines = 1, softWrap = false)
+            }
         }
         Column(Modifier.weight(1f).padding(vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(entry.title, style = MaterialTheme.typography.titleMedium, color = if (ended) InkTone.soft else InkTone.text,
@@ -790,7 +798,7 @@ private fun TimelineRow(entry: TimelineEntry, hue: InkHue.Hue, kind: String, mod
         val state = todayRowStateLabel(entry)
         if (state != null) Text(state, modifier = Modifier.padding(start = 6.dp, end = 14.dp),
             style = InkText.caption.copy(fontWeight = if (running) FontWeight.SemiBold else FontWeight.Normal),
-            color = if (running) color else InkTone.soft, maxLines = 1)
+            color = if (running) color else InkTone.soft, maxLines = 1, softWrap = false)
         else Spacer(Modifier.width(14.dp))
     }
 }
