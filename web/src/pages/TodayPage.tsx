@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type { ApiClient } from '../api/client';
 import { ApiError, StaleSessionError } from '../api/client';
 import { ZhixingMark } from '../components/Icons';
@@ -33,16 +33,20 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
   const [loading, setLoading] = useState(true);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [clockNow, setClockNow] = useState<Date>(() => fixedNow ?? new Date());
+  const loadedDateRef = useRef<string>(todayIsoDate(fixedNow ?? new Date()));
 
   const currentNow = fixedNow ?? clockNow;
+  const todayDate = todayIsoDate(currentNow);
 
   async function loadAll() {
     const gen = api.getSessionGeneration();
     setLoading(true);
     setErrorText(null);
+    const snapshotNow = fixedNow ?? new Date();
     if (!fixedNow) {
-      setClockNow(new Date());
+      setClockNow(snapshotNow);
     }
+    loadedDateRef.current = todayIsoDate(snapshotNow);
     try {
       const [todayData, planList, scheduleList, syncMeta] = await Promise.all([
         api.getToday(),
@@ -73,7 +77,7 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
     void loadAll();
   }, []);
 
-  // 每分钟整点对齐滴答，驱动日晷指针、计划执行状态与知行简报同步刷新（不触发重复网络请求）
+  // 每分钟整点对齐滴答：跨入新日历日时自动重拉当日摘要与计划，避免昨日摘要压过本地时钟（Astra BUG-147 P1）
   useEffect(() => {
     if (fixedNow) return;
     let timerId: number | null = null;
@@ -81,7 +85,13 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
       const now = new Date();
       const delayMs = (60 - now.getSeconds()) * 1000 - now.getMilliseconds() + 50;
       timerId = window.setTimeout(() => {
-        setClockNow(new Date());
+        const nextNow = new Date();
+        setClockNow(nextNow);
+        const nextDate = todayIsoDate(nextNow);
+        if (nextDate !== loadedDateRef.current) {
+          loadedDateRef.current = nextDate;
+          void loadAll();
+        }
         scheduleNextTick();
       }, Math.max(250, delayMs));
     };
@@ -93,8 +103,8 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
     };
   }, [fixedNow]);
 
-  const todayDate = todaySummary?.date || todayIsoDate(currentNow);
-  const executions = todaySummary?.executions ?? [];
+  const summaryMatchesToday = !todaySummary?.date || todaySummary.date === todayDate;
+  const executions = summaryMatchesToday ? (todaySummary?.executions ?? []) : [];
   const completedIds = new Set(executions.filter((e) => e.status === 1).map((e) => e.planId));
 
   const evaluatedPlans = evaluateTodayPlans(plans, completedIds, currentNow, todayDate);
@@ -108,8 +118,8 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
   );
   const zhixingBrief = buildZhixingBrief(evaluatedPlans, todaySchedules);
 
-  const unlockCount = todaySummary?.unlockCount ?? 0;
-  const violationCount = todaySummary?.violationCount ?? 0;
+  const unlockCount = summaryMatchesToday ? (todaySummary?.unlockCount ?? 0) : 0;
+  const violationCount = summaryMatchesToday ? (todaySummary?.violationCount ?? 0) : 0;
   const hasStats = evaluatedPlans.length > 0 || unlockCount > 0 || violationCount > 0;
 
   return (

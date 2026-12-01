@@ -79,6 +79,25 @@ export function formatMinutes(minutes: number): string {
   return `${h} 小时 ${m} 分`;
 }
 
+export function resolveStrictWeeklyDays(rule?: {
+  weekdays?: unknown;
+  days?: unknown;
+} | null): number[] {
+  if (!rule) return [];
+  const parseList = (raw: unknown): number[] => {
+    if (!Array.isArray(raw)) return [];
+    const unique = new Set<number>();
+    for (const item of raw) {
+      if (typeof item === 'number' && Number.isInteger(item) && item >= 1 && item <= 7) {
+        unique.add(item);
+      }
+    }
+    return Array.from(unique).sort((a, b) => a - b);
+  };
+  const primary = parseList(rule.weekdays);
+  return primary.length > 0 ? primary : parseList(rule.days);
+}
+
 export function formatRepeatRule(rule?: PlanRepeatRule | null): string {
   if (!rule || !rule.type) return '单次';
   switch (rule.type) {
@@ -88,14 +107,11 @@ export function formatRepeatRule(rule?: PlanRepeatRule | null): string {
       return '单次';
     case 'weekly': {
       const names = ['', '一', '二', '三', '四', '五', '六', '日'];
-      const days = (rule.weekdays ?? [])
-        .filter((d) => d >= 1 && d <= 7)
-        .sort((a, b) => a - b)
-        .map((d) => `周${names[d]}`);
+      const days = resolveStrictWeeklyDays(rule).map((d) => `周${names[d]}`);
       return days.length ? `每周 ${days.join('、')}` : '每周';
     }
     case 'custom':
-      return `自定义（${rule.dates?.length ?? 0} 天）`;
+      return `自定义（${Array.isArray(rule.dates) ? rule.dates.length : 0} 天）`;
     default:
       return rule.type;
   }
@@ -106,16 +122,18 @@ export function formatScheduleRepeat(raw?: string | null): string {
   try {
     const parsed = JSON.parse(raw) as {
       type?: string;
-      weekdays?: number[];
-      days?: number[];
+      weekdays?: unknown;
+      days?: unknown;
       day?: number;
       month?: number;
     };
     switch (parsed.type) {
       case 'daily':
         return '每天';
-      case 'weekly':
-        return formatRepeatRule({ type: 'weekly', weekdays: parsed.weekdays ?? parsed.days });
+      case 'weekly': {
+        const validDays = resolveStrictWeeklyDays(parsed);
+        return formatRepeatRule({ type: 'weekly', weekdays: validDays });
+      }
       case 'monthly':
         return `每月 ${parsed.day ?? 1} 日`;
       case 'yearly':
@@ -204,6 +222,7 @@ export interface PlanTodayEvaluation {
   tagClass: string;
   isCrossMidnight: boolean;
   isOvernightCarryover: boolean;
+  occurrenceDate: string;
   scheduledToday: boolean;
   scheduledYesterday: boolean;
   appliesToday: boolean;
@@ -211,24 +230,9 @@ export interface PlanTodayEvaluation {
   endMin: number;
 }
 
-function extractStrictWeekdays(rule: PlanRepeatRule): number[] {
-  const raw = Array.isArray(rule.weekdays)
-    ? rule.weekdays
-    : Array.isArray((rule as Record<string, unknown>).days)
-      ? ((rule as Record<string, unknown>).days as unknown[])
-      : [];
-  const valid: number[] = [];
-  for (const item of raw) {
-    if (typeof item === 'number' && Number.isInteger(item) && item >= 1 && item <= 7) {
-      valid.push(item);
-    }
-  }
-  return valid;
-}
-
 /**
  * 判定计划在指定本地日期（YYYY-MM-DD）是否按 repeatRule 安排生效。
- * 支持 daily / weekly（1..7）/ custom（dates）/ once（dates / date / createdAt 兜底）。
+ * 对 weekly 规则统一走严格 1..7 整数与 legacy days 回退校验：全非法或空集合按不生效处理，绝不退化为每天。
  */
 export function isPlanScheduledOnDate(
   plan: PlanItem,
@@ -243,8 +247,8 @@ export function isPlanScheduledOnDate(
     return true;
   }
   if (rawType === 'weekly') {
-    const weekdays = rule ? extractStrictWeekdays(rule) : [];
-    if (weekdays.length === 0) return true;
+    const weekdays = resolveStrictWeeklyDays(rule);
+    if (weekdays.length === 0) return false;
     return weekdays.includes(getIsoWeekday(dateIso));
   }
   if (rawType === 'custom') {
@@ -278,13 +282,14 @@ const STATUS_META: Record<PlanTodayStatus, { label: string; tagClass: string }> 
 };
 
 /**
- * 计算单条启用计划在当前时刻的今日执行状态（BUG-147）：
- * - 优先判定今日已达成（completedIds）；
- * - 同日计划（endMin > startMin）：[startMin, endMin) 正在进行，< startMin 待执行，>= endMin 已结束；
- * - 跨午夜计划（endMin < startMin，如 23:00–08:00）：
- *   - 凌晨延续段 [0, endMin)：若昨日按规则生效则为「正在进行」（除非昨日场次已结束），否则「待执行」；
- *   - 今晚新开段 [startMin, 1440)：若今日按规则生效则为「正在进行」（除非今日场次已结束），否则「已结束」；
- *   - 白日空档 [endMin, startMin)：若今日按规则生效则为「待执行」，若仅昨日单次延续且今晚无安排则为「已结束」。
+ * 计算单条启用计划在当前时刻的今日执行状态与归属场次（BUG-147 + Astra §3 收口）：
+ * - 优先判定今日已达成（completedIds，仅当摘要日期与本地日期一致时传入）；
+ * - 跨午夜计划（endMin < startMin）严格以归属场次日期（occurrenceDate = yesterdayDate | todayDate）驱动状态、时段文本与简报：
+ *   - 凌晨 [0, endMin)：昨日生效且昨日未提前结束 -> 昨日场次正在进行（昨日 HH:mm – HH:mm）；
+ *     若昨日未安排或昨日已提前结束，但今日仍安排了今晚新场次，则明确切至今日场次（待执行 / 今日已提前结束，HH:mm – 次日 HH:mm）；
+ *     仅昨日有延续且今晚无安排时，才保留昨日场次收为「已结束（昨日 HH:mm – HH:mm）」。
+ *   - 白日 [endMin, startMin)：今日场次有效 -> 待执行/提前结束（HH:mm – 次日 HH:mm）；仅昨日单次延续 -> 已结束（昨日 HH:mm – HH:mm）。
+ *   - 今晚 [startMin, 1440)：今日场次有效 -> 正在进行/提前结束（HH:mm – 次日 HH:mm）；否则保留昨日已结束。
  */
 export function evaluatePlanTodayStatus(
   plan: PlanItem,
@@ -306,10 +311,19 @@ export function evaluatePlanTodayStatus(
 
   let status: PlanTodayStatus;
   let isOvernightCarryover = false;
+  let occurrenceDate = scheduledToday ? todayDate : yesterdayDate;
 
   if (completedIds.has(plan.id)) {
     status = 'completed';
+    if (isCrossMidnight && !scheduledToday && scheduledYesterday) {
+      isOvernightCarryover = true;
+      occurrenceDate = yesterdayDate;
+    } else if (isCrossMidnight && nowMin < endMin && scheduledYesterday && plan.endedOccurrenceDate !== yesterdayDate) {
+      isOvernightCarryover = true;
+      occurrenceDate = yesterdayDate;
+    }
   } else if (!isCrossMidnight) {
+    occurrenceDate = todayDate;
     if (plan.endedOccurrenceDate === todayDate) {
       status = 'ended';
     } else if (nowMin >= startMin && nowMin < endMin) {
@@ -320,24 +334,37 @@ export function evaluatePlanTodayStatus(
       status = 'ended';
     }
   } else if (nowMin < endMin) {
-    if (scheduledYesterday) {
-      if (plan.endedOccurrenceDate === yesterdayDate) {
-        status = 'ended';
-      } else {
-        status = 'active';
-        isOvernightCarryover = true;
-      }
+    if (scheduledYesterday && plan.endedOccurrenceDate !== yesterdayDate) {
+      status = 'active';
+      isOvernightCarryover = true;
+      occurrenceDate = yesterdayDate;
+    } else if (scheduledToday) {
+      isOvernightCarryover = false;
+      occurrenceDate = todayDate;
+      status = plan.endedOccurrenceDate === todayDate ? 'ended' : 'upcoming';
     } else {
-      status = 'upcoming';
+      isOvernightCarryover = true;
+      occurrenceDate = yesterdayDate;
+      status = 'ended';
     }
   } else if (nowMin >= startMin) {
     if (scheduledToday) {
+      isOvernightCarryover = false;
+      occurrenceDate = todayDate;
       status = plan.endedOccurrenceDate === todayDate ? 'ended' : 'active';
     } else {
+      isOvernightCarryover = true;
+      occurrenceDate = yesterdayDate;
       status = 'ended';
     }
+  } else if (scheduledToday) {
+    isOvernightCarryover = false;
+    occurrenceDate = todayDate;
+    status = plan.endedOccurrenceDate === todayDate ? 'ended' : 'upcoming';
   } else {
-    status = scheduledToday ? 'upcoming' : 'ended';
+    isOvernightCarryover = true;
+    occurrenceDate = yesterdayDate;
+    status = 'ended';
   }
 
   return {
@@ -347,6 +374,7 @@ export function evaluatePlanTodayStatus(
     tagClass: STATUS_META[status].tagClass,
     isCrossMidnight,
     isOvernightCarryover,
+    occurrenceDate,
     scheduledToday,
     scheduledYesterday,
     appliesToday,

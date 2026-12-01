@@ -15,6 +15,8 @@ import {
   evaluatePlanTodayStatus,
   evaluateTodayPlans,
   formatPlanTodayRange,
+  formatRepeatRule,
+  isPlanScheduledOnDate,
 } from '../src/utils/format';
 import {
   buildPlanUpsertPayload,
@@ -1664,5 +1666,116 @@ describe('BUG-147 & CHANGE-068: cross-midnight plan status, official BrandMark S
     expect(container.textContent).not.toContain('ADR-022');
     expect(container.textContent).not.toContain('Web 数字站');
     expect(container.textContent).not.toContain('浏览器设备标识');
+  });
+
+  it('closes Astra §3 BUG-147 boundaries: stale summary date isolation, strict weekly rule fail-closed/fallback, and occurrence-aligned early-end ranges', async () => {
+    // 1) Invalid weekly rules MUST NOT expand to daily or emit "周undefined"
+    const allInvalidWeekly: PlanItem = {
+      id: 11,
+      userId: 1,
+      name: '无效星期规则',
+      type: '工作',
+      startTime: '23:00:00',
+      endTime: '08:00:00',
+      repeatRule: { type: 'weekly', weekdays: [true, '5', 0, 1.5, 8] as unknown as number[] },
+      status: 1,
+      version: 1,
+    };
+    const emptyWeekly: PlanItem = { ...allInvalidWeekly, id: 12, repeatRule: { type: 'weekly', weekdays: [] } };
+    const nonArrayWeekly: PlanItem = {
+      ...allInvalidWeekly,
+      id: 13,
+      repeatRule: { type: 'weekly', weekdays: '1,2' as unknown as number[] },
+    };
+    const legacyFallbackWeekly: PlanItem = {
+      ...allInvalidWeekly,
+      id: 14,
+      repeatRule: { type: 'weekly', weekdays: [true] as unknown as number[], days: [2, 4] } as PlanItem['repeatRule'],
+    };
+
+    const sat0050 = new Date(2026, 10, 28, 0, 50); // Saturday
+    expect(isPlanScheduledOnDate(allInvalidWeekly, '2026-11-28', '2026-11-28')).toBe(false);
+    expect(isPlanScheduledOnDate(emptyWeekly, '2026-11-28', '2026-11-28')).toBe(false);
+    expect(isPlanScheduledOnDate(nonArrayWeekly, '2026-11-28', '2026-11-28')).toBe(false);
+    expect(formatRepeatRule(allInvalidWeekly.repeatRule)).toBe('每周');
+    expect(formatRepeatRule(allInvalidWeekly.repeatRule)).not.toContain('undefined');
+    expect(evaluateTodayPlans([allInvalidWeekly, emptyWeekly, nonArrayWeekly], new Set(), sat0050, '2026-11-28')).toHaveLength(0);
+
+    // Valid legacy days [2,4] takes over when weekdays holds only invalid tokens
+    expect(formatRepeatRule(legacyFallbackWeekly.repeatRule)).toBe('每周 周二、周四');
+    expect(isPlanScheduledOnDate(legacyFallbackWeekly, '2026-11-26', '2026-11-26')).toBe(true); // Thu
+    expect(isPlanScheduledOnDate(legacyFallbackWeekly, '2026-11-28', '2026-11-28')).toBe(false); // Sat
+
+    // 2) Early-ended cross-midnight occurrence parity
+    const dailySleep: PlanItem = {
+      id: 15,
+      userId: 1,
+      name: '睡觉',
+      type: '休息',
+      startTime: '23:00:00',
+      endTime: '08:00:00',
+      endedOccurrenceDate: '2026-11-27',
+      repeatRule: { type: 'daily' },
+      status: 1,
+      version: 1,
+    };
+    const dailyAt0050EndedYesterday = evaluatePlanTodayStatus(dailySleep, new Set(), sat0050, '2026-11-28');
+    expect(dailyAt0050EndedYesterday.status).toBe('upcoming');
+    expect(dailyAt0050EndedYesterday.occurrenceDate).toBe('2026-11-28');
+    expect(formatPlanTodayRange(dailyAt0050EndedYesterday)).toBe('23:00 – 次日 08:00');
+    expect(buildZhixingBrief([dailyAt0050EndedYesterday], [])).toContain('下一项安排是「睡觉」（23:00–次日 08:00）');
+
+    const fridayOnlyEndedYesterday: PlanItem = {
+      ...dailySleep,
+      id: 16,
+      repeatRule: { type: 'weekly', weekdays: [5] },
+    };
+    const friEndedAt0050 = evaluatePlanTodayStatus(fridayOnlyEndedYesterday, new Set(), sat0050, '2026-11-28');
+    expect(friEndedAt0050.status).toBe('ended');
+    expect(friEndedAt0050.occurrenceDate).toBe('2026-11-27');
+    expect(formatPlanTodayRange(friEndedAt0050)).toBe('昨日 23:00 – 08:00');
+
+    const dailyEndedTodayAt1000 = evaluatePlanTodayStatus(
+      { ...dailySleep, id: 17, endedOccurrenceDate: '2026-11-28' },
+      new Set(),
+      new Date(2026, 10, 28, 10, 0),
+      '2026-11-28',
+    );
+    expect(dailyEndedTodayAt1000.status).toBe('ended');
+    expect(formatPlanTodayRange(dailyEndedTodayAt1000)).toBe('23:00 – 次日 08:00');
+
+    // 3) Stale Friday summary date + stale completions MUST NOT override Saturday 00:50 clock
+    const fridayCrossMidnightPlan: PlanItem = {
+      id: 18,
+      userId: 1,
+      name: '周五夜班',
+      type: '工作',
+      startTime: '23:00:00',
+      endTime: '08:00:00',
+      repeatRule: { type: 'weekly', weekdays: [5] }, // Friday only
+      status: 1,
+      version: 1,
+    };
+    const apiStub = baseClientStub({
+      getToday: vi.fn().mockResolvedValue({
+        date: '2026-11-27', // Stale Friday summary!
+        executions: [{ id: 99, planId: 18, status: 1 }],
+        unlockCount: 3,
+        violationCount: 2,
+      }),
+      listPlans: vi.fn().mockResolvedValue([fridayCrossMidnightPlan]),
+      listSchedules: vi.fn().mockResolvedValue([]),
+      pullSyncMetadata: vi.fn(async () => ({ planTypes: [] })),
+    });
+
+    render(<TodayPage api={apiStub} me={null} now={sat0050} />, container);
+    await flushUi();
+
+    expect(container.textContent).toContain('2026 年 11 月 28 日');
+    expect(container.textContent).toContain('正在进行「周五夜班」');
+    expect(container.textContent).toContain('昨日 23:00 – 08:00');
+    expect(container.textContent).toContain('0/1');
+    expect(container.textContent).not.toContain('今日已达成');
+    expect(container.textContent).not.toContain('提前解锁');
   });
 });
