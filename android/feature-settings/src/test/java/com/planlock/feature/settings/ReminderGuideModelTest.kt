@@ -137,10 +137,11 @@ class ReminderGuideModelTest {
         assertTrue(offline.second.contains("暂未连上服务器"))
 
         val defaultConfig = com.planlock.app.api.ConnectionConfig.parseUserInput("http://192.168.1.9:18080")
-        val resolved = resolveConnectionLabelFromHealth(
-            defaultConfig,
-            com.planlock.app.api.ConnectionHealthResult(reachable = true, healthy = true, instanceLabel = "书房实例"),
-        )
+        val serverHealth = com.planlock.app.api.ConnectionHealthResult(reachable = true, healthy = true, instanceLabel = "书房实例")
+        val resolved = resolveConnectionLabelFromHealth(defaultConfig, serverHealth)
         assertEquals("书房实例", resolved?.instanceLabel)
+
+        val customConfig = com.planlock.app.api.ConnectionConfig.parseUserInput("oriva://connect?url=http%3A%2F%2F192.168.1.9%3A18080&name=%E5%B7%A5%E4%BD%9C%E5%AE%A4")
+        assertEquals("工作室", resolveConnectionLabelFromHealth(customConfig, serverHealth)?.instanceLabel)
     }
 }

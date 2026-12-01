@@ -81,9 +81,8 @@ fun ConnectionSettingsScreen(
         if (previewKey == key) {
             previewHealth = health
             previewProbing = false
-            val serverLabel = health.instanceLabel
-            if (serverLabel != null && preview?.apiBaseUrl == key) {
-                preview = preview?.copy(instanceLabel = serverLabel)
+            if (preview?.apiBaseUrl == key) {
+                preview = resolveConnectionLabelFromHealth(preview, health)
             }
         }
     }
