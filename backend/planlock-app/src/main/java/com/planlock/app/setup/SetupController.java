@@ -26,11 +26,17 @@ public class SetupController {
     public ResponseEntity<Map<String,Object>> health() {
         var body=new LinkedHashMap<String,Object>();
         body.put("status","DOWN"); body.put("version",version); body.put("migrationVersion",null);
-        body.put("instanceId",null); body.put("initialized",false);
+        body.put("instanceId",null); body.put("initialized",false); body.put("instanceLabel",null);
         boolean healthy=false;
         try {
             jdbc.queryForObject("SELECT 1",Integer.class);
-            var state=setup.state(); body.put("instanceId",state.get("instance_id")); body.put("initialized",setup.initialized(state));
+            var state=setup.state();
+            boolean initialized=setup.initialized(state);
+            body.put("instanceId",state.get("instance_id"));
+            body.put("initialized",initialized);
+            if (initialized && state.get("instance_label") instanceof String label && !label.isBlank()) {
+                body.put("instanceLabel",label);
+            }
             body.put("migrationVersion",jdbc.queryForObject("SELECT version FROM flyway_schema_history WHERE success = TRUE AND version IS NOT NULL ORDER BY installed_rank DESC LIMIT 1",String.class));
             try(var connection=Objects.requireNonNull(redis.getConnectionFactory()).getConnection()) { healthy="PONG".equals(connection.ping()); }
         } catch (Exception ignored) { /* Public readiness never exposes dependency exceptions or connection strings. */ }

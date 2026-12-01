@@ -26,6 +26,7 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 import org.springframework.web.servlet.NoHandlerFoundException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -42,14 +43,81 @@ public class GlobalExceptionHandler {
         return jsonResponse(HttpStatus.OK, e.getCode(), e.getMessage());
     }
 
+    private static final String SAFE_VALIDATION_FALLBACK = "请求参数格式不正确，请核对后重试";
+
+    private static final Map<String, String> TRUSTED_MESSAGE_REWRITES = Map.of(
+            "clientId 不能为空", "请求标识不能为空",
+            "clientId 长度须为 1 至 64", "请求标识长度须为 1 至 64"
+    );
+
+    private static final Set<String> TRUSTED_STATIC_MESSAGES = Set.of(
+            "账号不能为空",
+            "新备用密码不能为空",
+            "备用密码不能为空",
+            "设备标识不能为空",
+            "平台不能为空",
+            "平台取值仅支持 android/ios/windows",
+            "平台取值仅支持 android/ios/windows/web",
+            "验证码不能为空",
+            "场景不能为空",
+            "场景取值仅支持 register/login/reset_backup_password",
+            "计划名不能为空",
+            "计划类型不能为空",
+            "开始时间不能为空",
+            "结束时间不能为空",
+            "提醒提前量不能为负",
+            "计划 ID 不能为空",
+            "计划日期不能为空",
+            "执行状态不能为空",
+            "解锁时间不能为空",
+            "违规时间不能为空",
+            "记录日期不能为空",
+            "心情长度超出限制",
+            "标签列表项数超出限制",
+            "单个标签长度超出限制",
+            "正文不能为空",
+            "正文长度超出限制",
+            "日程标题不能为空",
+            "开始日期不能为空",
+            "结束日期不能为空",
+            "是否全天不能为空",
+            "单次同步日常记录不能超过 500 条"
+    );
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiResponse<Void>> handleValidation(MethodArgumentNotValidException e) {
         FieldError fieldError = e.getBindingResult().getFieldError();
-        String message = fieldError == null
-                ? ErrorCode.INVALID_PARAM.getDefaultMessage()
-                : fieldError.getField() + " " + fieldError.getDefaultMessage();
+        String message = sanitizeValidationMessage(fieldError);
         log.debug("validation error: field={}, path={}", fieldError == null ? "unknown" : fieldError.getField(), currentPath());
         return jsonResponse(HttpStatus.OK, ErrorCode.INVALID_PARAM.getCode(), message);
+    }
+
+    static String sanitizeValidationMessage(FieldError fieldError) {
+        if (fieldError == null) {
+            return SAFE_VALIDATION_FALLBACK;
+        }
+        String raw = fieldError.getDefaultMessage();
+        if (raw == null || raw.isBlank()) {
+            return SAFE_VALIDATION_FALLBACK;
+        }
+        String trimmed = raw.trim();
+        String field = fieldError.getField();
+        if (field != null && !field.isBlank()) {
+            if (trimmed.equals(field)) {
+                return SAFE_VALIDATION_FALLBACK;
+            }
+            if (trimmed.startsWith(field + " ") && !TRUSTED_MESSAGE_REWRITES.containsKey(trimmed)) {
+                trimmed = trimmed.substring(field.length()).trim();
+            }
+        }
+        String rewritten = TRUSTED_MESSAGE_REWRITES.get(trimmed);
+        if (rewritten != null) {
+            return rewritten;
+        }
+        if (TRUSTED_STATIC_MESSAGES.contains(trimmed)) {
+            return trimmed;
+        }
+        return SAFE_VALIDATION_FALLBACK;
     }
 
     @ExceptionHandler({

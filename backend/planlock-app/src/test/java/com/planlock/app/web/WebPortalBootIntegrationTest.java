@@ -169,7 +169,8 @@ class WebPortalBootIntegrationTest {
         // Public real API endpoints remain anonymously reachable (never blocked with 1001).
         mvc.perform(get("/api/v1/health"))
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
-                .andExpect(jsonPath("$.version").value("2.2.0"));
+                .andExpect(jsonPath("$.version").value("2.2.0"))
+                .andExpect(jsonPath("$.instanceLabel").value("书房服务器"));
         mvc.perform(get("/api/v1/plugins/catalog/official"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.sourceId").value("official"));

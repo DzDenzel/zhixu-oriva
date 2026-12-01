@@ -17,6 +17,9 @@ public interface UserMapper {
     @Select("SELECT * FROM users WHERE id = #{id}")
     User findById(@Param("id") Long id);
 
+    @Select("SELECT * FROM users WHERE id = #{id} FOR UPDATE")
+    User findByIdForUpdate(@Param("id") Long id);
+
     @Select("SELECT * FROM users WHERE phone = #{account} OR email = #{account} LIMIT 1")
     User findByAccount(@Param("account") String account);
 

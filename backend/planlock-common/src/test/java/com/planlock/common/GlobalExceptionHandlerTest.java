@@ -13,7 +13,12 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.mock.web.MockHttpServletMapping;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.validation.BeanPropertyBindingResult;
+import org.springframework.validation.FieldError;
+import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.servlet.NoHandlerFoundException;
+
+import java.lang.reflect.Method;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -98,5 +103,59 @@ class GlobalExceptionHandlerTest {
         assertThat(malformedPrefixedApiRes.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
         assertThat(malformedPrefixedApiRes.getBody()).isInstanceOf(ApiResponse.class);
         assertThat(((ApiResponse<?>) malformedPrefixedApiRes.getBody()).getCode()).isEqualTo(ErrorCode.NOT_FOUND.getCode());
+    }
+
+    @Test
+    void validationHandlerStripsRawJavaFieldNamesAndSanitizesDefaultMessages() throws Exception {
+        GlobalExceptionHandler handler = new GlobalExceptionHandler();
+        Method target = DummyEndpoint.class.getDeclaredMethod("accept", DummyBody.class);
+        var param = new org.springframework.core.MethodParameter(target, 0);
+
+        // 1. Chinese defaultMessage never prefixed with raw Java field name (startTime)
+        var binding1 = new BeanPropertyBindingResult(new DummyBody(), "dummyBody");
+        binding1.addError(new FieldError("dummyBody", "startTime", "开始时间不能为空"));
+        var res1 = handler.handleValidation(new MethodArgumentNotValidException(param, binding1));
+        assertThat(res1.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(res1.getBody()).isNotNull();
+        assertThat(res1.getBody().getCode()).isEqualTo(ErrorCode.INVALID_PARAM.getCode());
+        assertThat(res1.getBody().getMessage()).isEqualTo("开始时间不能为空").doesNotContain("startTime");
+
+        // 2. Non-CJK raw validator message falls back to safe generic message
+        var binding2 = new BeanPropertyBindingResult(new DummyBody(), "dummyBody");
+        binding2.addError(new FieldError("dummyBody", "remindAdvanceMin", "must be greater than or equal to 0"));
+        var res2 = handler.handleValidation(new MethodArgumentNotValidException(param, binding2));
+        assertThat(res2.getBody()).isNotNull();
+        assertThat(res2.getBody().getMessage()).isEqualTo("请求参数格式不正确，请核对后重试")
+                .doesNotContain("remindAdvanceMin", "must be");
+
+        // 3. Static reviewed rewrite maps clientId prefix without leaking Java/API identifier
+        var binding3 = new BeanPropertyBindingResult(new DummyBody(), "dummyBody");
+        binding3.addError(new FieldError("dummyBody", "clientId", "clientId 不能为空"));
+        var res3 = handler.handleValidation(new MethodArgumentNotValidException(param, binding3));
+        assertThat(res3.getBody()).isNotNull();
+        assertThat(res3.getBody().getMessage()).isEqualTo("请求标识不能为空").doesNotContain("clientId");
+
+        // 4. Mixed Han + internal class/exception/path strings are blocked (no bare CJK heuristic)
+        var binding4 = new BeanPropertyBindingResult(new DummyBody(), "dummyBody");
+        binding4.addError(new FieldError("dummyBody", "title", "内部类 com.planlock.SecretException /var/log 不能为空"));
+        var res4 = handler.handleValidation(new MethodArgumentNotValidException(param, binding4));
+        assertThat(res4.getBody()).isNotNull();
+        assertThat(res4.getBody().getMessage()).isEqualTo("请求参数格式不正确，请核对后重试")
+                .doesNotContain("com.planlock", "SecretException", "/var/log");
+
+        // 5. Empty binding errors fall back cleanly
+        var binding5 = new BeanPropertyBindingResult(new DummyBody(), "dummyBody");
+        var res5 = handler.handleValidation(new MethodArgumentNotValidException(param, binding5));
+        assertThat(res5.getBody()).isNotNull();
+        assertThat(res5.getBody().getMessage()).isEqualTo("请求参数格式不正确，请核对后重试");
+    }
+
+    private static final class DummyBody {
+    }
+
+    private static final class DummyEndpoint {
+        @SuppressWarnings("unused")
+        void accept(DummyBody body) {
+        }
     }
 }

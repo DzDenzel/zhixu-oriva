@@ -1,22 +1,6 @@
 {
   "plugins": [
     {
-      "artifact": "force-blocker-1.0.0.plp",
-      "id": "force-blocker",
-      "name": "强制拦截",
-      "version": "1.0.0",
-      "contractVersion": 1,
-      "entryPoint": "com.planlock.plugin.forceblocker.ForceBlockPlugin",
-      "requiredCapabilities": [
-        "OVERLAY",
-        "HOME",
-        "HAPTIC",
-        "FEEDBACK",
-        "ACCESSIBILITY"
-      ],
-      "description": "根据主应用的观测判定显示拦截反馈；插件故障时主应用继续运行。"
-    },
-    {
       "artifact": "plugin-focus-advice-0.1.0.pljs",
       "id": "focus-advice",
       "name": "专注建议",
