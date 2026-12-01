@@ -181,4 +181,27 @@ class TodayLocalReaderTest {
         assertEquals(0, requireNotNull(crossReader.read(null, "2026-10-03").data).violations)
         assertEquals(1, requireNotNull(crossReader.read(null, "2026-10-04").data).violations)
     }
+
+    @Test
+    fun `uploaded behavior awaiting history pull is not double counted on top of refreshed today cache`() = runBlocking {
+        val uploadedAwaitingPull = RhythmBehavior(
+            id = 0L,
+            clientId = "c21",
+            packageName = "com.tencent.mm",
+            recordAt = "2026-10-04T12:00:00",
+            startedAt = "2026-10-04T11:59:30",
+            endedAt = "2026-10-04T12:00:00",
+            durationMs = 30_000,
+        )
+        val reader = TodayLocalReader(
+            plans = { emptyList() },
+            schedules = { emptyList() },
+            overview = { SyncOverview(TodaySummary("2026-10-04", null, violationCount = 21, unlockCount = 0)) },
+            weather = { null },
+            behaviors = { listOf(uploadedAwaitingPull) },
+            pendingViolations = { emptyList() },
+        )
+        val data = requireNotNull(reader.read(null, "2026-10-04").data)
+        assertEquals(21, data.violations)
+    }
 }

@@ -137,9 +137,6 @@ internal fun countTodayLocalDistractions(
             else -> "behavior:$index:${row.packageName.orEmpty()}:$ts:${row.durationMs ?: -1}"
         }
         totalSeen.add(key)
-        if (row.id == 0L && (client == null || client !in syncedClientIds)) {
-            unsyncedSeen.add(if (client != null) "client:$client" else key)
-        }
     }
     pendingViolations.forEachIndexed { index, row ->
         if (row.type != "violation") return@forEachIndexed
