@@ -75,7 +75,7 @@ class DeploymentAuthPolicyTest {
             var jwt = ctx.getBean(JwtUtil.class); var devices = ctx.getBean(DeviceMapper.class);
             var req = new DeviceRegisterRequest(); req.setDeviceUid("known-owner-device");
             var device = new Device(); device.setUserId(42L); device.setId(7L);
-            when(devices.findByDeviceUidForUpdate("known-owner-device")).thenReturn(device);
+            when(devices.findByIdForUpdate(7L)).thenReturn(device);
             when(devices.touch(eq(7L), eq(42L), any())).thenReturn(1);
             var request = new MockHttpServletRequest(); request.addHeader("Authorization", "Bearer test-token");
             RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));

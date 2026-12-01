@@ -99,7 +99,7 @@ class AuthServiceTest {
     @Test
     void deviceRegisterCreatesAnonymousUserAndDeviceWhenUidIsNew() {
         DeviceRegisterRequest req = deviceReq("uid-new", "Pixel", "android");
-        when(deviceMapper.findByDeviceUidForUpdate("uid-new")).thenReturn(null);
+        when(deviceMapper.findByDeviceUid("uid-new")).thenReturn(null);
         doAnswer(inv -> {
             ((User) inv.getArgument(0)).setId(101L);
             return 1;
@@ -123,7 +123,8 @@ class AuthServiceTest {
         Device existing = device(202L, 102L, "uid-anon");
         User anonymous = new User();
         anonymous.setId(102L);
-        when(deviceMapper.findByDeviceUidForUpdate("uid-anon")).thenReturn(existing);
+        when(deviceMapper.findByDeviceUid("uid-anon")).thenReturn(existing);
+        when(deviceMapper.findByIdForUpdate(202L)).thenReturn(existing);
         when(userMapper.findByIdForUpdate(102L)).thenReturn(anonymous);
         when(deviceMapper.touch(eq(202L), eq(102L), any(LocalDateTime.class))).thenReturn(1);
         when(deviceMapper.updateDeviceName(eq(202L), eq(102L), any())).thenReturn(1);
@@ -143,7 +144,8 @@ class AuthServiceTest {
         registeredOwner.setId(50L);
         registeredOwner.setPhone("13800138000");
 
-        when(deviceMapper.findByDeviceUidForUpdate("uid-reinstall")).thenReturn(existing);
+        when(deviceMapper.findByDeviceUid("uid-reinstall")).thenReturn(existing);
+        when(deviceMapper.findByIdForUpdate(203L)).thenReturn(existing);
         when(userMapper.findByIdForUpdate(50L)).thenReturn(registeredOwner);
         doAnswer(inv -> {
             ((User) inv.getArgument(0)).setId(103L);
@@ -181,7 +183,7 @@ class AuthServiceTest {
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(httpReq));
 
         Device bound = device(88L, 7L, "uid-dep");
-        when(deviceMapper.findByDeviceUidForUpdate("uid-dep")).thenReturn(bound);
+        when(deviceMapper.findByIdForUpdate(88L)).thenReturn(bound);
         when(deviceMapper.touch(eq(88L), eq(7L), any(LocalDateTime.class))).thenReturn(1);
         when(deviceMapper.updateDeviceName(eq(88L), eq(7L), any())).thenReturn(1);
 
@@ -213,7 +215,8 @@ class AuthServiceTest {
         Device prevDevice = device(400L, 99L, "uid-guest");
         User prevGuest = new User();
         prevGuest.setId(99L);
-        when(deviceMapper.findByDeviceUidForUpdate("uid-guest")).thenReturn(prevDevice);
+        when(deviceMapper.findByDeviceUid("uid-guest")).thenReturn(prevDevice);
+        when(deviceMapper.findByIdForUpdate(400L)).thenReturn(prevDevice);
         when(userMapper.findById(99L)).thenReturn(prevGuest);
         when(deviceMapper.transferOwned(any(Device.class), eq(99L))).thenReturn(1);
 
@@ -287,7 +290,7 @@ class AuthServiceTest {
 
         LoginRequest okCode = loginReq("13900139000", null, "654321");
         when(verificationCodeService.verify("13900139000", "654321")).thenReturn(true);
-        when(deviceMapper.findByDeviceUidForUpdate("uid-login")).thenReturn(null);
+        when(deviceMapper.findByDeviceUid("uid-login")).thenReturn(null);
         doAnswer(inv -> {
             ((Device) inv.getArgument(0)).setId(55L);
             return 1;
@@ -321,7 +324,9 @@ class AuthServiceTest {
 
         LoginRequest okPw = loginReq("owner@example.com", "correct", null);
         when(passwordEncoder.matches("correct", "encoded")).thenReturn(true);
-        when(deviceMapper.findByDeviceUidForUpdate("uid-login")).thenReturn(device(66L, 1L, "uid-login"));
+        Device okDevice = device(66L, 1L, "uid-login");
+        when(deviceMapper.findByDeviceUid("uid-login")).thenReturn(okDevice);
+        when(deviceMapper.findByIdForUpdate(66L)).thenReturn(okDevice);
         when(deviceMapper.updateOwned(any(Device.class))).thenReturn(1);
 
         AuthResponse res = authService.login(okPw);
@@ -567,8 +572,8 @@ class AuthServiceTest {
         when(passwordEncoder.matches("pw", "encoded")).thenReturn(true);
 
         // 1. First device on account -> isPrimary = true
-        when(deviceMapper.findByDeviceUidForUpdate("uid-first")).thenReturn(null);
-        when(deviceMapper.findByUserIdForUpdate(10L)).thenReturn(java.util.List.of());
+        when(deviceMapper.findByDeviceUid("uid-first")).thenReturn(null);
+        when(deviceMapper.findByUserId(10L)).thenReturn(java.util.List.of());
         doAnswer(inv -> {
             ((Device) inv.getArgument(0)).setId(101L);
             return 1;
@@ -587,8 +592,8 @@ class AuthServiceTest {
         assertThat(firstDevice.getDeviceName()).isEqualTo("Chrome · Windows");
 
         // 2. Second new device on same account -> isPrimary = false
-        when(deviceMapper.findByDeviceUidForUpdate("uid-second")).thenReturn(null);
-        when(deviceMapper.findByUserIdForUpdate(10L)).thenReturn(java.util.List.of(firstDevice));
+        when(deviceMapper.findByDeviceUid("uid-second")).thenReturn(null);
+        when(deviceMapper.findByUserId(10L)).thenReturn(java.util.List.of(firstDevice));
         LoginRequest secondLogin = loginReq("owner@example.org", "pw", null);
         secondLogin.setDeviceUid("uid-second");
         secondLogin.setDeviceName("OPPO PJD110 · Android 15");
@@ -605,9 +610,10 @@ class AuthServiceTest {
         guestDevice.setDeviceName("Old Guest Name");
         User guestUser = new User();
         guestUser.setId(999L);
-        when(deviceMapper.findByDeviceUidForUpdate("uid-guest-transfer")).thenReturn(guestDevice);
+        when(deviceMapper.findByDeviceUid("uid-guest-transfer")).thenReturn(guestDevice);
+        when(deviceMapper.findByIdForUpdate(303L)).thenReturn(guestDevice);
         when(userMapper.findById(999L)).thenReturn(guestUser);
-        when(deviceMapper.findByUserIdForUpdate(10L)).thenReturn(java.util.List.of(firstDevice));
+        when(deviceMapper.findByUserId(10L)).thenReturn(java.util.List.of(firstDevice));
         when(deviceMapper.transferOwned(any(Device.class), eq(999L))).thenReturn(1);
 
         LoginRequest transferLogin = loginReq("owner@example.org", "pw", null);
@@ -628,8 +634,8 @@ class AuthServiceTest {
         // 4. If primary device was unbound (no existing primary left), next login becomes primary
         Device nonPrimaryOnly = device(303L, 10L, "uid-guest-transfer");
         nonPrimaryOnly.setIsPrimary(false);
-        when(deviceMapper.findByDeviceUidForUpdate("uid-third")).thenReturn(null);
-        when(deviceMapper.findByUserIdForUpdate(10L)).thenReturn(java.util.List.of(nonPrimaryOnly));
+        when(deviceMapper.findByDeviceUid("uid-third")).thenReturn(null);
+        when(deviceMapper.findByUserId(10L)).thenReturn(java.util.List.of(nonPrimaryOnly));
         LoginRequest thirdLogin = loginReq("owner@example.org", "pw", null);
         thirdLogin.setDeviceUid("uid-third");
         thirdLogin.setDeviceName("Edge · macOS");
@@ -657,7 +663,8 @@ class AuthServiceTest {
         Device deviceA = device(701L, 10L, "uid-owned-by-a");
         deviceA.setDeviceName("A 的设备");
         deviceA.setIsPrimary(true);
-        when(deviceMapper.findByDeviceUidForUpdate("uid-owned-by-a")).thenReturn(deviceA);
+        when(deviceMapper.findByDeviceUid("uid-owned-by-a")).thenReturn(deviceA);
+        when(deviceMapper.findByIdForUpdate(701L)).thenReturn(deviceA);
         when(userMapper.findById(10L)).thenReturn(ownerA);
 
         LoginRequest hijackAttempt = loginReq("b@example.org", "pw", null);
@@ -675,9 +682,10 @@ class AuthServiceTest {
         Device guestDevice = device(702L, 998L, "uid-guest-clear");
         guestDevice.setDeviceName("敏感旧设备名");
         guestDevice.setIsPrimary(true);
-        when(deviceMapper.findByDeviceUidForUpdate("uid-guest-clear")).thenReturn(guestDevice);
+        when(deviceMapper.findByDeviceUid("uid-guest-clear")).thenReturn(guestDevice);
+        when(deviceMapper.findByIdForUpdate(702L)).thenReturn(guestDevice);
         when(userMapper.findById(998L)).thenReturn(guestOwner);
-        when(deviceMapper.findByUserIdForUpdate(20L)).thenReturn(java.util.List.of());
+        when(deviceMapper.findByUserId(20L)).thenReturn(java.util.List.of());
         when(deviceMapper.transferOwned(any(Device.class), eq(998L))).thenReturn(1);
 
         LoginRequest guestTransferBlank = loginReq("b@example.org", "pw", null);
@@ -707,8 +715,9 @@ class AuthServiceTest {
             existing.setDeviceName(placeholder);
             existing.setDeviceNameAuto(true);
             existing.setIsPrimary(true);
-            when(deviceMapper.findByDeviceUidForUpdate("uid-ph")).thenReturn(existing);
-            when(deviceMapper.findByUserIdForUpdate(20L)).thenReturn(java.util.List.of(existing));
+            when(deviceMapper.findByDeviceUid("uid-ph")).thenReturn(existing);
+            when(deviceMapper.findByIdForUpdate(501L)).thenReturn(existing);
+            when(deviceMapper.findByUserId(20L)).thenReturn(java.util.List.of(existing));
 
             LoginRequest req = loginReq("u20@example.org", "pw", null);
             req.setDeviceUid("uid-ph");
@@ -727,8 +736,9 @@ class AuthServiceTest {
         autoDevice.setDeviceName("OPPO PJD110 · Android 14");
         autoDevice.setDeviceNameAuto(true);
         autoDevice.setIsPrimary(true);
-        when(deviceMapper.findByDeviceUidForUpdate("uid-os")).thenReturn(autoDevice);
-        when(deviceMapper.findByUserIdForUpdate(20L)).thenReturn(java.util.List.of(autoDevice));
+        when(deviceMapper.findByDeviceUid("uid-os")).thenReturn(autoDevice);
+        when(deviceMapper.findByIdForUpdate(502L)).thenReturn(autoDevice);
+        when(deviceMapper.findByUserId(20L)).thenReturn(java.util.List.of(autoDevice));
         LoginRequest osUpgrade = loginReq("u20@example.org", "pw", null);
         osUpgrade.setDeviceUid("uid-os");
         osUpgrade.setDeviceName("OPPO PJD110 · Android 15");
@@ -740,8 +750,9 @@ class AuthServiceTest {
         customNamed.setDeviceName("OPPO PJD110 · 书房主力机");
         customNamed.setDeviceNameAuto(false);
         customNamed.setIsPrimary(true);
-        when(deviceMapper.findByDeviceUidForUpdate("uid-custom")).thenReturn(customNamed);
-        when(deviceMapper.findByUserIdForUpdate(20L)).thenReturn(java.util.List.of(customNamed));
+        when(deviceMapper.findByDeviceUid("uid-custom")).thenReturn(customNamed);
+        when(deviceMapper.findByIdForUpdate(503L)).thenReturn(customNamed);
+        when(deviceMapper.findByUserId(20L)).thenReturn(java.util.List.of(customNamed));
         LoginRequest customLogin = loginReq("u20@example.org", "pw", null);
         customLogin.setDeviceUid("uid-custom");
         customLogin.setDeviceName("OPPO PJD110 · Android 15");
@@ -764,7 +775,7 @@ class AuthServiceTest {
         Device depDevice = device(504L, 20L, "uid-dep-up");
         depDevice.setDeviceName("Android");
         depDevice.setDeviceNameAuto(true);
-        when(deviceMapper.findByDeviceUidForUpdate("uid-dep-up")).thenReturn(depDevice);
+        when(deviceMapper.findByIdForUpdate(504L)).thenReturn(depDevice);
         when(deviceMapper.touch(eq(504L), eq(20L), any(LocalDateTime.class))).thenReturn(1);
         when(deviceMapper.updateDeviceName(eq(504L), eq(20L), any())).thenReturn(1);
 

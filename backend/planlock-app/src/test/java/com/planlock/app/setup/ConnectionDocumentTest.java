@@ -72,7 +72,9 @@ class ConnectionDocumentTest {
         assertThat(SetupService.isLanHost("::ffff:192.168.1.5")).isTrue();
         assertThat(SetupService.isLanHost("::ffff:8.8.8.8")).isFalse();
         assertThat(SetupService.isLanHost("0177.0.0.1")).isFalse();
+        assertThat(SetupService.isLanHost("02130706433")).isFalse();
         assertThat(SetupService.isLanHost("999.0.0.1")).isFalse();
+        assertThat(SetupService.isLanHost("192.168.1.5::1")).isFalse();
         assertThat(SetupService.isLanHost("nas")).isTrue();
         assertThatThrownBy(()->SetupService.connection("实例","http://134744072:8080",""))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);

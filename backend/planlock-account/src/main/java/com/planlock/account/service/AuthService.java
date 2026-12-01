@@ -21,6 +21,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.context.request.RequestContextHolder;
@@ -267,22 +268,23 @@ public class AuthService {
         return new String(cps, startInclusive, endExclusive - startInclusive);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public AuthResponse deviceRegister(DeviceRegisterRequest req) {
         if (deploymentEnabled) {
             return touchAuthenticatedDeploymentDevice(req);
         }
-        Device existing = deviceMapper.findByDeviceUidForUpdate(req.getDeviceUid());
-        if (existing != null) {
-            User owner = userMapper.findByIdForUpdate(existing.getUserId());
-            if (isAnonymousUser(owner)) {
+        Device probe = deviceMapper.findByDeviceUid(req.getDeviceUid());
+        if (probe != null) {
+            User owner = userMapper.findByIdForUpdate(probe.getUserId());
+            Device existing = deviceMapper.findByIdForUpdate(probe.getId());
+            if (existing != null && owner != null && owner.getId().equals(existing.getUserId()) && isAnonymousUser(owner)) {
                 if (deviceMapper.touch(existing.getId(), owner.getId(), LocalDateTime.now()) != 1) {
                     throw new BusinessException(ErrorCode.UNAUTHORIZED, "设备归属状态已变更，请重试");
                 }
                 refreshDeviceNameIfNeeded(existing, req.getDeviceName());
                 return buildAuth(existing, null);
             }
-            // 已归属正式账号的 deviceUid 绝不允许被匿名入口抢占或转绑，仅颁发独立的全新匿名行（如卸载重装后）。
+            // 已归属正式账号或转绑中的 deviceUid 绝不允许被匿名入口抢占或转绑，仅颁发独立的全新匿名行（如卸载重装后）。
             User anonymous = new User();
             userMapper.insert(anonymous);
             Device isolated = insertNewDevice(
@@ -298,7 +300,7 @@ public class AuthService {
         return buildAuth(device, null);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public AuthResponse register(RegisterRequest req) {
         if (deploymentEnabled) {
             throw new BusinessException(ErrorCode.INVALID_PARAM, "公开注册已关闭，请使用实例所有者账号登录");
@@ -339,7 +341,7 @@ public class AuthService {
         return user;
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public AuthResponse login(LoginRequest req) {
         rejectDeploymentCode(req.getCode());
         String source = deploymentEnabled ? deploymentAuthLimiter.sourceKey() : null;
@@ -482,8 +484,9 @@ public class AuthService {
         } catch (Exception invalidToken) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "请使用账号密码登录自建实例");
         }
-        Device existing = deviceMapper.findByDeviceUidForUpdate(req.getDeviceUid());
-        if (existing == null || !userId.equals(existing.getUserId()) || !deviceId.equals(existing.getId())) {
+        Device existing = deviceMapper.findByIdForUpdate(deviceId);
+        if (existing == null || !userId.equals(existing.getUserId())
+                || (existing.getDeviceUid() != null && !req.getDeviceUid().equals(existing.getDeviceUid()))) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "请使用账号密码登录自建实例");
         }
         if (deviceMapper.touch(existing.getId(), userId, LocalDateTime.now()) != 1) {
@@ -503,7 +506,7 @@ public class AuthService {
     }
 
     private Long resolveGuestUserId(String deviceUid, Long accountUserId) {
-        Device existing = deviceMapper.findByDeviceUidForUpdate(deviceUid);
+        Device existing = deviceMapper.findByDeviceUid(deviceUid);
         if (existing == null || existing.getUserId().equals(accountUserId)) {
             return null;
         }
@@ -516,9 +519,13 @@ public class AuthService {
 
     private Device bindDevice(String deviceUid, String deviceName, String platform, Long userId) {
         userMapper.findByIdForUpdate(userId);
-        Device device = deviceMapper.findByDeviceUidForUpdate(deviceUid);
+        Device probe = deviceMapper.findByDeviceUid(deviceUid);
         LocalDateTime now = LocalDateTime.now();
         String normalizedName = normalizeDeviceName(deviceName);
+        if (probe == null) {
+            return insertNewDevice(deviceUid, normalizedName, platform, userId);
+        }
+        Device device = deviceMapper.findByIdForUpdate(probe.getId());
         if (device == null) {
             return insertNewDevice(deviceUid, normalizedName, platform, userId);
         }
@@ -585,7 +592,7 @@ public class AuthService {
     }
 
     private boolean hasPrimaryDevice(Long userId, Long excludeDeviceId) {
-        var devices = deviceMapper.findByUserIdForUpdate(userId);
+        var devices = deviceMapper.findByUserId(userId);
         if (devices == null || devices.isEmpty()) {
             return false;
         }

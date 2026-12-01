@@ -7,6 +7,7 @@ import com.planlock.common.BusinessException;
 import com.planlock.common.ErrorCode;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
@@ -42,22 +43,13 @@ public class DeviceService {
         return devices;
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void setPrimary(Long userId, Long deviceId) {
         if (userMapper != null) {
             userMapper.findByIdForUpdate(userId);
         }
-        List<Device> owned = deviceMapper.findByUserIdForUpdate(userId);
-        Device target = null;
-        if (owned != null) {
-            for (Device candidate : owned) {
-                if (candidate != null && deviceId.equals(candidate.getId())) {
-                    target = candidate;
-                    break;
-                }
-            }
-        }
-        if (target == null) {
+        Device target = deviceMapper.findByIdForUpdate(deviceId);
+        if (target == null || !userId.equals(target.getUserId())) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "设备不存在");
         }
         deviceMapper.clearPrimary(userId);
@@ -66,7 +58,7 @@ public class DeviceService {
         }
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void unbind(Long userId, Long deviceId) {
         if (userMapper != null) {
             userMapper.findByIdForUpdate(userId);

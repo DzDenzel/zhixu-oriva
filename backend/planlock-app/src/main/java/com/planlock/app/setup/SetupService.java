@@ -249,6 +249,7 @@ public class SetupService {
         }
         if (!host.contains(".")) {
             if (!host.matches("[0-9]{1,10}")) return null;
+            if (host.length()>1 && host.startsWith("0")) return null;
             long val=Long.parseLong(host);
             if (val<0 || val>0xffffffffL) return null;
             return uint32ToIpv4Bytes(val);
@@ -285,7 +286,7 @@ public class SetupService {
         if (doubleColon!=-1 && host.indexOf("::",doubleColon+2)!=-1) return null;
         String left=doubleColon==-1 ? host : host.substring(0,doubleColon);
         String right=doubleColon==-1 ? "" : host.substring(doubleColon+2);
-        int[] head=parseIpv6Segments(left,false);
+        int[] head=parseIpv6Segments(left,doubleColon==-1);
         int[] tail=doubleColon==-1 ? new int[0] : parseIpv6Segments(right,true);
         if (head==null || tail==null) return null;
         if (doubleColon==-1 && (head.length!=8 && !hasTrailingIpv4(left,head.length))) return null;
@@ -311,8 +312,7 @@ public class SetupService {
             String t=tokens[i];
             if (t.isEmpty()) return null;
             if (t.contains(".")) {
-                if (!allowIpv4Tail && i!=tokens.length-1) return null;
-                if (i!=tokens.length-1) return null;
+                if (!allowIpv4Tail || i!=tokens.length-1) return null;
                 byte[] v4=parseDottedDecimalIpv4(t);
                 if (v4==null) return null;
                 groups.add(((v4[0]&0xff)<<8)|(v4[1]&0xff));

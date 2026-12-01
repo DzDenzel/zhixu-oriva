@@ -59,24 +59,24 @@ class DeviceServiceTest {
 
     @Test
     void setPrimaryClearsOldPrimaryBeforeSettingNewPrimary() {
-        when(deviceMapper.findByUserIdForUpdate(10L)).thenReturn(List.of(device(2L, 10L, LocalDateTime.now())));
+        when(deviceMapper.findByIdForUpdate(2L)).thenReturn(device(2L, 10L, LocalDateTime.now()));
         when(deviceMapper.setPrimary(2L, 10L)).thenReturn(1);
 
         deviceService.setPrimary(10L, 2L);
 
         InOrder order = inOrder(userMapper, deviceMapper);
         order.verify(userMapper).findByIdForUpdate(10L);
-        order.verify(deviceMapper).findByUserIdForUpdate(10L);
+        order.verify(deviceMapper).findByIdForUpdate(2L);
         order.verify(deviceMapper).clearPrimary(10L);
         order.verify(deviceMapper).setPrimary(2L, 10L);
     }
 
     @Test
     void setPrimaryRejectsMissingOrForeignDevice() {
-        when(deviceMapper.findByUserIdForUpdate(10L)).thenReturn(List.of());
+        when(deviceMapper.findByIdForUpdate(99L)).thenReturn(null);
         assertNotFound(() -> deviceService.setPrimary(10L, 99L));
 
-        when(deviceMapper.findByUserIdForUpdate(10L)).thenReturn(List.of(device(1L, 10L, LocalDateTime.now())));
+        when(deviceMapper.findByIdForUpdate(2L)).thenReturn(device(2L, 88L, LocalDateTime.now()));
         assertNotFound(() -> deviceService.setPrimary(10L, 2L));
 
         verify(deviceMapper, never()).clearPrimary(any());

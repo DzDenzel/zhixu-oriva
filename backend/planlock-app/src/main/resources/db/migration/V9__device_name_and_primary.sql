@@ -21,4 +21,4 @@ UPDATE devices
 SET device_name_auto = 0
 WHERE device_name IS NOT NULL
   AND TRIM(device_name) <> ''
-  AND LOWER(TRIM(device_name)) NOT IN ('android', 'unknown', 'web', '知序 web 数字站', '知序 web');
+  AND (LOWER(TRIM(device_name)) COLLATE utf8mb4_0900_bin) NOT IN ('android', 'unknown', 'web', '知序 web 数字站', '知序 web');
