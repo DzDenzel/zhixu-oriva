@@ -147,14 +147,18 @@ class ReminderGuideModelTest {
 
     @Test fun unreachablePreviewNeverOffersConfirmConnectAndCardNeverClaimsConnected() {
         val probingPreview = connectionPreviewDialogState(reachable = null, healthy = false, probing = true)
+        assertEquals("正在检查后端连接", probingPreview.title)
         assertEquals(ConnectionPreviewActionMode.PROBING, probingPreview.actionMode)
 
         val offlinePreview = connectionPreviewDialogState(reachable = false, healthy = false, probing = false)
+        assertEquals("暂未连上后端", offlinePreview.title)
+        assertFalse(offlinePreview.title.contains("确认连接"))
         assertEquals(ConnectionPreviewActionMode.RETRY_OR_SAVE_OFFLINE, offlinePreview.actionMode)
         assertTrue(offlinePreview.statusIsError)
         assertTrue(offlinePreview.statusText.contains("当前无法连接到服务器"))
 
         val onlinePreview = connectionPreviewDialogState(reachable = true, healthy = true, probing = false)
+        assertEquals("确认连接后端", onlinePreview.title)
         assertEquals(ConnectionPreviewActionMode.CONFIRM_CONNECT, onlinePreview.actionMode)
         assertTrue(onlinePreview.statusIsPositive)
 

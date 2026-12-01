@@ -56,7 +56,42 @@ class PlanNotificationCopyTest {
     @Test fun runningTitleAndShortCapsuleFitCompactlyWithoutBrackets() {
         assertEquals("睡觉 · 进行中", PlanNotificationCopy.runningTitle("睡觉"))
         assertEquals("睡觉 进行中", PlanNotificationCopy.shortCapsuleText("睡觉", running = true))
-        assertEquals("专注… 进行中", PlanNotificationCopy.shortCapsuleText("专注深度阅读计划", running = true))
-        assertEquals("睡觉 即将开始", PlanNotificationCopy.shortCapsuleText("睡觉", running = false))
+        assertEquals("专… 进行中", PlanNotificationCopy.shortCapsuleText("专注深度阅读计划", running = true))
+        assertEquals("睡觉 将开始", PlanNotificationCopy.shortCapsuleText("睡觉", running = false))
+        assertEquals("专… 将开始", PlanNotificationCopy.shortCapsuleText("专注深度阅读计划", running = false))
+
+        // Surrogate-pair emoji truncation must never split a high/low surrogate pair
+        val cjkEmoji = PlanNotificationCopy.shortCapsuleText("中😀文睡眠", running = true)
+        assertEquals("中… 进行中", cjkEmoji)
+        val asciiEmojiExactFit = PlanNotificationCopy.shortCapsuleText("A😀BC", running = true)
+        assertEquals("A😀BC 进行中", asciiEmojiExactFit)
+        val asciiEmojiTruncated = PlanNotificationCopy.shortCapsuleText("A😀BCD", running = true)
+        assertEquals("A😀… 进行中", asciiEmojiTruncated)
+        val onlyEmoji = PlanNotificationCopy.shortCapsuleText("😀😁😂", running = false)
+        assertEquals("😀… 将开始", onlyEmoji)
+
+        val samples = listOf("睡觉", "专注深度阅读计划", "中😀文睡眠", "A😀BC", "A😀BCD", "😀😁😂", "Morning Run 5k", " ", "😀")
+        samples.forEach { name ->
+            listOf(true, false).forEach { running ->
+                val capsule = PlanNotificationCopy.shortCapsuleText(name, running)
+                val units = PlanNotificationCopy.capsuleDisplayUnits(capsule)
+                org.junit.Assert.assertTrue("Expected <= 12 units for '$capsule', got $units", units <= 12)
+                for (idx in capsule.indices) {
+                    val c = capsule[idx]
+                    if (Character.isHighSurrogate(c)) {
+                        org.junit.Assert.assertTrue(
+                            "Orphan high surrogate in '$capsule' at $idx",
+                            idx + 1 < capsule.length && Character.isLowSurrogate(capsule[idx + 1]),
+                        )
+                    }
+                    if (Character.isLowSurrogate(c)) {
+                        org.junit.Assert.assertTrue(
+                            "Orphan low surrogate in '$capsule' at $idx",
+                            idx - 1 >= 0 && Character.isHighSurrogate(capsule[idx - 1]),
+                        )
+                    }
+                }
+            }
+        }
     }
 }

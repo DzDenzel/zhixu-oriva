@@ -136,4 +136,49 @@ class TodayLocalReaderTest {
         // c1 deduplicated across behavior + pending, c2 added locally, qa-self and yesterday excluded -> 2 > cached 1
         assertEquals(2, data.violations)
     }
+
+    @Test
+    fun `cached twenty plus one unpushed pending violation becomes twenty one and cross midnight uses recordAt`() = runBlocking {
+        val syncedBehavior = RhythmBehavior(
+            id = 101L, clientId = "synced-1", packageName = "com.tencent.mm",
+            recordAt = "2026-10-04T09:00:00", startedAt = "2026-10-04T08:59:00", endedAt = "2026-10-04T09:00:00",
+            durationMs = 60_000,
+        )
+        val unpushedBehaviorCopy = RhythmBehavior(
+            id = 0L, clientId = "unpushed-21", packageName = "com.tencent.mm",
+            recordAt = "2026-10-04T11:00:00", startedAt = "2026-10-04T10:59:40", endedAt = "2026-10-04T11:00:00",
+            durationMs = 20_000,
+        )
+        val unpushedPending = PendingRecordEntity(
+            type = "violation", planId = 7, clientId = "unpushed-21", packageName = "com.tencent.mm",
+            recordAt = "2026-10-04T11:00:00", startedAt = "2026-10-04T10:59:40", endedAt = "2026-10-04T11:00:00",
+            durationMs = 20_000,
+        )
+        val reader = TodayLocalReader(
+            plans = { emptyList() },
+            schedules = { emptyList() },
+            overview = { SyncOverview(TodaySummary("2026-10-04", null, violationCount = 20, unlockCount = 0)) },
+            weather = { null },
+            behaviors = { listOf(syncedBehavior, unpushedBehaviorCopy) },
+            pendingViolations = { listOf(unpushedPending) },
+        )
+        val data = requireNotNull(reader.read(null, "2026-10-04").data)
+        assertEquals(21, data.violations)
+
+        // Cross-midnight 23:59:55 -> 00:00:05 with recordAt on 2026-10-04 matches backend record_at window
+        val crossMidnight = PendingRecordEntity(
+            type = "violation", planId = 7, clientId = "cross-midnight-1", packageName = "com.tencent.mm",
+            recordAt = "2026-10-04T00:00:05", startedAt = "2026-10-03T23:59:55", endedAt = "2026-10-04T00:00:05",
+            durationMs = 10_000,
+        )
+        val crossReader = TodayLocalReader(
+            plans = { emptyList() },
+            schedules = { emptyList() },
+            overview = { SyncOverview() },
+            weather = { null },
+            pendingViolations = { listOf(crossMidnight) },
+        )
+        assertEquals(0, requireNotNull(crossReader.read(null, "2026-10-03").data).violations)
+        assertEquals(1, requireNotNull(crossReader.read(null, "2026-10-04").data).violations)
+    }
 }

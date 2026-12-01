@@ -272,7 +272,7 @@ fun ConnectionSettingsScreen(
         )
         AlertDialog(
             onDismissRequest = { if (!busy) { preview = null; previewKey = null; previewHealth = null } },
-            title = { Text("确认连接后端") },
+            title = { Text(previewState.title) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(config.instanceLabel, style = MaterialTheme.typography.titleMedium)
@@ -474,6 +474,7 @@ private const val CONNECTION_PROBE_FRESHNESS_MS = 30_000L
 internal enum class ConnectionPreviewActionMode { PROBING, CONFIRM_CONNECT, RETRY_OR_SAVE_OFFLINE }
 
 internal data class ConnectionPreviewDialogUi(
+    val title: String,
     val statusText: String,
     val statusIsPositive: Boolean,
     val statusIsError: Boolean,
@@ -486,18 +487,21 @@ internal fun connectionPreviewDialogState(
     probing: Boolean,
 ): ConnectionPreviewDialogUi = when {
     probing || reachable == null -> ConnectionPreviewDialogUi(
+        title = "正在检查后端连接",
         statusText = "正在检测服务器连接…",
         statusIsPositive = false,
         statusIsError = false,
         actionMode = ConnectionPreviewActionMode.PROBING,
     )
     reachable -> ConnectionPreviewDialogUi(
+        title = "确认连接后端",
         statusText = if (healthy) "服务在线 · 连接正常" else "已连上服务器（服务正在启动或未就绪）",
         statusIsPositive = healthy,
         statusIsError = false,
         actionMode = ConnectionPreviewActionMode.CONFIRM_CONNECT,
     )
     else -> ConnectionPreviewDialogUi(
+        title = "暂未连上后端",
         statusText = "当前无法连接到服务器（请检查是否与电脑处于同一局域网，或服务器是否已启动）",
         statusIsPositive = false,
         statusIsError = true,
