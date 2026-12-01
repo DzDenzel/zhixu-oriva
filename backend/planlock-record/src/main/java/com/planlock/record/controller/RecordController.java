@@ -1,6 +1,8 @@
 package com.planlock.record.controller;
 
 import com.planlock.common.ApiResponse;
+import com.planlock.common.BusinessException;
+import com.planlock.common.ErrorCode;
 import com.planlock.common.auth.UserContext;
 import com.planlock.record.dto.ExecutionRecordRequest;
 import com.planlock.record.dto.RecordHistoryResponse;
@@ -20,6 +22,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.DateTimeException;
+import java.time.ZoneId;
+
 /**
  * 记录与统计接口（对应 04-技术实现/接口设计.md 2.5）。
  */
@@ -27,6 +32,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/records")
 @RequiredArgsConstructor
 public class RecordController {
+
+    private static final int MAX_TIMEZONE_LENGTH = 64;
 
     private final RecordService recordService;
 
@@ -59,8 +66,26 @@ public class RecordController {
     }
 
     @GetMapping("/today")
-    public ApiResponse<TodaySummary> today() {
-        return ApiResponse.ok(recordService.today(UserContext.userId()));
+    public ApiResponse<TodaySummary> today(@RequestParam(required = false) String tz) {
+        ZoneId zone;
+        if (tz == null) {
+            zone = ZoneId.systemDefault();
+        } else {
+            if (tz.length() > MAX_TIMEZONE_LENGTH) {
+                throw new BusinessException(ErrorCode.INVALID_PARAM, "无效时区参数");
+            }
+            String trimmed = tz.trim();
+            if (trimmed.isEmpty()) {
+                zone = ZoneId.systemDefault();
+            } else {
+                try {
+                    zone = ZoneId.of(trimmed);
+                } catch (DateTimeException ex) {
+                    throw new BusinessException(ErrorCode.INVALID_PARAM, "无效时区参数");
+                }
+            }
+        }
+        return ApiResponse.ok(recordService.today(UserContext.userId(), zone));
     }
 
     @GetMapping("/stats")

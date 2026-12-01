@@ -6,6 +6,7 @@ import com.planlock.record.dto.RhythmSummary;
 import com.planlock.record.dto.RhythmSummary.*;
 import java.time.Duration;
 import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -90,7 +91,7 @@ public final class RhythmStats {
         var previous = values(counts, previousStart, currentStart);
         return new RhythmSummary(headline, streak, week, prevWeek, minutes(current.stream().mapToLong(Counts::micros).sum()),
                 minutes(previous.stream().mapToLong(Counts::micros).sum()), current.stream().mapToInt(Counts::early).sum(),
-                previous.stream().mapToInt(Counts::early).sum(), calendar, performance, distraction(behavior, recentStart, tomorrow), source);
+                previous.stream().mapToInt(Counts::early).sum(), calendar, performance, distraction(behavior, byId, recentStart, tomorrow), source);
     }
 
     private static List<Counts> values(Map<Key, Counts> counts, LocalDate start, LocalDate end) {
@@ -140,19 +141,87 @@ public final class RhythmStats {
             };
         } catch (Exception ignored) { return false; }
     }
-    private static Distraction distraction(List<Behavior> rows, LocalDate start, LocalDate end) {
-        var closed = unique(rows, b -> b.clientId(), b -> b.id()).stream().filter(b -> !"com.planlock.app".equals(b.packageName()) && b.startedAt() != null && !b.startedAt().isBefore(start.atStartOfDay()) &&
-                b.startedAt().isBefore(end.atStartOfDay()) && b.endedAt() != null && !b.endedAt().isBefore(b.startedAt()) && b.durationMs() != null && b.durationMs() >= 0).toList();
+    private static Distraction distraction(List<Behavior> rows, Map<Long, Plan> plansById, LocalDate start, LocalDate end) {
+        var closed = unique(rows, b -> b.clientId(), b -> b.id()).stream()
+                .filter(b -> !OwnPackages.isOwn(b.packageName())
+                        && b.startedAt() != null
+                        && !b.startedAt().isBefore(start.atStartOfDay())
+                        && b.startedAt().isBefore(end.atStartOfDay())
+                        && b.endedAt() != null
+                        && !b.endedAt().isBefore(b.startedAt())
+                        && b.durationMs() != null
+                        && b.durationMs() >= 0)
+                .toList();
         if (closed.isEmpty()) return null;
-        var groups = closed.stream().collect(Collectors.groupingBy(b -> b.packageName() == null || b.packageName().isBlank() ? "unknown" : b.packageName()));
-        record App(String pkg, String name, long millis) {}
+        var groups = closed.stream().collect(Collectors.groupingBy(b -> normalizePackage(b.packageName())));
+        record App(String pkg, String name, long millis, int count) {}
         var sources = groups.entrySet().stream().map(entry -> {
-            var latest = entry.getValue().stream().max(Comparator.comparing(Behavior::startedAt).thenComparing(b -> b.id() == null ? 0 : b.id())).orElseThrow();
+            var latest = entry.getValue().stream()
+                    .max(Comparator.comparing(Behavior::startedAt).thenComparing(b -> b.id() == null ? 0L : b.id()))
+                    .orElseThrow();
             String name = latest.appName() == null || latest.appName().isBlank() ? entry.getKey() : latest.appName();
-            return new App(entry.getKey(), name, entry.getValue().stream().mapToLong(Behavior::durationMs).sum());
+            long totalMs = entry.getValue().stream().mapToLong(Behavior::durationMs).sum();
+            return new App(entry.getKey(), name, totalMs, entry.getValue().size());
         }).sorted(Comparator.comparingLong(App::millis).reversed().thenComparing(App::pkg)).limit(3)
-                .map(a -> new DistractionSource(a.name(), (int) (a.millis() / 60_000))).toList();
-        return new Distraction((int) (closed.stream().mapToLong(Behavior::durationMs).sum() / 60_000), sources);
+                .map(a -> new DistractionSource(a.name(), (int) (a.millis() / 60_000), durationSeconds(a.millis()), a.count()))
+                .toList();
+        var recentEvents = closed.stream()
+                .sorted(Comparator.comparing(Behavior::startedAt, Comparator.reverseOrder())
+                        .thenComparing(b -> b.id() == null ? 0L : b.id(), Comparator.reverseOrder()))
+                .limit(20)
+                .map(b -> {
+                    String pkg = normalizePackage(b.packageName());
+                    String appName = b.appName() == null || b.appName().isBlank() ? pkg : b.appName();
+                    long planId = b.planId() == null ? 0L : b.planId();
+                    String planName = resolvePlanName(b.planName(), planId, plansById);
+                    return new DistractionEvent(
+                            appName,
+                            pkg,
+                            planId,
+                            planName,
+                            DateTimeFormatter.ISO_LOCAL_DATE_TIME.format(b.startedAt()),
+                            DateTimeFormatter.ISO_LOCAL_DATE_TIME.format(b.endedAt()),
+                            durationSeconds(b.durationMs()),
+                            b.sourceLevel() == null ? "" : b.sourceLevel()
+                    );
+                })
+                .toList();
+        long totalMillis = closed.stream().mapToLong(Behavior::durationMs).sum();
+        return new Distraction(
+                (int) (totalMillis / 60_000),
+                sources,
+                durationSeconds(totalMillis),
+                closed.size(),
+                recentEvents
+        );
+    }
+
+    private static int durationSeconds(long durationMs) {
+        if (durationMs <= 0) {
+            return 0;
+        }
+        if (durationMs < 1000) {
+            return 1;
+        }
+        return (int) Math.min(Integer.MAX_VALUE, durationMs / 1000);
+    }
+
+    private static String normalizePackage(String packageName) {
+        return packageName == null || packageName.isBlank() ? "unknown" : packageName;
+    }
+
+    private static String resolvePlanName(String rawPlanName, long planId, Map<Long, Plan> plansById) {
+        if (rawPlanName != null && !rawPlanName.isBlank()) {
+            return rawPlanName;
+        }
+        if (planId > 0 && plansById != null) {
+            Plan plan = plansById.get(planId);
+            if (plan != null && plan.name() != null) {
+                return plan.name();
+            }
+            return "已删除计划";
+        }
+        return "";
     }
     private static <T> List<T> unique(List<T> rows, java.util.function.Function<T, String> client, java.util.function.Function<T, Long> id) {
         Set<String> keys = new HashSet<>(); List<T> result = new ArrayList<>();

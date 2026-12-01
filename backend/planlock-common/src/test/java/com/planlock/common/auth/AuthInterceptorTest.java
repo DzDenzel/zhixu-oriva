@@ -14,6 +14,10 @@ import java.util.Date;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * AuthInterceptor 单元测试（验证鉴权拦截器与 UserContext 生命周期）。
@@ -86,6 +90,51 @@ class AuthInterceptorTest {
 
         assertUnauthorized(request);
         assertThat(UserContext.get()).isNull();
+    }
+
+    @Test
+    void preHandleInvokesRecorderWhenBothUidAndDidPresent() {
+        DeviceActivityRecorder recorder = mock(DeviceActivityRecorder.class);
+        AuthInterceptor recordingInterceptor = new AuthInterceptor(jwtUtil, recorder);
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader("Authorization", "Bearer " + jwtUtil.generate(42L, 7L));
+
+        boolean allowed = recordingInterceptor.preHandle(request, new MockHttpServletResponse(), new Object());
+
+        assertThat(allowed).isTrue();
+        assertThat(UserContext.userId()).isEqualTo(42L);
+        assertThat(UserContext.deviceId()).isEqualTo(7L);
+        verify(recorder).recordActivity(42L, 7L);
+    }
+
+    @Test
+    void preHandleSkipsRecorderWhenDidMissingAndIsolatesRecorderFailure() {
+        DeviceActivityRecorder recorder = mock(DeviceActivityRecorder.class);
+        AuthInterceptor recordingInterceptor = new AuthInterceptor(jwtUtil, recorder);
+
+        String tokenWithoutDid = Jwts.builder()
+                .subject("42")
+                .claim("uid", 42L)
+                .issuedAt(new Date())
+                .expiration(new Date(System.currentTimeMillis() + 60_000L))
+                .signWith(Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8)))
+                .compact();
+        MockHttpServletRequest noDidRequest = new MockHttpServletRequest();
+        noDidRequest.addHeader("Authorization", "Bearer " + tokenWithoutDid);
+
+        assertThat(recordingInterceptor.preHandle(noDidRequest, new MockHttpServletResponse(), new Object())).isTrue();
+        assertThat(UserContext.userId()).isEqualTo(42L);
+        assertThat(UserContext.deviceId()).isNull();
+        verifyNoInteractions(recorder);
+
+        UserContext.clear();
+        doThrow(new RuntimeException("transient db error")).when(recorder).recordActivity(42L, 7L);
+        MockHttpServletRequest failingRecorderReq = new MockHttpServletRequest();
+        failingRecorderReq.addHeader("Authorization", "Bearer " + jwtUtil.generate(42L, 7L));
+
+        assertThat(recordingInterceptor.preHandle(failingRecorderReq, new MockHttpServletResponse(), new Object())).isTrue();
+        assertThat(UserContext.userId()).isEqualTo(42L);
+        assertThat(UserContext.deviceId()).isEqualTo(7L);
     }
 
     private void assertUnauthorized(MockHttpServletRequest request) {

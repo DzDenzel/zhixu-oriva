@@ -16,6 +16,12 @@ import java.util.List;
 @Mapper
 public interface ViolationRecordMapper {
 
+    String NOT_OWN_PACKAGE = "(v.package_name IS NULL OR NOT ("
+            + "LOWER(TRIM(v.package_name)) = 'com.planlock.app' "
+            + "OR LOWER(TRIM(v.package_name)) = 'com.planlock.req044.qa' "
+            + "OR LOWER(TRIM(v.package_name)) LIKE 'com.planlock.app.%'"
+            + "))";
+
     @Select("SELECT v.* FROM violation_records v JOIN plans p ON v.plan_id = p.id "
             + "WHERE p.user_id = #{userId} AND v.id > #{afterId} ORDER BY v.id LIMIT #{limit}")
     List<ViolationRecord> findHistoryAfter(@Param("userId") Long userId,
@@ -28,7 +34,8 @@ public interface ViolationRecordMapper {
     int insert(ViolationRecord record);
 
     @Select("SELECT v.* FROM violation_records v JOIN plans p ON v.plan_id = p.id "
-            + "WHERE p.user_id = #{userId} AND v.record_at BETWEEN #{start} AND #{end} ORDER BY v.record_at DESC")
+            + "WHERE p.user_id = #{userId} AND v.record_at >= #{start} AND v.record_at < #{end} "
+            + "AND " + NOT_OWN_PACKAGE + " ORDER BY v.record_at DESC")
     List<ViolationRecord> findByUserBetween(@Param("userId") Long userId,
                                             @Param("start") LocalDateTime start,
                                             @Param("end") LocalDateTime end);
@@ -44,6 +51,7 @@ public interface ViolationRecordMapper {
             + "FROM violation_records v JOIN plans p ON v.plan_id = p.id "
             + "WHERE p.user_id = #{userId} AND v.started_at >= #{start} AND v.started_at < #{end} "
             + "AND v.ended_at IS NOT NULL AND v.duration_ms IS NOT NULL "
+            + "AND " + NOT_OWN_PACKAGE + " "
             + "GROUP BY COALESCE(NULLIF(v.package_name, ''), 'unknown') "
             + "ORDER BY totalDurationMs DESC, packageName ASC")
     List<ViolationAppStat> aggregateClosedV2ByAppBetween(@Param("userId") Long userId,
@@ -52,14 +60,16 @@ public interface ViolationRecordMapper {
 
     @Select("SELECT COUNT(*) FROM violation_records v JOIN plans p ON v.plan_id = p.id "
             + "WHERE p.user_id = #{userId} AND v.started_at >= #{start} AND v.started_at < #{end} "
-            + "AND v.ended_at IS NOT NULL AND v.duration_ms IS NOT NULL")
+            + "AND v.ended_at IS NOT NULL AND v.duration_ms IS NOT NULL "
+            + "AND " + NOT_OWN_PACKAGE)
     int countClosedV2Between(@Param("userId") Long userId,
                              @Param("start") LocalDateTime start,
                              @Param("end") LocalDateTime end);
 
     @Select("SELECT COALESCE(SUM(v.duration_ms), 0) FROM violation_records v JOIN plans p ON v.plan_id = p.id "
             + "WHERE p.user_id = #{userId} AND v.started_at >= #{start} AND v.started_at < #{end} "
-            + "AND v.ended_at IS NOT NULL AND v.duration_ms IS NOT NULL")
+            + "AND v.ended_at IS NOT NULL AND v.duration_ms IS NOT NULL "
+            + "AND " + NOT_OWN_PACKAGE)
     long sumClosedV2DurationBetween(@Param("userId") Long userId,
                                     @Param("start") LocalDateTime start,
                                     @Param("end") LocalDateTime end);

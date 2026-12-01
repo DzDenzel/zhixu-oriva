@@ -23,15 +23,23 @@ public class DeviceService {
 
     private final DeviceMapper deviceMapper;
     private final UserMapper userMapper;
+    private final ThrottledDeviceActivityRecorder activityRecorder;
 
     @Autowired
-    public DeviceService(DeviceMapper deviceMapper, UserMapper userMapper) {
+    public DeviceService(DeviceMapper deviceMapper,
+                         UserMapper userMapper,
+                         @Autowired(required = false) ThrottledDeviceActivityRecorder activityRecorder) {
         this.deviceMapper = deviceMapper;
         this.userMapper = userMapper;
+        this.activityRecorder = activityRecorder;
+    }
+
+    public DeviceService(DeviceMapper deviceMapper, UserMapper userMapper) {
+        this(deviceMapper, userMapper, null);
     }
 
     DeviceService(DeviceMapper deviceMapper) {
-        this(deviceMapper, null);
+        this(deviceMapper, null, null);
     }
 
     public List<Device> list(Long userId) {
@@ -69,6 +77,9 @@ public class DeviceService {
         }
         if (deviceMapper.deleteOwned(deviceId, userId) != 1) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "设备不存在");
+        }
+        if (activityRecorder != null) {
+            activityRecorder.evict(userId, deviceId);
         }
     }
 }

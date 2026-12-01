@@ -5,22 +5,33 @@ import com.planlock.account.mapper.DeviceMapper;
 import com.planlock.account.mapper.UserMapper;
 import com.planlock.common.BusinessException;
 import com.planlock.common.ErrorCode;
+import com.planlock.common.auth.AuthInterceptor;
+import com.planlock.common.auth.JwtUtil;
+import com.planlock.common.auth.UserContext;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -40,6 +51,11 @@ class DeviceServiceTest {
     @BeforeEach
     void setUp() {
         deviceService = new DeviceService(deviceMapper, userMapper);
+    }
+
+    @AfterEach
+    void tearDown() {
+        UserContext.clear();
     }
 
     @Test
@@ -93,6 +109,46 @@ class DeviceServiceTest {
         when(deviceMapper.findByIdForUpdate(4L)).thenReturn(device(4L, 77L, LocalDateTime.now()));
         assertNotFound(() -> deviceService.unbind(10L, 4L));
         verify(deviceMapper, never()).deleteOwned(4L, 10L);
+    }
+
+    @Test
+    void unbindEvictsHeartbeatThrottleCacheOnlyAfterOwnedDeletion() {
+        ThrottledDeviceActivityRecorder recorder = mock(ThrottledDeviceActivityRecorder.class);
+        DeviceService serviceWithRecorder = new DeviceService(deviceMapper, userMapper, recorder);
+
+        when(deviceMapper.findByIdForUpdate(3L)).thenReturn(device(3L, 10L, LocalDateTime.now()));
+        when(deviceMapper.deleteOwned(3L, 10L)).thenReturn(1);
+        serviceWithRecorder.unbind(10L, 3L);
+        verify(recorder).evict(10L, 3L);
+
+        when(deviceMapper.findByIdForUpdate(4L)).thenReturn(device(4L, 77L, LocalDateTime.now()));
+        assertNotFound(() -> serviceWithRecorder.unbind(10L, 4L));
+        verify(recorder, never()).evict(10L, 4L);
+        verify(recorder, never()).evict(77L, 4L);
+    }
+
+    @Test
+    void authenticatedRequestRefreshesStaleDeviceSoListImmediatelyReportsOnline() {
+        Device stale = device(5L, 10L, LocalDateTime.now().minusMinutes(12));
+        AtomicReference<Device> stored = new AtomicReference<>(stale);
+
+        when(deviceMapper.touch(eq(5L), eq(10L), any(LocalDateTime.class))).thenAnswer(inv -> {
+            stored.get().setLastOnlineAt(inv.getArgument(2));
+            return 1;
+        });
+        when(deviceMapper.findByUserId(10L)).thenAnswer(inv -> List.of(stored.get()));
+
+        ThrottledDeviceActivityRecorder recorder = new ThrottledDeviceActivityRecorder(deviceMapper);
+        JwtUtil jwtUtil = new JwtUtil("planlock-device-online-test-secret-32", 60);
+        AuthInterceptor interceptor = new AuthInterceptor(jwtUtil, recorder);
+
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader("Authorization", "Bearer " + jwtUtil.generate(10L, 5L));
+        interceptor.preHandle(request, new MockHttpServletResponse(), new Object());
+
+        List<Device> result = deviceService.list(10L);
+        assertThat(result).hasSize(1);
+        assertThat(result.getFirst().getOnline()).isTrue();
     }
 
     private static Device device(Long id, Long userId, LocalDateTime lastOnlineAt) {
