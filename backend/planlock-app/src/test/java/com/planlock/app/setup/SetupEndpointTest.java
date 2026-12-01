@@ -102,9 +102,11 @@ class SetupEndpointTest {
         assertThat(result.getResponse().getHeader("Content-Security-Policy"))
                 .contains("script-src 'self'", "style-src 'self'", "default-src 'none'");
         assertThat(html)
-                .contains("初始化","setupToken","accessUrl","password","confirmPassword","toggle-visibility","lan-warning","go-web-login","/login","serverUrl","connectUri","advanced-details")
-                .doesNotContain("cdn.", "https://fonts", "install-secret", "<style", " style=", "onclick=", "onchange=", "onsubmit=");
+                .contains("初始化","setupToken","accessUrl","password","confirmPassword","toggle-visibility","lan-warning","go-web-login","/login","serverUrl","connectUri","advanced-details","method=\"post\"","<noscript>","disabled>创建账号")
+                .doesNotContain("cdn.", "https://fonts", "install-secret", "<style", " style=", "onclick=", "onchange=", "onsubmit=", "name=\"setupToken\"", "name=\"password\"");
         assertThat(html.replace("<script src=\"/setup-assets/setup.js\" defer></script>", "")).doesNotContain("<script");
+        var js=new org.springframework.core.io.ClassPathResource("static/setup-assets/setup.js").getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(js).contains("submitButton.disabled = false", "resetVisibilityToggles()", "confirmPasswordInput.value = ''", "setupTokenInput.value = ''");
     }
     @Test void privateAddressesProduceExactlyFiveFieldsAndQrRoundTripsUtf8() throws Exception {
         for(String url:List.of("http://192.168.1.8:8080", "http://[fd12::1]:8080", "http://[::1]:8080", "http://my-nas.local:8080", "http://nas:8080")) {

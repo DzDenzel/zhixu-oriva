@@ -2,9 +2,10 @@ package com.planlock.account.service;
 
 import com.planlock.account.entity.Device;
 import com.planlock.account.mapper.DeviceMapper;
+import com.planlock.account.mapper.UserMapper;
 import com.planlock.common.BusinessException;
 import com.planlock.common.ErrorCode;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -15,12 +16,22 @@ import java.util.List;
  * 设备管理服务（account 模块）。
  */
 @Service
-@RequiredArgsConstructor
 public class DeviceService {
 
     private static final long ONLINE_WINDOW_MINUTES = 5;
 
     private final DeviceMapper deviceMapper;
+    private final UserMapper userMapper;
+
+    @Autowired
+    public DeviceService(DeviceMapper deviceMapper, UserMapper userMapper) {
+        this.deviceMapper = deviceMapper;
+        this.userMapper = userMapper;
+    }
+
+    DeviceService(DeviceMapper deviceMapper) {
+        this(deviceMapper, null);
+    }
 
     public List<Device> list(Long userId) {
         List<Device> devices = deviceMapper.findByUserId(userId);
@@ -33,15 +44,22 @@ public class DeviceService {
 
     @Transactional
     public void setPrimary(Long userId, Long deviceId) {
+        if (userMapper != null) {
+            userMapper.findByIdForUpdate(userId);
+        }
         requireOwnedDevice(userId, deviceId);
         deviceMapper.clearPrimary(userId);
-        deviceMapper.setPrimary(deviceId);
+        if (deviceMapper.setPrimary(deviceId, userId) != 1) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "设备不存在");
+        }
     }
 
     @Transactional
     public void unbind(Long userId, Long deviceId) {
         requireOwnedDevice(userId, deviceId);
-        deviceMapper.delete(deviceId);
+        if (deviceMapper.deleteOwned(deviceId, userId) != 1) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "设备不存在");
+        }
     }
 
     private Device requireOwnedDevice(Long userId, Long deviceId) {

@@ -13,6 +13,7 @@ public class Device {
     private Long id;
     private Long userId;
     private String deviceName;
+    private Boolean deviceNameAuto;
     private String platform;
     private String deviceUid;
     private Boolean isPrimary;

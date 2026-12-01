@@ -111,25 +111,53 @@ public class SetupService {
 
     static Map<String,Object> parseConnectUri(String rawUri,String override) {
         try {
-            if (rawUri==null || rawUri.isBlank()) throw new IllegalArgumentException();
-            URI uri=new URI(rawUri.trim());
-            if (!"oriva".equalsIgnoreCase(uri.getScheme()) || !"connect".equalsIgnoreCase(uri.getAuthority())) {
+            if (rawUri==null || rawUri.isBlank() || rawUri.length()>4096 || rawUri.chars().anyMatch(c->Character.isISOControl(c)||Character.isWhitespace(c))) {
+                throw new IllegalArgumentException();
+            }
+            URI uri=new URI(rawUri);
+            if (!"oriva".equalsIgnoreCase(uri.getScheme())
+                    || !"connect".equalsIgnoreCase(uri.getRawAuthority())
+                    || uri.getRawUserInfo()!=null
+                    || uri.getPort()!=-1) {
+                throw new IllegalArgumentException();
+            }
+            String rawPath=uri.getRawPath();
+            if (rawPath!=null && !rawPath.isEmpty()) {
+                throw new IllegalArgumentException();
+            }
+            if (uri.getRawFragment()!=null) {
                 throw new IllegalArgumentException();
             }
             String rawQuery=uri.getRawQuery();
-            if (rawQuery==null || rawQuery.isBlank()) throw new IllegalArgumentException();
+            if (rawQuery==null || rawQuery.isBlank()) {
+                throw new IllegalArgumentException();
+            }
             String url=null;
             String name=null;
-            for (String part : rawQuery.split("&")) {
-                if (part.isEmpty()) continue;
+            for (String part : rawQuery.split("&",-1)) {
+                if (part.isEmpty()) throw new IllegalArgumentException();
                 int eq=part.indexOf('=');
-                if (eq<=0) continue;
+                if (eq<=0) throw new IllegalArgumentException();
                 String key=URLDecoder.decode(part.substring(0,eq),StandardCharsets.UTF_8);
                 String val=URLDecoder.decode(part.substring(eq+1),StandardCharsets.UTF_8);
-                if (("url".equals(key) || "u".equals(key)) && url==null) url=val;
-                else if (("name".equals(key) || "n".equals(key)) && name==null) name=val;
+                if (val.chars().anyMatch(Character::isISOControl)) throw new IllegalArgumentException();
+                if ("url".equals(key) || "u".equals(key)) {
+                    if (url!=null) throw failure(HttpStatus.BAD_REQUEST,"紧凑连接 URI 包含重复的服务器地址参数");
+                    url=val;
+                } else if ("name".equals(key) || "n".equals(key)) {
+                    if (name!=null) throw failure(HttpStatus.BAD_REQUEST,"紧凑连接 URI 包含重复的实例名称参数");
+                    name=val;
+                } else {
+                    throw failure(HttpStatus.BAD_REQUEST,"紧凑连接 URI 包含不支持的参数");
+                }
+            }
+            if (url==null || url.isBlank()) {
+                throw failure(HttpStatus.BAD_REQUEST,"紧凑连接 URI 缺少服务器地址");
             }
             String label=trimAppWhitespace(name);
+            if (label.length()>80) {
+                throw failure(HttpStatus.BAD_REQUEST,"实例名称需要 1—80 个字符");
+            }
             return connection(label.isEmpty()?"我的知序":label,url,override);
         } catch (ResponseStatusException e) {
             throw e;
@@ -181,18 +209,28 @@ public class SetupService {
             return uri;
         } catch (Exception e) { throw failure(HttpStatus.BAD_REQUEST,"访问地址无效：公网需 HTTPS，私网可使用 HTTP；地址不能包含凭据、查询或片段"); }
     }
-    // Match the App's schema parser without resolving arbitrary DNS names.
+    /**
+     * 判断主机是否为局域网/本机私网地址（与客户端 {@code ConnectionConfig} 保持一致且不触发任意 DNS 解析）：
+     * <ol>
+     *   <li>优先判定数值型 IPv4（含点分与纯十进制/十六进制单标签形式）与 IPv6 字面量，防止公网十进制 IP 误落入单标签放行；</li>
+     *   <li>其次放行显式本地命名边界：{@code localhost}、{@code *.local}、{@code *.lan} 及含字母的非纯数字单标签内网短主机名（如 {@code nas}）。
+     *       单标签短主机名仅作私网命名兼容假设，不用于公网跨站信任。</li>
+     * </ol>
+     */
     static boolean isLanHost(String input) {
+        if (input==null || input.isBlank()) return false;
         String host=input.toLowerCase(Locale.ROOT);
         if (host.startsWith("[") && host.endsWith("]")) host=host.substring(1,host.length()-1);
-        if (host.equals("localhost") || host.endsWith(".local") || host.endsWith(".lan") || (!host.contains(".") && !host.contains(":"))) return true;
-        if (host.contains(":") || host.matches("[0-9.]+")) {
+        if (host.contains(":") || host.matches("[0-9.]+") || host.matches("(?:0x[0-9a-f]+)(?:\\.[0-9a-fx]+)*")) {
             try {
                 InetAddress address=InetAddress.getByName(host); byte[] bytes=address.getAddress();
-                return address.isSiteLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress() || bytes.length==16 && (bytes[0]&0xfe)==0xfc;
+                return address.isSiteLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress() || (bytes.length==16 && (bytes[0]&0xfe)==0xfc);
             } catch (Exception ignored) { return false; }
         }
-        return false;
+        return host.equals("localhost")
+                || host.endsWith(".local")
+                || host.endsWith(".lan")
+                || (!host.contains(".") && host.matches("[a-z0-9-]+") && host.chars().anyMatch(c -> c >= 'a' && c <= 'z'));
     }
     private String qr(String payload) {
         try {

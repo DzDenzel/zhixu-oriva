@@ -37,7 +37,7 @@ CREATE TABLE IF NOT EXISTS devices (
   device_name    VARCHAR(80) NULL COMMENT '设备名',
   platform       VARCHAR(20) NOT NULL COMMENT 'android / ios / windows',
   device_uid     VARCHAR(100) NOT NULL COMMENT '设备唯一标识',
-  is_primary     TINYINT     NOT NULL DEFAULT 0 COMMENT '是否主设备',
+  is_primary     TINYINT     NOT NULL DEFAULT 0 COMMENT '是否主设备（V9 起由 primary_user_id 生成列与 uk_devices_primary_user 强制每账号至多一台）',
   last_online_at DATETIME    NULL COMMENT '最近在线时间',
   created_at     DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at     DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS devices (
   UNIQUE KEY uk_devices_device_uid (device_uid),
   KEY idx_devices_user_id (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='设备';
+-- 注：devices.device_name_auto、primary_user_id 与 uk_devices_primary_user 由 V9__device_name_and_primary.sql 迁移添加。
 
 -- ---------------------------------------------------------------------------
 -- plan 模块

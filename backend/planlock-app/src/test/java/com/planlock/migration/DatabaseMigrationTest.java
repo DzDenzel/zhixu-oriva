@@ -394,6 +394,12 @@ class DatabaseMigrationTest {
                 .containsExactly("duration_ms", "ended_at", "source_level", "started_at");
         assertThat(schema.query("SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='" + schema.name + "' AND TABLE_NAME='devices' AND COLUMN_NAME='device_name'"))
                 .containsExactly("varchar(80)");
+        assertThat(schema.query("SELECT COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='" + schema.name + "' AND TABLE_NAME='devices' AND COLUMN_NAME='device_name_auto'"))
+                .containsExactly("tinyint(1)|NO|1");
+        assertThat(schema.query("SELECT DATA_TYPE,IS_NULLABLE,EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='" + schema.name + "' AND TABLE_NAME='devices' AND COLUMN_NAME='primary_user_id'"))
+                .containsExactly("bigint|YES|STORED GENERATED");
+        assertThat(schema.query("SELECT NON_UNIQUE,GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='" + schema.name + "' AND TABLE_NAME='devices' AND INDEX_NAME='uk_devices_primary_user' GROUP BY INDEX_NAME,NON_UNIQUE"))
+                .containsExactly("0|primary_user_id");
     }
 
     private static void assertCreationIdentityStructure(Schema schema) throws Exception {

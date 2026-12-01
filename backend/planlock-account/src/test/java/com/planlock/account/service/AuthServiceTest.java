@@ -23,6 +23,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -40,6 +41,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -126,7 +128,7 @@ class AuthServiceTest {
 
         AuthResponse res = authService.deviceRegister(deviceReq("uid-anon", "Pixel", "android"));
 
-        verify(deviceMapper).touch(eq(202L), any(LocalDateTime.class));
+        verify(deviceMapper).touch(eq(202L), eq(102L), any(LocalDateTime.class));
         verify(userMapper, never()).insert(any());
         assertThat(res.getUserId()).isEqualTo(102L);
         assertThat(res.getDeviceId()).isEqualTo(202L);
@@ -145,13 +147,23 @@ class AuthServiceTest {
             ((User) inv.getArgument(0)).setId(103L);
             return 1;
         }).when(userMapper).insert(any(User.class));
+        doAnswer(inv -> {
+            ((Device) inv.getArgument(0)).setId(303L);
+            return 1;
+        }).when(deviceMapper).insert(any(Device.class));
 
         AuthResponse res = authService.deviceRegister(deviceReq("uid-reinstall", "Phone", "android"));
 
         assertThat(res.getUserId()).isEqualTo(103L);
-        assertThat(res.getDeviceId()).isEqualTo(203L);
-        verify(deviceMapper).update(existing);
-        assertThat(existing.getUserId()).isEqualTo(103L);
+        assertThat(res.getDeviceId()).isEqualTo(303L);
+        verify(deviceMapper, never()).updateOwned(any());
+        verify(deviceMapper, never()).transferOwned(any(), any());
+        assertThat(existing.getUserId()).isEqualTo(50L);
+
+        ArgumentCaptor<Device> inserted = ArgumentCaptor.forClass(Device.class);
+        verify(deviceMapper).insert(inserted.capture());
+        assertThat(inserted.getValue().getUserId()).isEqualTo(103L);
+        assertThat(inserted.getValue().getDeviceUid()).startsWith("anon-").isNotEqualTo("uid-reinstall");
     }
 
     @Test
@@ -171,7 +183,7 @@ class AuthServiceTest {
 
         AuthResponse res = authService.deviceRegister(req);
 
-        verify(deviceMapper).touch(eq(88L), any(LocalDateTime.class));
+        verify(deviceMapper).touch(eq(88L), eq(7L), any(LocalDateTime.class));
         assertThat(res.getUserId()).isEqualTo(7L);
         assertThat(res.getDeviceId()).isEqualTo(88L);
     }
@@ -199,6 +211,7 @@ class AuthServiceTest {
         prevGuest.setId(99L);
         when(deviceMapper.findByDeviceUid("uid-guest")).thenReturn(prevDevice);
         when(userMapper.findById(99L)).thenReturn(prevGuest);
+        when(deviceMapper.transferOwned(any(Device.class), eq(99L))).thenReturn(1);
 
         AuthResponse res = authService.register(req);
 
@@ -305,6 +318,7 @@ class AuthServiceTest {
         LoginRequest okPw = loginReq("owner@example.com", "correct", null);
         when(passwordEncoder.matches("correct", "encoded")).thenReturn(true);
         when(deviceMapper.findByDeviceUid("uid-login")).thenReturn(device(66L, 1L, "uid-login"));
+        when(deviceMapper.updateOwned(any(Device.class))).thenReturn(1);
 
         AuthResponse res = authService.login(okPw);
 
@@ -584,12 +598,13 @@ class AuthServiceTest {
         // 3. Previously anonymous device (was primary under guest user 999L) transfers to account 10L -> must become isPrimary = false
         Device guestDevice = device(303L, 999L, "uid-guest-transfer");
         guestDevice.setIsPrimary(true);
-        guestDevice.setDeviceName("Android");
+        guestDevice.setDeviceName("Old Guest Name");
         User guestUser = new User();
         guestUser.setId(999L);
         when(deviceMapper.findByDeviceUid("uid-guest-transfer")).thenReturn(guestDevice);
         when(userMapper.findById(999L)).thenReturn(guestUser);
         when(deviceMapper.findByUserId(10L)).thenReturn(java.util.List.of(firstDevice));
+        when(deviceMapper.transferOwned(any(Device.class), eq(999L))).thenReturn(1);
 
         LoginRequest transferLogin = loginReq("owner@example.org", "pw", null);
         transferLogin.setDeviceUid("uid-guest-transfer");
@@ -598,10 +613,13 @@ class AuthServiceTest {
         AuthResponse transferRes = authService.login(transferLogin);
 
         assertThat(transferRes.getGuestUserId()).isEqualTo(999L);
-        verify(deviceMapper).update(guestDevice);
+        InOrder transferOrder = inOrder(userMapper, deviceMapper);
+        transferOrder.verify(userMapper).findByIdForUpdate(10L);
+        transferOrder.verify(deviceMapper).transferOwned(guestDevice, 999L);
         assertThat(guestDevice.getUserId()).isEqualTo(10L);
         assertThat(guestDevice.getIsPrimary()).isFalse();
         assertThat(guestDevice.getDeviceName()).isEqualTo("Xiaomi 24031PN0DC · Android 15");
+        assertThat(guestDevice.getDeviceNameAuto()).isTrue();
 
         // 4. If primary device was unbound (no existing primary left), next login becomes primary
         Device nonPrimaryOnly = device(303L, 10L, "uid-guest-transfer");
@@ -620,18 +638,70 @@ class AuthServiceTest {
     }
 
     @Test
-    void deviceNameRefreshesPlaceholdersAndSameModelWhilePreservingCustomNamesAndTruncatingOver80() {
+    void loginRejectsCrossAccountDeviceUidTakeoverAndClearsOldNameOnGuestTransfer() {
+        User targetAccount = new User();
+        targetAccount.setId(20L);
+        targetAccount.setEmail("b@example.org");
+        targetAccount.setPasswordHash("encoded");
+        when(userMapper.findByAccount("b@example.org")).thenReturn(targetAccount);
+        when(passwordEncoder.matches("pw", "encoded")).thenReturn(true);
+
+        // 1. Registered account A owns deviceUid -> account B login with same deviceUid must be rejected without mutating A's device
+        User ownerA = new User();
+        ownerA.setId(10L);
+        ownerA.setEmail("a@example.org");
+        Device deviceA = device(701L, 10L, "uid-owned-by-a");
+        deviceA.setDeviceName("A 的设备");
+        deviceA.setIsPrimary(true);
+        when(deviceMapper.findByDeviceUid("uid-owned-by-a")).thenReturn(deviceA);
+        when(userMapper.findById(10L)).thenReturn(ownerA);
+
+        LoginRequest hijackAttempt = loginReq("b@example.org", "pw", null);
+        hijackAttempt.setDeviceUid("uid-owned-by-a");
+        hijackAttempt.setDeviceName("Attacker Device");
+        assertBusinessError(() -> authService.login(hijackAttempt), ErrorCode.UNAUTHORIZED);
+        verify(deviceMapper, never()).updateOwned(any());
+        verify(deviceMapper, never()).transferOwned(any(), any());
+        assertThat(deviceA.getUserId()).isEqualTo(10L);
+        assertThat(deviceA.getDeviceName()).isEqualTo("A 的设备");
+
+        // 2. Guest device transfer with blank incoming deviceName clears old guest device name (never inherits stale name)
+        User guestOwner = new User();
+        guestOwner.setId(998L);
+        Device guestDevice = device(702L, 998L, "uid-guest-clear");
+        guestDevice.setDeviceName("敏感旧设备名");
+        guestDevice.setIsPrimary(true);
+        when(deviceMapper.findByDeviceUid("uid-guest-clear")).thenReturn(guestDevice);
+        when(userMapper.findById(998L)).thenReturn(guestOwner);
+        when(deviceMapper.findByUserId(20L)).thenReturn(java.util.List.of());
+        when(deviceMapper.transferOwned(any(Device.class), eq(998L))).thenReturn(1);
+
+        LoginRequest guestTransferBlank = loginReq("b@example.org", "pw", null);
+        guestTransferBlank.setDeviceUid("uid-guest-clear");
+        guestTransferBlank.setDeviceName("   ");
+        authService.login(guestTransferBlank);
+
+        assertThat(guestDevice.getUserId()).isEqualTo(20L);
+        assertThat(guestDevice.getDeviceName()).isNull();
+        assertThat(guestDevice.getDeviceNameAuto()).isTrue();
+        assertThat(guestDevice.getIsPrimary()).isTrue();
+    }
+
+    @Test
+    void deviceNameRefreshesPlaceholdersAndAutoNamedDevicesWhileProtectingCustomPrefixAndInvalidUtf16() {
         User user = new User();
         user.setId(20L);
         user.setEmail("u20@example.org");
         user.setPasswordHash("encoded");
         when(userMapper.findByAccount("u20@example.org")).thenReturn(user);
         when(passwordEncoder.matches("pw", "encoded")).thenReturn(true);
+        when(deviceMapper.updateOwned(any(Device.class))).thenReturn(1);
 
         // 1. Legacy placeholder ("Android" / "知序 Web 数字站" / "unknown") upgrades to concrete model
         for (String placeholder : java.util.List.of("Android", "知序 Web 数字站", "unknown", "")) {
             Device existing = device(501L, 20L, "uid-ph");
             existing.setDeviceName(placeholder);
+            existing.setDeviceNameAuto(false);
             existing.setIsPrimary(true);
             when(deviceMapper.findByDeviceUid("uid-ph")).thenReturn(existing);
             when(deviceMapper.findByUserId(20L)).thenReturn(java.util.List.of(existing));
@@ -641,23 +711,26 @@ class AuthServiceTest {
             req.setDeviceName("OPPO PJD110 · Android 15");
             authService.login(req);
             assertThat(existing.getDeviceName()).isEqualTo("OPPO PJD110 · Android 15");
+            assertThat(existing.getDeviceNameAuto()).isTrue();
         }
 
-        // 2. Same-model OS upgrade refreshes naturally
-        Device sameModel = device(502L, 20L, "uid-os");
-        sameModel.setDeviceName("OPPO PJD110 · Android 14");
-        sameModel.setIsPrimary(true);
-        when(deviceMapper.findByDeviceUid("uid-os")).thenReturn(sameModel);
-        when(deviceMapper.findByUserId(20L)).thenReturn(java.util.List.of(sameModel));
+        // 2. Auto-managed device (deviceNameAuto = true) refreshes naturally
+        Device autoDevice = device(502L, 20L, "uid-os");
+        autoDevice.setDeviceName("OPPO PJD110 · Android 14");
+        autoDevice.setDeviceNameAuto(true);
+        autoDevice.setIsPrimary(true);
+        when(deviceMapper.findByDeviceUid("uid-os")).thenReturn(autoDevice);
+        when(deviceMapper.findByUserId(20L)).thenReturn(java.util.List.of(autoDevice));
         LoginRequest osUpgrade = loginReq("u20@example.org", "pw", null);
         osUpgrade.setDeviceUid("uid-os");
         osUpgrade.setDeviceName("OPPO PJD110 · Android 15");
         authService.login(osUpgrade);
-        assertThat(sameModel.getDeviceName()).isEqualTo("OPPO PJD110 · Android 15");
+        assertThat(autoDevice.getDeviceName()).isEqualTo("OPPO PJD110 · Android 15");
 
-        // 3. Custom user-renamed device is never overwritten
+        // 3. Custom-renamed device (deviceNameAuto = false) is NEVER overwritten even if it shares the " · " prefix
         Device customNamed = device(503L, 20L, "uid-custom");
-        customNamed.setDeviceName("书房主力机");
+        customNamed.setDeviceName("OPPO PJD110 · 书房主力机");
+        customNamed.setDeviceNameAuto(false);
         customNamed.setIsPrimary(true);
         when(deviceMapper.findByDeviceUid("uid-custom")).thenReturn(customNamed);
         when(deviceMapper.findByUserId(20L)).thenReturn(java.util.List.of(customNamed));
@@ -665,9 +738,15 @@ class AuthServiceTest {
         customLogin.setDeviceUid("uid-custom");
         customLogin.setDeviceName("OPPO PJD110 · Android 15");
         authService.login(customLogin);
-        assertThat(customNamed.getDeviceName()).isEqualTo("书房主力机");
+        assertThat(customNamed.getDeviceName()).isEqualTo("OPPO PJD110 · 书房主力机");
 
-        // 4. touchAuthenticatedDeploymentDevice also upgrades placeholder and truncates > 80 chars
+        // 4. Lone UTF-16 surrogates are stripped while valid supplementary pairs and <=80 length truncation stay valid UTF-16
+        assertThat(AuthService.normalizeDeviceName("OPPO \uD83D PJD110 \uDE00 📱")).isEqualTo("OPPO  PJD110  📱");
+        assertThat(AuthService.normalizeDeviceName("\uD83D\uDE00")).isEqualTo("😀");
+        assertThat(AuthService.normalizeDeviceName("\uD83D\uDE00\uDE00\uD83D")).isEqualTo("😀");
+        assertThat(AuthService.normalizeDeviceName("A".repeat(79) + "📱").length()).isEqualTo(79);
+
+        // 5. touchAuthenticatedDeploymentDevice also upgrades placeholder with userId constraint and truncates > 80 chars
         ReflectionTestUtils.setField(authService, "deploymentEnabled", true);
         String validToken = jwtUtil.generate(20L, 504L);
         MockHttpServletRequest httpReq = new MockHttpServletRequest();
@@ -676,12 +755,13 @@ class AuthServiceTest {
 
         Device depDevice = device(504L, 20L, "uid-dep-up");
         depDevice.setDeviceName("Android");
+        depDevice.setDeviceNameAuto(true);
         when(deviceMapper.findByDeviceUid("uid-dep-up")).thenReturn(depDevice);
 
         String longModel = "A".repeat(95) + " · Android 15";
         authService.deviceRegister(deviceReq("uid-dep-up", longModel, "android"));
         assertThat(depDevice.getDeviceName()).hasSize(80);
-        verify(deviceMapper).updateDeviceName(504L, "A".repeat(80));
+        verify(deviceMapper).updateDeviceName(504L, 20L, "A".repeat(80));
     }
 
     private static DeviceRegisterRequest deviceReq(String uid, String name, String platform) {

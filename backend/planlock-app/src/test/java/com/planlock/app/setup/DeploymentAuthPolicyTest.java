@@ -82,10 +82,10 @@ class DeploymentAuthPolicyTest {
                 when(jwt.parse("test-token")).thenReturn(io.jsonwebtoken.Jwts.claims().add(identity).build());
                 assertThatThrownBy(() -> ctx.getBean(AuthService.class).deviceRegister(req)).hasMessageContaining("账号密码");
             }
-            verify(devices, never()).touch(any(), any()); verify(jwt, never()).generate(any(), any());
+            verify(devices, never()).touch(any(), any(), any()); verify(jwt, never()).generate(any(), any());
             when(jwt.parse("test-token")).thenReturn(io.jsonwebtoken.Jwts.claims().add(java.util.Map.of("uid", 42L, "did", 7L)).build());
             assertThat(ctx.getBean(AuthService.class).deviceRegister(req).getUserId()).isEqualTo(42L);
-            verify(devices).touch(eq(7L), any()); verify(jwt).generate(42L, 7L);
+            verify(devices).touch(eq(7L), eq(42L), any()); verify(jwt).generate(42L, 7L);
             verifyNoInteractions(ctx.getBean(UserMapper.class)); verify(devices, never()).insert(any());
         });
     }

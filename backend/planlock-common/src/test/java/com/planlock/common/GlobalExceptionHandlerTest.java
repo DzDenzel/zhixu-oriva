@@ -120,26 +120,34 @@ class GlobalExceptionHandlerTest {
         assertThat(res1.getBody().getCode()).isEqualTo(ErrorCode.INVALID_PARAM.getCode());
         assertThat(res1.getBody().getMessage()).isEqualTo("开始时间不能为空").doesNotContain("startTime");
 
-        // 2. Non-CJK raw validator message falls back to generic INVALID_PARAM message
+        // 2. Non-CJK raw validator message falls back to safe generic message
         var binding2 = new BeanPropertyBindingResult(new DummyBody(), "dummyBody");
         binding2.addError(new FieldError("dummyBody", "remindAdvanceMin", "must be greater than or equal to 0"));
         var res2 = handler.handleValidation(new MethodArgumentNotValidException(param, binding2));
         assertThat(res2.getBody()).isNotNull();
-        assertThat(res2.getBody().getMessage()).isEqualTo(ErrorCode.INVALID_PARAM.getDefaultMessage())
+        assertThat(res2.getBody().getMessage()).isEqualTo("请求参数格式不正确，请核对后重试")
                 .doesNotContain("remindAdvanceMin", "must be");
 
-        // 3. Field-prefixed message strips raw field prefix
+        // 3. Static reviewed rewrite maps clientId prefix without leaking Java/API identifier
         var binding3 = new BeanPropertyBindingResult(new DummyBody(), "dummyBody");
         binding3.addError(new FieldError("dummyBody", "clientId", "clientId 不能为空"));
         var res3 = handler.handleValidation(new MethodArgumentNotValidException(param, binding3));
         assertThat(res3.getBody()).isNotNull();
-        assertThat(res3.getBody().getMessage()).isEqualTo("不能为空").doesNotContain("clientId");
+        assertThat(res3.getBody().getMessage()).isEqualTo("请求标识不能为空").doesNotContain("clientId");
 
-        // 4. Empty binding errors fall back cleanly
+        // 4. Mixed Han + internal class/exception/path strings are blocked (no bare CJK heuristic)
         var binding4 = new BeanPropertyBindingResult(new DummyBody(), "dummyBody");
+        binding4.addError(new FieldError("dummyBody", "title", "内部类 com.planlock.SecretException /var/log 不能为空"));
         var res4 = handler.handleValidation(new MethodArgumentNotValidException(param, binding4));
         assertThat(res4.getBody()).isNotNull();
-        assertThat(res4.getBody().getMessage()).isEqualTo(ErrorCode.INVALID_PARAM.getDefaultMessage());
+        assertThat(res4.getBody().getMessage()).isEqualTo("请求参数格式不正确，请核对后重试")
+                .doesNotContain("com.planlock", "SecretException", "/var/log");
+
+        // 5. Empty binding errors fall back cleanly
+        var binding5 = new BeanPropertyBindingResult(new DummyBody(), "dummyBody");
+        var res5 = handler.handleValidation(new MethodArgumentNotValidException(param, binding5));
+        assertThat(res5.getBody()).isNotNull();
+        assertThat(res5.getBody().getMessage()).isEqualTo("请求参数格式不正确，请核对后重试");
     }
 
     private static final class DummyBody {

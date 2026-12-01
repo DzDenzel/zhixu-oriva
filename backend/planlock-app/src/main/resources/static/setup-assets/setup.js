@@ -1,13 +1,18 @@
 'use strict';
 
 const form = document.getElementById('setup-form');
+const setupTokenInput = document.getElementById('setupToken');
+const instanceLabelInput = document.getElementById('instanceLabel');
+const accountInput = document.getElementById('account');
 const address = document.getElementById('accessUrl');
 const lanWarning = document.getElementById('lan-warning');
 const passwordInput = document.getElementById('password');
 const confirmPasswordInput = document.getElementById('confirmPassword');
 const message = document.getElementById('message');
+const submitButton = document.getElementById('submit');
 
 address.value = location.origin;
+submitButton.disabled = false;
 
 function isLoopbackAddress(raw) {
   if (!raw || !raw.trim()) return false;
@@ -78,18 +83,25 @@ confirmPasswordInput.addEventListener('input', clearMismatchMessage);
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
-  if (passwordInput.value !== confirmPasswordInput.value) {
-    message.textContent = '两次输入的登录密码不一致，请核对后再试';
-    confirmPasswordInput.focus();
-    return;
-  }
+  submitButton.disabled = true;
 
-  const button = document.getElementById('submit');
-  button.disabled = true;
-  message.textContent = '正在创建你的实例…';
-
-  const payload = Object.fromEntries(new FormData(form));
+  let payload = null;
+  let focusTarget = null;
   try {
+    if (passwordInput.value !== confirmPasswordInput.value) {
+      focusTarget = confirmPasswordInput;
+      throw new Error('两次输入的登录密码不一致，请核对后再试');
+    }
+
+    message.textContent = '正在创建你的实例…';
+    payload = {
+      setupToken: setupTokenInput.value,
+      instanceLabel: instanceLabelInput.value,
+      account: accountInput.value,
+      password: passwordInput.value,
+      accessUrl: address.value,
+    };
+
     const response = await fetch('/api/v1/setup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -103,7 +115,6 @@ form.addEventListener('submit', async (event) => {
     }
 
     form.reset();
-    resetVisibilityToggles();
     form.hidden = true;
     document.getElementById('intro').hidden = true;
 
@@ -118,12 +129,18 @@ form.addEventListener('submit', async (event) => {
   } catch (error) {
     message.textContent = error.message || '网络连接失败，请确认后端仍在运行';
   } finally {
-    payload.password = '';
-    payload.setupToken = '';
-    document.getElementById('setupToken').value = '';
+    if (payload) {
+      payload.password = '';
+      payload.setupToken = '';
+    }
+    setupTokenInput.value = '';
     passwordInput.value = '';
     confirmPasswordInput.value = '';
-    button.disabled = false;
+    resetVisibilityToggles();
+    submitButton.disabled = false;
+    if (focusTarget) {
+      focusTarget.focus();
+    }
   }
 });
 

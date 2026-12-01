@@ -42,7 +42,7 @@ class DevelopmentAuthCompatibilityTest {
             when(users.findById(42L)).thenReturn(anonymous);
             when(devices.findByDeviceUid("dev")).thenReturn(existing);
             assertThat(ctx.getBean(AuthService.class).deviceRegister(req).getDeviceId()).isEqualTo(7L);
-            verify(users, times(1)).insert(any()); verify(devices).touch(eq(7L), any());
+            verify(users, times(1)).insert(any()); verify(devices).touch(eq(7L), eq(42L), any());
         });
     }
 
@@ -54,9 +54,14 @@ class DevelopmentAuthCompatibilityTest {
             var device=new Device();device.setId(7L);device.setUserId(9L);device.setDeviceUid("reinstall");
             when(devices.findByDeviceUid("reinstall")).thenReturn(device);
             doAnswer(call->{((User)call.getArgument(0)).setId(10L);return 1;}).when(users).insert(any());
+            doAnswer(call->{((Device)call.getArgument(0)).setId(17L);return 1;}).when(devices).insert(any());
             var request=new DeviceRegisterRequest();request.setDeviceUid("reinstall");
-            assertThat(ctx.getBean(AuthService.class).deviceRegister(request).getUserId()).isEqualTo(10L);
-            verify(devices).update(argThat(value->value.getUserId().equals(10L)));
+            var response=ctx.getBean(AuthService.class).deviceRegister(request);
+            assertThat(response.getUserId()).isEqualTo(10L);
+            assertThat(response.getDeviceId()).isEqualTo(17L);
+            verify(devices, never()).updateOwned(any());
+            verify(devices, never()).transferOwned(any(), any());
+            assertThat(device.getUserId()).isEqualTo(9L);
         });
     }
 

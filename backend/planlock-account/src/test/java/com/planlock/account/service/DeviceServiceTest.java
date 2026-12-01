@@ -2,6 +2,7 @@ package com.planlock.account.service;
 
 import com.planlock.account.entity.Device;
 import com.planlock.account.mapper.DeviceMapper;
+import com.planlock.account.mapper.UserMapper;
 import com.planlock.common.BusinessException;
 import com.planlock.common.ErrorCode;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,11 +32,14 @@ class DeviceServiceTest {
     @Mock
     private DeviceMapper deviceMapper;
 
+    @Mock
+    private UserMapper userMapper;
+
     private DeviceService deviceService;
 
     @BeforeEach
     void setUp() {
-        deviceService = new DeviceService(deviceMapper);
+        deviceService = new DeviceService(deviceMapper, userMapper);
     }
 
     @Test
@@ -56,12 +60,14 @@ class DeviceServiceTest {
     @Test
     void setPrimaryClearsOldPrimaryBeforeSettingNewPrimary() {
         when(deviceMapper.findById(2L)).thenReturn(device(2L, 10L, LocalDateTime.now()));
+        when(deviceMapper.setPrimary(2L, 10L)).thenReturn(1);
 
         deviceService.setPrimary(10L, 2L);
 
-        InOrder order = inOrder(deviceMapper);
+        InOrder order = inOrder(userMapper, deviceMapper);
+        order.verify(userMapper).findByIdForUpdate(10L);
         order.verify(deviceMapper).clearPrimary(10L);
-        order.verify(deviceMapper).setPrimary(2L);
+        order.verify(deviceMapper).setPrimary(2L, 10L);
     }
 
     @Test
@@ -73,18 +79,19 @@ class DeviceServiceTest {
         assertNotFound(() -> deviceService.setPrimary(10L, 2L));
 
         verify(deviceMapper, never()).clearPrimary(any());
-        verify(deviceMapper, never()).setPrimary(any());
+        verify(deviceMapper, never()).setPrimary(any(), any());
     }
 
     @Test
     void unbindDeletesOwnedDeviceAndRejectsForeignDevice() {
         when(deviceMapper.findById(3L)).thenReturn(device(3L, 10L, LocalDateTime.now()));
+        when(deviceMapper.deleteOwned(3L, 10L)).thenReturn(1);
         deviceService.unbind(10L, 3L);
-        verify(deviceMapper).delete(3L);
+        verify(deviceMapper).deleteOwned(3L, 10L);
 
         when(deviceMapper.findById(4L)).thenReturn(device(4L, 77L, LocalDateTime.now()));
         assertNotFound(() -> deviceService.unbind(10L, 4L));
-        verify(deviceMapper, never()).delete(4L);
+        verify(deviceMapper, never()).deleteOwned(4L, 10L);
     }
 
     private static Device device(Long id, Long userId, LocalDateTime lastOnlineAt) {

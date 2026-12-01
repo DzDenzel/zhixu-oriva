@@ -1,6 +1,4 @@
--- BUG-149: 扩展 devices.device_name 容量至 80 字符并清理历史多主设备冲突，确保每账号至多一台主设备。
-ALTER TABLE devices MODIFY COLUMN device_name VARCHAR(80) NULL COMMENT '设备名';
-
+-- BUG-149: 清理历史多主设备冲突，扩展 device_name 容量至 80，增加自动命名来源标记与数据库级唯一主设备生成列约束。
 UPDATE devices d
 JOIN (
     SELECT user_id, MIN(id) AS keep_id
@@ -11,3 +9,9 @@ JOIN (
 ) dup ON d.user_id = dup.user_id AND d.id <> dup.keep_id
 SET d.is_primary = 0
 WHERE d.is_primary = 1;
+
+ALTER TABLE devices
+  MODIFY COLUMN device_name VARCHAR(80) NULL COMMENT '设备名',
+  ADD COLUMN device_name_auto TINYINT(1) NOT NULL DEFAULT 1 COMMENT '设备名是否允许随客户端登录/保活自动刷新' AFTER device_name,
+  ADD COLUMN primary_user_id BIGINT GENERATED ALWAYS AS (IF(is_primary = 1, user_id, NULL)) STORED COMMENT '主设备归属用户唯一键生成列' AFTER is_primary,
+  ADD UNIQUE KEY uk_devices_primary_user (primary_user_id);

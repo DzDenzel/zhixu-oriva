@@ -29,6 +29,7 @@ import org.springframework.web.context.request.ServletRequestAttributes;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * 认证与账号服务（account 模块）。
@@ -274,15 +275,20 @@ public class AuthService {
         Device existing = deviceMapper.findByDeviceUid(req.getDeviceUid());
         if (existing != null) {
             User owner = userMapper.findById(existing.getUserId());
-            if (owner != null && owner.getPhone() == null && owner.getEmail() == null) {
-                deviceMapper.touch(existing.getId(), LocalDateTime.now());
+            if (isAnonymousUser(owner)) {
+                deviceMapper.touch(existing.getId(), owner.getId(), LocalDateTime.now());
                 refreshDeviceNameIfNeeded(existing, req.getDeviceName());
                 return buildAuth(existing, null);
             }
-            // A device identifier is not an account credential (e.g. after reinstall).
+            // 已归属正式账号的 deviceUid 绝不允许被匿名入口抢占或转绑，仅颁发独立的全新匿名行（如卸载重装后）。
             User anonymous = new User();
             userMapper.insert(anonymous);
-            return buildAuth(bindDevice(req.getDeviceUid(), req.getDeviceName(), req.getPlatform(), anonymous.getId()), null);
+            Device isolated = insertNewDevice(
+                    "anon-" + UUID.randomUUID(),
+                    req.getDeviceName(),
+                    req.getPlatform(),
+                    anonymous.getId());
+            return buildAuth(isolated, null);
         }
         User anonymous = new User();
         userMapper.insert(anonymous);
@@ -476,7 +482,7 @@ public class AuthService {
         if (existing == null || !userId.equals(existing.getUserId()) || !deviceId.equals(existing.getId())) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "请使用账号密码登录自建实例");
         }
-        deviceMapper.touch(existing.getId(), LocalDateTime.now());
+        deviceMapper.touch(existing.getId(), userId, LocalDateTime.now());
         refreshDeviceNameIfNeeded(existing, req.getDeviceName());
         return buildAuth(existing, null);
     }
@@ -496,47 +502,78 @@ public class AuthService {
             return null;
         }
         User previous = userMapper.findById(existing.getUserId());
-        if (previous != null && previous.getPhone() == null && previous.getEmail() == null) {
+        if (isAnonymousUser(previous)) {
             return previous.getId();
         }
         return null;
     }
 
     private Device bindDevice(String deviceUid, String deviceName, String platform, Long userId) {
+        userMapper.findByIdForUpdate(userId);
         Device device = deviceMapper.findByDeviceUid(deviceUid);
         LocalDateTime now = LocalDateTime.now();
         String normalizedName = normalizeDeviceName(deviceName);
         if (device == null) {
-            device = new Device();
-            device.setDeviceUid(deviceUid);
-            device.setDeviceName(normalizedName);
-            device.setPlatform(platform);
-            device.setUserId(userId);
-            device.setIsPrimary(!hasPrimaryDevice(userId, null));
-            device.setLastOnlineAt(now);
-            deviceMapper.insert(device);
-        } else {
-            boolean switchingOwner = !userId.equals(device.getUserId());
-            device.setUserId(userId);
-            device.setIsPrimary(!hasPrimaryDevice(userId, switchingOwner ? null : device.getId()));
-            if (shouldRefreshDeviceName(device.getDeviceName(), normalizedName)) {
+            return insertNewDevice(deviceUid, normalizedName, platform, userId);
+        }
+        if (userId.equals(device.getUserId())) {
+            device.setIsPrimary(!hasPrimaryDevice(userId, device.getId()));
+            if (shouldRefreshDeviceName(device.getDeviceName(), device.getDeviceNameAuto(), normalizedName)) {
                 device.setDeviceName(normalizedName);
+                device.setDeviceNameAuto(true);
             }
             if (hasText(platform)) {
                 device.setPlatform(platform);
             }
             device.setLastOnlineAt(now);
-            deviceMapper.update(device);
+            if (deviceMapper.updateOwned(device) != 1) {
+                throw new BusinessException(ErrorCode.UNAUTHORIZED, "设备归属状态已变更，请重试");
+            }
+            return device;
         }
+        User previousOwner = userMapper.findById(device.getUserId());
+        if (!isAnonymousUser(previousOwner)) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED, "该设备已绑定其他账号，请更换设备或先在原账号解绑");
+        }
+        // 仅允许转移无主匿名游客设备：转绑时清空旧设备名（不继承原匿名端名称）并重算主设备标记。
+        device.setUserId(userId);
+        device.setDeviceName(normalizedName);
+        device.setDeviceNameAuto(true);
+        device.setIsPrimary(!hasPrimaryDevice(userId, null));
+        if (hasText(platform)) {
+            device.setPlatform(platform);
+        }
+        device.setLastOnlineAt(now);
+        if (deviceMapper.transferOwned(device, previousOwner.getId()) != 1) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED, "设备归属状态已变更，请重试");
+        }
+        return device;
+    }
+
+    private Device insertNewDevice(String deviceUid, String rawOrNormalizedName, String platform, Long userId) {
+        Device device = new Device();
+        device.setDeviceUid(deviceUid);
+        device.setDeviceName(normalizeDeviceName(rawOrNormalizedName));
+        device.setDeviceNameAuto(true);
+        device.setPlatform(platform);
+        device.setUserId(userId);
+        device.setIsPrimary(!hasPrimaryDevice(userId, null));
+        device.setLastOnlineAt(LocalDateTime.now());
+        deviceMapper.insert(device);
         return device;
     }
 
     private void refreshDeviceNameIfNeeded(Device existing, String rawDeviceName) {
         String normalizedName = normalizeDeviceName(rawDeviceName);
-        if (shouldRefreshDeviceName(existing.getDeviceName(), normalizedName)) {
+        if (shouldRefreshDeviceName(existing.getDeviceName(), existing.getDeviceNameAuto(), normalizedName)) {
             existing.setDeviceName(normalizedName);
-            deviceMapper.updateDeviceName(existing.getId(), normalizedName);
+            existing.setDeviceNameAuto(true);
+            deviceMapper.updateDeviceName(existing.getId(), existing.getUserId(), normalizedName);
         }
+    }
+
+    private boolean isAnonymousUser(User user) {
+        return user != null && !hasText(user.getPhone()) && !hasText(user.getEmail());
     }
 
     private boolean hasPrimaryDevice(Long userId, Long excludeDeviceId) {
@@ -563,11 +600,28 @@ public class AuthService {
             return null;
         }
         StringBuilder cleaned = new StringBuilder(raw.length());
-        for (int i = 0; i < raw.length(); i++) {
+        for (int i = 0; i < raw.length(); ) {
             char c = raw.charAt(i);
+            if (Character.isHighSurrogate(c)) {
+                if (i + 1 < raw.length() && Character.isLowSurrogate(raw.charAt(i + 1))) {
+                    int cp = Character.toCodePoint(c, raw.charAt(i + 1));
+                    if (!Character.isISOControl(cp)) {
+                        cleaned.append(c).append(raw.charAt(i + 1));
+                    }
+                    i += 2;
+                    continue;
+                }
+                i++;
+                continue;
+            }
+            if (Character.isLowSurrogate(c)) {
+                i++;
+                continue;
+            }
             if (!Character.isISOControl(c)) {
                 cleaned.append(c);
             }
+            i++;
         }
         String trimmed = cleaned.toString().trim();
         if (trimmed.isEmpty()) {
@@ -584,7 +638,7 @@ public class AuthService {
         return truncated.isEmpty() ? null : truncated;
     }
 
-    static boolean shouldRefreshDeviceName(String currentName, String incomingNormalized) {
+    static boolean shouldRefreshDeviceName(String currentName, Boolean deviceNameAuto, String incomingNormalized) {
         if (incomingNormalized == null || incomingNormalized.isBlank()) {
             return false;
         }
@@ -598,10 +652,10 @@ public class AuthService {
         if (isGenericDeviceName(current)) {
             return !isGenericDeviceName(incomingNormalized);
         }
-        // 同终端型号自然更新（如 "OPPO PJD110 · Android 14" -> "OPPO PJD110 · Android 15"）
-        String currentPrefix = extractModelPrefix(current);
-        String incomingPrefix = extractModelPrefix(incomingNormalized);
-        return currentPrefix != null && currentPrefix.equals(incomingPrefix);
+        if (isGenericDeviceName(incomingNormalized)) {
+            return false;
+        }
+        return Boolean.TRUE.equals(deviceNameAuto);
     }
 
     private static boolean isGenericDeviceName(String name) {
@@ -614,15 +668,6 @@ public class AuthService {
                 || trimmed.equalsIgnoreCase("web")
                 || "知序 Web 数字站".equals(trimmed)
                 || "知序 Web".equals(trimmed);
-    }
-
-    private static String extractModelPrefix(String name) {
-        int sep = name.indexOf(" · ");
-        if (sep <= 0) {
-            return null;
-        }
-        String prefix = name.substring(0, sep).trim();
-        return prefix.isEmpty() ? null : prefix;
     }
 
     private boolean isEmail(String account) {

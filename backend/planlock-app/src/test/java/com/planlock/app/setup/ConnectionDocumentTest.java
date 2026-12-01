@@ -45,5 +45,29 @@ class ConnectionDocumentTest {
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
         assertThatThrownBy(()->SetupService.parseConnectUri("https://example.org",""))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+
+        // Outer structural constraints & duplicate/unknown params (Finding 4)
+        for (String badUri : java.util.List.of(
+                "oriva://connect/extra?url=https%3A%2F%2Foriva.example.org",
+                "oriva://connect/?url=https%3A%2F%2Foriva.example.org",
+                "oriva://connect?url=https%3A%2F%2Foriva.example.org#fragment",
+                "oriva://user@connect?url=https%3A%2F%2Foriva.example.org",
+                "oriva://connect:8080?url=https%3A%2F%2Foriva.example.org",
+                "oriva://connect?url=https%3A%2F%2Foriva.example.org&u=https%3A%2F%2Fother.example.org",
+                "oriva://connect?url=https%3A%2F%2Foriva.example.org&url=https%3A%2F%2Foriva.example.org",
+                "oriva://connect?url=https%3A%2F%2Foriva.example.org&name=A&n=B",
+                "oriva://connect?url=https%3A%2F%2Foriva.example.org&extra=1",
+                "oriva://connect?url=https%3A%2F%2Foriva.example.org&")) {
+            assertThatThrownBy(()->SetupService.parseConnectUri(badUri,""))
+                    .as(badUri)
+                    .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        }
+
+        // Numeric public IPv4 (decimal / hex) is checked before single-label LAN host rule
+        assertThat(SetupService.isLanHost("134744072")).isFalse();
+        assertThat(SetupService.isLanHost("0x08080808")).isFalse();
+        assertThat(SetupService.isLanHost("nas")).isTrue();
+        assertThatThrownBy(()->SetupService.connection("实例","http://134744072:8080",""))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
     }
 }
