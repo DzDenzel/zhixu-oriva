@@ -43,8 +43,8 @@ class PluginCatalogControllerTest {
     @Test
     void catalogHashAlwaysMatchesTheExternalArtifact() throws Exception {
         Path official = Files.createDirectories(directory.resolve("official"));
-        Files.writeString(official.resolve("force-blocker-1.0.0.plp"), "signed-plugin-placeholder");
-        writeCatalog(official, "force-blocker", "force-blocker-1.0.0.plp");
+        Files.writeString(official.resolve("focus-advice-1.0.0.plp"), "signed-plugin-placeholder");
+        writeCatalog(official, "focus-advice", "focus-advice-1.0.0.plp");
         PluginCatalogController controller = new PluginCatalogController(directory.toString());
 
         Map<String, Object> catalog = controller.catalog("official");
@@ -52,15 +52,15 @@ class PluginCatalogControllerTest {
         List<Map<String, Object>> plugins = (List<Map<String, Object>>) catalog.get("plugins");
         assertEquals(1, plugins.size());
         assertEquals(64, plugins.getFirst().get("sha256").toString().length());
-        assertNotNull(controller.artifact("official", "force-blocker-1.0.0.plp").getBody());
+        assertNotNull(controller.artifact("official", "focus-advice-1.0.0.plp").getBody());
         assertEquals(404, controller.artifact("official", "missing.plp").getStatusCode().value());
     }
 
     @Test
     void thirdPartyCatalogExposesAnIndependentlySignedDownloadableArtifact() throws Exception {
         Path thirdParty = Files.createDirectories(directory.resolve("third-party"));
-        Files.writeString(thirdParty.resolve("community-force-blocker-1.0.0.plp"), "third-party-signed-placeholder");
-        writeCatalog(thirdParty, "community-force-blocker", "community-force-blocker-1.0.0.plp");
+        Files.writeString(thirdParty.resolve("community-focus-advice-1.0.0.plp"), "third-party-signed-placeholder");
+        writeCatalog(thirdParty, "community-focus-advice", "community-focus-advice-1.0.0.plp");
         PluginCatalogController controller = new PluginCatalogController(directory.toString());
 
         Map<String, Object> catalog = controller.catalog("third-party");
@@ -69,9 +69,9 @@ class PluginCatalogControllerTest {
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> plugins = (List<Map<String, Object>>) catalog.get("plugins");
         assertEquals(1, plugins.size());
-        assertEquals("community-force-blocker", plugins.getFirst().get("id"));
+        assertEquals("community-focus-advice", plugins.getFirst().get("id"));
         assertEquals(64, plugins.getFirst().get("sha256").toString().length());
-        assertNotNull(controller.artifact("third-party", "community-force-blocker-1.0.0.plp").getBody());
+        assertNotNull(controller.artifact("third-party", "community-focus-advice-1.0.0.plp").getBody());
     }
 
     @Test
@@ -161,7 +161,10 @@ class PluginCatalogControllerTest {
             assertEquals(1, catalog.get("catalogFormatVersion"));
             @SuppressWarnings("unchecked")
             var plugins = (List<Map<String, Object>>) catalog.get("plugins");
-            assertEquals(source.equals("official") ? 2 : 1, plugins.size());
+            assertEquals(source.equals("official") ? 1 : 0, plugins.size());
+            if (source.equals("official")) {
+                assertEquals("focus-advice", plugins.getFirst().get("id"));
+            }
             for (var item : plugins) {
             assertEquals(Set.of("id", "name", "version", "contractVersion", "entryPoint", "requiredCapabilities", "description", "downloadUrl", "sha256"), item.keySet());
             String url = item.get("downloadUrl").toString();
@@ -190,6 +193,8 @@ class PluginCatalogControllerTest {
             }
             }
         }
+        assertEquals(404, controller.artifact("official", "force-blocker-1.0.0.plp").getStatusCode().value());
+        assertEquals(404, controller.artifact("third-party", "community-force-blocker-1.0.0.plp").getStatusCode().value());
     }
 
     @Test

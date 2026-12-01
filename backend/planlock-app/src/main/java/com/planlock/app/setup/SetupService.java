@@ -17,6 +17,8 @@ import javax.imageio.ImageIO;
 import java.io.ByteArrayOutputStream;
 import java.net.InetAddress;
 import java.net.URI;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
@@ -63,7 +65,11 @@ public class SetupService {
     }
 
     public record SetupRequest(String setupToken,String instanceLabel,String account,String password,String accessUrl) {}
-    public record SetupResult(Map<String,Object> connection,String qrDataUrl) {}
+    public record SetupResult(Map<String,Object> connection,String qrDataUrl,String connectUri) {
+        public SetupResult(Map<String,Object> connection,String qrDataUrl) {
+            this(connection,qrDataUrl,null);
+        }
+    }
 
     @Transactional
     public SetupResult initialize(SetupRequest request) {
@@ -84,13 +90,56 @@ public class SetupService {
         if (password==null || password.isBlank() || password.length()<8 || password.getBytes(StandardCharsets.UTF_8).length>72 || password.chars().anyMatch(Character::isISOControl))
             throw failure(HttpStatus.BAD_REQUEST,"密码需至少 8 个字符且不超过 72 个 UTF-8 字节");
         var connection=connection(label,request.accessUrl(),pluginsOverride);
-        String qr=qr(connection); // Generate before writes, so rendering failures never consume setup.
+        String connectUri=connectUri(label,request.accessUrl());
+        String qr=qr(connectUri); // Generate before writes, so rendering failures never consume setup.
         Long owner;
         try { owner=accounts.createSetupOwner(account,password); }
         catch (BusinessException e) { throw failure(HttpStatus.BAD_REQUEST,"账号无法创建，请检查账号是否已存在"); }
         if (jdbc.update("UPDATE deployment_instance SET initialized = TRUE, instance_label = ?, owner_user_id = ?, initialized_at = CURRENT_TIMESTAMP WHERE id = 1 AND initialized = FALSE", label,owner)!=1)
             throw failure(HttpStatus.CONFLICT,"实例初始化状态已变化");
-        return new SetupResult(connection,qr);
+        return new SetupResult(connection,qr,connectUri);
+    }
+
+    static String connectUri(String label,String accessUrl) {
+        URI access=endpoint(accessUrl);
+        String path=access.getRawPath();
+        if (path!=null && !List.of("","/","/api/v1","/api/v1/").contains(path)) throw failure(HttpStatus.BAD_REQUEST,"访问地址请填写实例首页地址");
+        String root=access.getScheme().toLowerCase(Locale.ROOT)+"://"+access.getRawAuthority();
+        String cleanLabel=trimAppWhitespace(label);
+        return "oriva://connect?url="+encodeUriComponent(root)+(cleanLabel.isEmpty()?"":"&name="+encodeUriComponent(cleanLabel));
+    }
+
+    static Map<String,Object> parseConnectUri(String rawUri,String override) {
+        try {
+            if (rawUri==null || rawUri.isBlank()) throw new IllegalArgumentException();
+            URI uri=new URI(rawUri.trim());
+            if (!"oriva".equalsIgnoreCase(uri.getScheme()) || !"connect".equalsIgnoreCase(uri.getAuthority())) {
+                throw new IllegalArgumentException();
+            }
+            String rawQuery=uri.getRawQuery();
+            if (rawQuery==null || rawQuery.isBlank()) throw new IllegalArgumentException();
+            String url=null;
+            String name=null;
+            for (String part : rawQuery.split("&")) {
+                if (part.isEmpty()) continue;
+                int eq=part.indexOf('=');
+                if (eq<=0) continue;
+                String key=URLDecoder.decode(part.substring(0,eq),StandardCharsets.UTF_8);
+                String val=URLDecoder.decode(part.substring(eq+1),StandardCharsets.UTF_8);
+                if (("url".equals(key) || "u".equals(key)) && url==null) url=val;
+                else if (("name".equals(key) || "n".equals(key)) && name==null) name=val;
+            }
+            String label=trimAppWhitespace(name);
+            return connection(label.isEmpty()?"我的知序":label,url,override);
+        } catch (ResponseStatusException e) {
+            throw e;
+        } catch (Exception ignored) {
+            throw failure(HttpStatus.BAD_REQUEST,"紧凑连接 URI 无效");
+        }
+    }
+
+    private static String encodeUriComponent(String value) {
+        return URLEncoder.encode(value,StandardCharsets.UTF_8).replace("+","%20");
     }
 
     static Map<String,Object> connection(String label,String accessUrl,String override) {
@@ -145,9 +194,9 @@ public class SetupService {
         }
         return false;
     }
-    private String qr(Map<String,Object> document) {
+    private String qr(String payload) {
         try {
-            var bits=new QRCodeWriter().encode(json.writeValueAsString(document),BarcodeFormat.QR_CODE,420,420,Map.of(EncodeHintType.CHARACTER_SET,"UTF-8"));
+            var bits=new QRCodeWriter().encode(payload,BarcodeFormat.QR_CODE,420,420,Map.of(EncodeHintType.CHARACTER_SET,"UTF-8"));
             var image=new BufferedImage(bits.getWidth(),bits.getHeight(),BufferedImage.TYPE_INT_RGB);
             for(int y=0;y<bits.getHeight();y++) for(int x=0;x<bits.getWidth();x++) image.setRGB(x,y,bits.get(x,y)?0x000000:0xffffff);
             var bytes=new ByteArrayOutputStream(); ImageIO.write(image,"PNG",bytes);

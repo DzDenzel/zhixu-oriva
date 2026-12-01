@@ -28,4 +28,22 @@ class ConnectionDocumentTest {
         assertThatThrownBy(()->SetupService.connection("实例","http://[fe80::1%251]:8080", ""))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
     }
+    @Test void compactConnectUriSupportsUrlNameAndShortAliasParamsAndEnforcesEndpointSecurity() {
+        String uri=SetupService.connectUri("我的 知序","http://192.168.1.8:8080");
+        assertThat(uri).isEqualTo("oriva://connect?url=http%3A%2F%2F192.168.1.8%3A8080&name=%E6%88%91%E7%9A%84%20%E7%9F%A5%E5%BA%8F");
+        var parsed=SetupService.parseConnectUri(uri,"");
+        assertThat(parsed.get("instanceLabel")).isEqualTo("我的 知序");
+        assertThat(parsed.get("apiBaseUrl")).isEqualTo("http://192.168.1.8:8080/api/v1/");
+        assertThat(parsed.get("lanAllowed")).isEqualTo(true);
+
+        var shortAlias=SetupService.parseConnectUri("oriva://connect?u=https%3A%2F%2Foriva.example.org&n=%E4%B9%A6%E6%88%BF","");
+        assertThat(shortAlias.get("instanceLabel")).isEqualTo("书房");
+        assertThat(shortAlias.get("apiBaseUrl")).isEqualTo("https://oriva.example.org/api/v1/");
+        assertThat(shortAlias.get("lanAllowed")).isEqualTo(false);
+
+        assertThatThrownBy(()->SetupService.parseConnectUri("oriva://connect?url=http%3A%2F%2Fexample.org&name=Bad",""))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThatThrownBy(()->SetupService.parseConnectUri("https://example.org",""))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+    }
 }

@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS devices (
   id             BIGINT      NOT NULL AUTO_INCREMENT COMMENT '设备 ID',
   user_id        BIGINT      NOT NULL COMMENT '所属用户（游客设备绑定匿名用户）',
-  device_name    VARCHAR(50) NULL COMMENT '设备名',
+  device_name    VARCHAR(80) NULL COMMENT '设备名',
   platform       VARCHAR(20) NOT NULL COMMENT 'android / ios / windows',
   device_uid     VARCHAR(100) NOT NULL COMMENT '设备唯一标识',
   is_primary     TINYINT     NOT NULL DEFAULT 0 COMMENT '是否主设备',

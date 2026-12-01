@@ -45,11 +45,45 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiResponse<Void>> handleValidation(MethodArgumentNotValidException e) {
         FieldError fieldError = e.getBindingResult().getFieldError();
-        String message = fieldError == null
-                ? ErrorCode.INVALID_PARAM.getDefaultMessage()
-                : fieldError.getField() + " " + fieldError.getDefaultMessage();
+        String message = sanitizeValidationMessage(fieldError);
         log.debug("validation error: field={}, path={}", fieldError == null ? "unknown" : fieldError.getField(), currentPath());
         return jsonResponse(HttpStatus.OK, ErrorCode.INVALID_PARAM.getCode(), message);
+    }
+
+    private static String sanitizeValidationMessage(FieldError fieldError) {
+        if (fieldError == null) {
+            return ErrorCode.INVALID_PARAM.getDefaultMessage();
+        }
+        String raw = fieldError.getDefaultMessage();
+        if (raw == null || raw.isBlank()) {
+            return ErrorCode.INVALID_PARAM.getDefaultMessage();
+        }
+        String trimmed = raw.trim();
+        String field = fieldError.getField();
+        if (field != null && !field.isBlank()) {
+            if (trimmed.equals(field)) {
+                return ErrorCode.INVALID_PARAM.getDefaultMessage();
+            }
+            if (trimmed.startsWith(field + " ")) {
+                trimmed = trimmed.substring(field.length()).trim();
+            }
+        }
+        // 避免暴露英文 Bean Validation 默认文案（如 "must not be null"）
+        if (!containsCjk(trimmed)) {
+            return ErrorCode.INVALID_PARAM.getDefaultMessage();
+        }
+        return trimmed;
+    }
+
+    private static boolean containsCjk(String text) {
+        for (int i = 0; i < text.length(); ) {
+            int cp = text.codePointAt(i);
+            if (Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN) {
+                return true;
+            }
+            i += Character.charCount(cp);
+        }
+        return false;
     }
 
     @ExceptionHandler({

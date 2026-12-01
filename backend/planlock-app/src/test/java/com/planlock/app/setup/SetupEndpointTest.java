@@ -62,9 +62,22 @@ class SetupEndpointTest {
     @Test void healthIsPublicRawAndSecretFree() throws Exception {
         var response=mvc.perform(get("/api/v1/health")).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         var doc=json.readTree(response);
-        assertThat(doc.properties().stream().map(Map.Entry::getKey).toList()).containsExactlyInAnyOrder("status","version","migrationVersion","instanceId","initialized");
+        assertThat(doc.properties().stream().map(Map.Entry::getKey).toList()).containsExactlyInAnyOrder("status","version","migrationVersion","instanceId","initialized","instanceLabel");
         assertThat(doc.path("status").asText()).isEqualTo("UP");
+        assertThat(doc.path("instanceLabel").isNull()).isTrue();
         assertThat(response).doesNotContain("install-secret","jdbc:","password","redis");
+    }
+    @Test void healthExposesInstanceLabelOnlyWhenInitialized() throws Exception {
+        state.put("instance_label","书房服务器");
+        state.put("initialized",false);
+        var pending=json.readTree(mvc.perform(get("/api/v1/health")).andExpect(status().isOk()).andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(pending.path("initialized").asBoolean()).isFalse();
+        assertThat(pending.path("instanceLabel").isNull()).isTrue();
+
+        state.put("initialized",true);
+        var ready=json.readTree(mvc.perform(get("/api/v1/health")).andExpect(status().isOk()).andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(ready.path("initialized").asBoolean()).isTrue();
+        assertThat(ready.path("instanceLabel").asText()).isEqualTo("书房服务器");
     }
     @Test void unhealthyDependencyFailsReadinessWithoutDiagnostics() throws Exception {
         when(jdbc.queryForObject(anyString(),eq(Integer.class))).thenThrow(new IllegalStateException("jdbc:secret-password"));
@@ -84,25 +97,34 @@ class SetupEndpointTest {
         verifyNoInteractions(auth);
     }
     @Test void setupPageContainsLocalAccessibleForm() throws Exception {
-        var html=mvc.perform(get("/setup")).andExpect(status().isOk()).andExpect(content().contentTypeCompatibleWith("text/html")).andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
-        assertThat(html).contains("初始化","setupToken","accessUrl","password").doesNotContain("cdn.", "https://fonts", "install-secret");
+        var result=mvc.perform(get("/setup")).andExpect(status().isOk()).andExpect(content().contentTypeCompatibleWith("text/html")).andReturn();
+        var html=result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(result.getResponse().getHeader("Content-Security-Policy"))
+                .contains("script-src 'self'", "style-src 'self'", "default-src 'none'");
+        assertThat(html)
+                .contains("初始化","setupToken","accessUrl","password","confirmPassword","toggle-visibility","lan-warning","go-web-login","/login","serverUrl","connectUri","advanced-details")
+                .doesNotContain("cdn.", "https://fonts", "install-secret", "<style", " style=", "onclick=", "onchange=", "onsubmit=");
+        assertThat(html.replace("<script src=\"/setup-assets/setup.js\" defer></script>", "")).doesNotContain("<script");
     }
     @Test void privateAddressesProduceExactlyFiveFieldsAndQrRoundTripsUtf8() throws Exception {
         for(String url:List.of("http://192.168.1.8:8080", "http://[fd12::1]:8080", "http://[::1]:8080", "http://my-nas.local:8080", "http://nas:8080")) {
             state.put("initialized",false);
-            var response=mvc.perform(post("/api/v1/setup").contentType("application/json").content(body("install-secret",url))).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+            var response=mvc.perform(post("/api/v1/setup").contentType("application/json").content(body("install-secret",url))).andExpect(status().isOk()).andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
             var result=json.readTree(response); var connection=result.path("connection");
+            String connectUri=result.path("connectUri").asText();
             assertThat(connection.properties().stream().map(Map.Entry::getKey).toList()).containsExactlyInAnyOrder("version","instanceLabel","apiBaseUrl","pluginsCatalogUrl","lanAllowed");
             assertThat(connection.path("apiBaseUrl").asText()).isEqualTo(url+"/api/v1/");
             assertThat(connection.path("pluginsCatalogUrl").asText()).isEqualTo(url+"/api/v1/plugins/catalog/");
             assertThat(connection.path("lanAllowed").asBoolean()).isTrue();
+            assertThat(connectUri).startsWith("oriva://connect?url=");
             assertThat(response).doesNotContain("install-secret","owner-password","owner@example.org");
             byte[] png=Base64.getDecoder().decode(result.path("qrDataUrl").asText().substring("data:image/png;base64,".length()));
             var image=javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(png));
             int[] pixels=image.getRGB(0,0,image.getWidth(),image.getHeight(),null,0,image.getWidth());
             var source=new com.google.zxing.RGBLuminanceSource(image.getWidth(),image.getHeight(),pixels);
             var decoded=new com.google.zxing.MultiFormatReader().decode(new com.google.zxing.BinaryBitmap(new com.google.zxing.common.HybridBinarizer(source)));
-            assertThat(json.readTree(decoded.getText())).isEqualTo(connection);
+            assertThat(decoded.getText()).isEqualTo(connectUri);
+            assertThat(SetupService.parseConnectUri(decoded.getText(),"")).isEqualTo(json.convertValue(connection, new com.fasterxml.jackson.core.type.TypeReference<Map<String,Object>>() {}));
         }
     }
     @Test void publicHttpsDoesNotEnableLan() throws Exception {
@@ -130,7 +152,9 @@ class SetupEndpointTest {
             var request=(com.fasterxml.jackson.databind.node.ObjectNode)json.readTree(body("install-secret","https://example.org"));
             request.put("instanceLabel",edge+"我的\u00a0知序"+edge);
             var response=mvc.perform(post("/api/v1/setup").contentType("application/json").content(request.toString())).andExpect(status().isOk()).andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
-            assertThat(json.readTree(response).path("connection").path("instanceLabel").asText()).isEqualTo("我的\u00a0知序");
+            var doc=json.readTree(response);
+            assertThat(doc.path("connection").path("instanceLabel").asText()).isEqualTo("我的\u00a0知序");
+            assertThat(SetupService.parseConnectUri(doc.path("connectUri").asText(),"").get("instanceLabel")).isEqualTo("我的\u00a0知序");
         }
     }
     @Test void accountEdgesUseAppWhitespaceRulesWhilePasswordRemainsExact() throws Exception {

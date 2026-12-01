@@ -39,6 +39,9 @@ public interface DeviceMapper {
     @Update("UPDATE devices SET last_online_at = #{at} WHERE id = #{id}")
     int touch(@Param("id") Long id, @Param("at") LocalDateTime at);
 
+    @Update("UPDATE devices SET device_name = #{deviceName} WHERE id = #{id}")
+    int updateDeviceName(@Param("id") Long id, @Param("deviceName") String deviceName);
+
     @Update("UPDATE devices SET is_primary = 0 WHERE user_id = #{userId}")
     int clearPrimary(@Param("userId") Long userId);
 

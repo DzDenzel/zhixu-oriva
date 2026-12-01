@@ -37,6 +37,8 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class AuthService {
 
+    private static final int MAX_DEVICE_NAME_LENGTH = 80;
+
     private final UserMapper userMapper;
     private final DeviceMapper deviceMapper;
     private final MergeMapper mergeMapper;
@@ -274,6 +276,7 @@ public class AuthService {
             User owner = userMapper.findById(existing.getUserId());
             if (owner != null && owner.getPhone() == null && owner.getEmail() == null) {
                 deviceMapper.touch(existing.getId(), LocalDateTime.now());
+                refreshDeviceNameIfNeeded(existing, req.getDeviceName());
                 return buildAuth(existing, null);
             }
             // A device identifier is not an account credential (e.g. after reinstall).
@@ -474,6 +477,7 @@ public class AuthService {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "请使用账号密码登录自建实例");
         }
         deviceMapper.touch(existing.getId(), LocalDateTime.now());
+        refreshDeviceNameIfNeeded(existing, req.getDeviceName());
         return buildAuth(existing, null);
     }
 
@@ -501,19 +505,22 @@ public class AuthService {
     private Device bindDevice(String deviceUid, String deviceName, String platform, Long userId) {
         Device device = deviceMapper.findByDeviceUid(deviceUid);
         LocalDateTime now = LocalDateTime.now();
+        String normalizedName = normalizeDeviceName(deviceName);
         if (device == null) {
             device = new Device();
             device.setDeviceUid(deviceUid);
-            device.setDeviceName(deviceName);
+            device.setDeviceName(normalizedName);
             device.setPlatform(platform);
             device.setUserId(userId);
-            device.setIsPrimary(true);
+            device.setIsPrimary(!hasPrimaryDevice(userId, null));
             device.setLastOnlineAt(now);
             deviceMapper.insert(device);
         } else {
+            boolean switchingOwner = !userId.equals(device.getUserId());
             device.setUserId(userId);
-            if (hasText(deviceName)) {
-                device.setDeviceName(deviceName);
+            device.setIsPrimary(!hasPrimaryDevice(userId, switchingOwner ? null : device.getId()));
+            if (shouldRefreshDeviceName(device.getDeviceName(), normalizedName)) {
+                device.setDeviceName(normalizedName);
             }
             if (hasText(platform)) {
                 device.setPlatform(platform);
@@ -522,6 +529,100 @@ public class AuthService {
             deviceMapper.update(device);
         }
         return device;
+    }
+
+    private void refreshDeviceNameIfNeeded(Device existing, String rawDeviceName) {
+        String normalizedName = normalizeDeviceName(rawDeviceName);
+        if (shouldRefreshDeviceName(existing.getDeviceName(), normalizedName)) {
+            existing.setDeviceName(normalizedName);
+            deviceMapper.updateDeviceName(existing.getId(), normalizedName);
+        }
+    }
+
+    private boolean hasPrimaryDevice(Long userId, Long excludeDeviceId) {
+        var devices = deviceMapper.findByUserId(userId);
+        if (devices == null || devices.isEmpty()) {
+            return false;
+        }
+        for (Device candidate : devices) {
+            if (candidate == null) {
+                continue;
+            }
+            if (excludeDeviceId != null && excludeDeviceId.equals(candidate.getId())) {
+                continue;
+            }
+            if (Boolean.TRUE.equals(candidate.getIsPrimary())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static String normalizeDeviceName(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        StringBuilder cleaned = new StringBuilder(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (!Character.isISOControl(c)) {
+                cleaned.append(c);
+            }
+        }
+        String trimmed = cleaned.toString().trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        if (trimmed.length() <= MAX_DEVICE_NAME_LENGTH) {
+            return trimmed;
+        }
+        int end = MAX_DEVICE_NAME_LENGTH;
+        if (Character.isHighSurrogate(trimmed.charAt(end - 1))) {
+            end--;
+        }
+        String truncated = trimmed.substring(0, end).trim();
+        return truncated.isEmpty() ? null : truncated;
+    }
+
+    static boolean shouldRefreshDeviceName(String currentName, String incomingNormalized) {
+        if (incomingNormalized == null || incomingNormalized.isBlank()) {
+            return false;
+        }
+        String current = currentName == null ? "" : currentName.trim();
+        if (current.isEmpty()) {
+            return true;
+        }
+        if (current.equals(incomingNormalized)) {
+            return false;
+        }
+        if (isGenericDeviceName(current)) {
+            return !isGenericDeviceName(incomingNormalized);
+        }
+        // 同终端型号自然更新（如 "OPPO PJD110 · Android 14" -> "OPPO PJD110 · Android 15"）
+        String currentPrefix = extractModelPrefix(current);
+        String incomingPrefix = extractModelPrefix(incomingNormalized);
+        return currentPrefix != null && currentPrefix.equals(incomingPrefix);
+    }
+
+    private static boolean isGenericDeviceName(String name) {
+        if (name == null || name.isBlank()) {
+            return true;
+        }
+        String trimmed = name.trim();
+        return trimmed.equalsIgnoreCase("android")
+                || trimmed.equalsIgnoreCase("unknown")
+                || trimmed.equalsIgnoreCase("web")
+                || "知序 Web 数字站".equals(trimmed)
+                || "知序 Web".equals(trimmed);
+    }
+
+    private static String extractModelPrefix(String name) {
+        int sep = name.indexOf(" · ");
+        if (sep <= 0) {
+            return null;
+        }
+        String prefix = name.substring(0, sep).trim();
+        return prefix.isEmpty() ? null : prefix;
     }
 
     private boolean isEmail(String account) {
