@@ -2075,7 +2075,7 @@ describe('v2.5 plans toolbar, today summary, and rhythm distractions', () => {
     expect(container.textContent).toContain('没有匹配的计划');
   });
 
-  it('requests today in the browser timezone and labels the positive distraction count', async () => {
+  it.each(['browser', 'throws'] as const)('requests today and labels the distraction count when timezone detection is %s', async (mode) => {
     const getToday = vi.fn().mockResolvedValue({
       date: '2026-12-02', executions: [], violationCount: 2, unlockCount: 0,
     });
@@ -2085,10 +2085,22 @@ describe('v2.5 plans toolbar, today summary, and rhythm distractions', () => {
       listSchedules: vi.fn().mockResolvedValue([]),
       pullSyncMetadata: vi.fn().mockResolvedValue(null),
     });
-    render(<TodayPage api={api} me={null} now={new Date(2026, 11, 2, 12)} />, container);
-    await flushUi();
+    let tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    const detectOptions = mode === 'throws'
+      ? vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(() => {
+        throw new Error('Timezone unavailable');
+      })
+      : undefined;
+    if (detectOptions) tz = 'UTC';
 
-    expect(getToday).toHaveBeenCalledExactlyOnceWith(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+    try {
+      render(<TodayPage api={api} me={null} now={new Date(2026, 11, 2, 12)} />, container);
+      await flushUi();
+    } finally {
+      detectOptions?.mockRestore();
+    }
+
+    expect(getToday).toHaveBeenCalledExactlyOnceWith(tz);
     expect(container.querySelector('.reading-label')?.textContent).toBe('分心记录');
     expect(container.querySelector('.reading-value')?.textContent).toBe('2');
     expect(container.textContent).not.toContain('违规结束');
@@ -2168,5 +2180,49 @@ describe('v2.5 plans toolbar, today summary, and rhythm distractions', () => {
     expect(card.querySelector('.numeral')?.textContent).toBe('12 分钟');
     expect(card.querySelector('.distraction-row .mono')?.textContent).toBe('12 分钟');
     expect(card.querySelector('.distraction-count, .distraction-toggle')).toBeNull();
+  });
+
+  it('keeps the rhythm panel usable when event timestamps and durations are malformed', async () => {
+    const event = {
+      appName: '浏览器', packageName: 'com.example.browser', planId: 1, planName: '晨间阅读',
+      startedAt: '2026-12-02T12:00:00', endedAt: '2026-12-02T12:00:15',
+      durationSec: 15, sourceLevel: 'ACCESSIBILITY',
+    };
+    const api = baseClientStub({
+      getRhythm: vi.fn().mockResolvedValue({
+        ...summary,
+        distraction: {
+          seconds7d: '43',
+          topSources: [{ appName: event.appName, minutes: Infinity, seconds: null }],
+          recentEvents: [
+            { ...event, startedAt: null, durationSec: undefined },
+            { ...event, startedAt: 42, durationSec: '15' },
+            event,
+          ],
+        },
+      }),
+      pullSyncMetadata: vi.fn().mockResolvedValue(null),
+    });
+    render(<RhythmPage api={api} onNotify={vi.fn()} />, container);
+    await flushUi();
+
+    const card = container.querySelector('.ink-block')!;
+    expect(card.querySelector('.numeral')?.textContent).toBe('时长未知');
+    expect(card.querySelector('.distraction-row .mono')?.textContent).toBe('时长未知');
+    const toggle = card.querySelector<HTMLButtonElement>('.distraction-toggle')!;
+    toggle.click();
+    await flushUi();
+
+    const events = card.querySelectorAll('.distraction-events li');
+    expect(events).toHaveLength(3);
+    for (const malformed of [events[0], events[1]]) {
+      const time = malformed.querySelector('time');
+      expect(time?.textContent).toBe('未知');
+      expect(time?.hasAttribute('datetime')).toBe(false);
+      expect(malformed.textContent).toContain('时长未知 · 无障碍观测');
+    }
+    expect(events[2].querySelector('time')?.getAttribute('datetime')).toBe(event.startedAt);
+    expect(events[2].textContent).toContain('15 秒 · 无障碍观测');
+    expect(card.textContent).not.toContain('NaN');
   });
 });

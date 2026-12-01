@@ -9,6 +9,7 @@ import {
   formatMinutes,
   formatPercent,
   formatPreciseDuration,
+  getBrowserTimeZone,
   mergePlanTypes,
   resolvePlanTypeMeta,
   todayIsoDate,
@@ -37,15 +38,13 @@ export function RhythmPage({ api, onNotify }: RhythmPageProps) {
   const [loading, setLoading] = useState(true);
   const [errorText, setErrorText] = useState<string | null>(null);
 
-  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-
   async function loadRhythm() {
     const gen = api.getSessionGeneration();
     setLoading(true);
     setErrorText(null);
     try {
       const [summary, metadata] = await Promise.all([
-        api.getRhythm(62, tz),
+        api.getRhythm(62, getBrowserTimeZone()),
         api.pullSyncMetadata().catch(() => null),
       ]);
       if (!api.isGenerationCurrent(gen)) return;
@@ -296,7 +295,7 @@ export function RhythmPage({ api, onNotify }: RhythmPageProps) {
                 <div class="eyebrow ink-block-accent">近 7 天分心时长</div>
                 <div class="row-wrap">
                   <div class="numeral numeral-lg">
-                    {formatPreciseDuration(distraction?.minutes7d ?? 0, distraction?.seconds7d)}
+                    {formatPreciseDuration(distraction ? distraction.minutes7d : 0, distraction?.seconds7d)}
                   </div>
                   {distraction?.eventCount7d != null && (
                     <span class="distraction-count">共 {distraction.eventCount7d} 次</span>
@@ -340,9 +339,14 @@ export function RhythmPage({ api, onNotify }: RhythmPageProps) {
                               <div class="muted">在「{event.planName}」期间</div>
                             </div>
                             <div>
-                              <time dateTime={event.startedAt} class="mono">{formatLocalEventTime(event.startedAt)}</time>
+                              <time
+                                dateTime={typeof event.startedAt === 'string' ? event.startedAt : undefined}
+                                class="mono"
+                              >
+                                {formatLocalEventTime(event.startedAt)}
+                              </time>
                               <div class="muted">
-                                {formatPreciseDuration(Math.floor(event.durationSec / 60), event.durationSec)}
+                                {formatPreciseDuration(undefined, event.durationSec)}
                                 {' · '}{observationLabel(event.sourceLevel)}
                               </div>
                             </div>

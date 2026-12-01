@@ -70,7 +70,16 @@ export function todayIsoDate(now = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
-export function formatMinutes(minutes: number): string {
+export function getBrowserTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    return 'UTC';
+  }
+}
+
+export function formatMinutes(minutes: unknown): string {
+  if (typeof minutes !== 'number' || !Number.isFinite(minutes)) return '时长未知';
   const safe = Math.max(0, Math.round(minutes));
   const h = Math.floor(safe / 60);
   const m = safe % 60;
@@ -79,13 +88,16 @@ export function formatMinutes(minutes: number): string {
   return `${h} 小时 ${m} 分`;
 }
 
-export function formatPreciseDuration(minutes: number, seconds?: number): string {
-  if (seconds !== undefined && Number.isInteger(seconds) && seconds > 0 && seconds < 600) {
-    if (seconds < 60) return `${seconds} 秒`;
+export function formatPreciseDuration(minutes: unknown, seconds?: unknown): string {
+  if (typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds < 0) {
+    return formatMinutes(minutes);
+  }
+  if (seconds > 0 && seconds < 60) return `${seconds} 秒`;
+  if (seconds >= 60 && seconds < 600) {
     const remainder = seconds % 60;
     if (remainder > 0) return `${Math.floor(seconds / 60)} 分 ${remainder} 秒`;
   }
-  return formatMinutes(minutes);
+  return formatMinutes(typeof minutes === 'number' && Number.isFinite(minutes) ? minutes : Math.floor(seconds / 60));
 }
 
 export function resolveStrictWeeklyDays(rule?: {
@@ -496,15 +508,16 @@ export function buildZhixingBrief(
 
   return '今日纸面清静，按自己的节奏安排即可。';
 }
-export function formatLocalDeviceTime(value: string | null, now = new Date()): string {
-  if (!value) return '未知';
+export function formatLocalDeviceTime(value: unknown, now = new Date()): string {
+  if (typeof value !== 'string' || !value) return '未知';
   // Older device responses omitted the UTC suffix. Explicit offsets are already absolute.
   const iso = value.trim().replace(' ', 'T');
   const date = new Date(/T.*(?:z|[+-]\d{2}:?\d{2})$/i.test(iso) ? iso : `${iso}Z`);
   return formatLocalDateTime(date, now);
 }
 
-export function formatLocalEventTime(value: string, now = new Date()): string {
+export function formatLocalEventTime(value: unknown, now = new Date()): string {
+  if (typeof value !== 'string') return '未知';
   // Offset-less behavior timestamps are local wall time.
   return formatLocalDateTime(new Date(value.trim().replace(' ', 'T')), now);
 }

@@ -11,6 +11,7 @@ import {
   formatPlanTodayRange,
   formatRepeatRule,
   formatTimeShort,
+  getBrowserTimeZone,
   getGreeting,
   mergePlanTypes,
   resolvePlanTypeMeta,
@@ -49,10 +50,9 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
       setClockNow(snapshotNow);
     }
     loadedDateRef.current = todayIsoDate(snapshotNow);
-    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
     try {
       const [todayData, planList, scheduleList, syncMeta] = await Promise.all([
-        api.getToday(tz),
+        api.getToday(getBrowserTimeZone()),
         api.listPlans(),
         api.listSchedules(),
         api.pullSyncMetadata().catch(() => null),
