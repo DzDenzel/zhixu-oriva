@@ -35,6 +35,70 @@ internal data class TodayDialLayers(val arcs: List<TimelineEntry>, val allDayRin
 internal fun todayDialLayers(entries: List<TimelineEntry>): TodayDialLayers =
     TodayDialLayers(entries.filterNot { it.isAllDay }, entries.firstOrNull { it.isAllDay })
 
+private fun timelineStatePriority(state: TimelineState): Int = when (state) {
+    TimelineState.RUNNING -> 0
+    TimelineState.UPCOMING -> 1
+    TimelineState.PAUSED -> 2
+    TimelineState.ENDED -> 3
+}
+
+/**
+ * BUG-148：表现层跨午夜归并。
+ * 同一 (kind, id) 在同一天同时存在昨日延续段（clippedStart）与今晚新开段（clippedEnd）时，
+ * 合并为 1 条展示与计数，保留真实完整起止 (originalStartMin -> 次日 originalEndMin)，
+ * 状态按 RUNNING > UPCOMING > PAUSED > ENDED 收敛，并在获胜分段所在时段位置呈现。
+ */
+internal fun todayListEntries(entries: List<TimelineEntry>): List<TimelineEntry> {
+    val grouped = entries.withIndex().groupBy { it.value.kind to it.value.id }
+    val mergedAtIndex = mutableMapOf<Int, TimelineEntry>()
+    val droppedIndices = mutableSetOf<Int>()
+    for ((_, group) in grouped) {
+        if (group.size <= 1) continue
+        val hasClippedStart = group.any { it.value.clippedStart }
+        val hasClippedEnd = group.any { it.value.clippedEnd }
+        if (!hasClippedStart || !hasClippedEnd) continue
+        val winnerIndexed = group.minWith(
+            compareBy<IndexedValue<TimelineEntry>> { timelineStatePriority(it.value.state) }
+                .thenBy { it.value.clippedStart }
+                .thenBy { it.index },
+        )
+        val tonight = group.first { it.value.clippedEnd }.value
+        val yesterday = group.first { it.value.clippedStart }.value
+        mergedAtIndex[winnerIndexed.index] = winnerIndexed.value.copy(
+            startMin = tonight.startMin,
+            endMin = tonight.endMin,
+            clippedStart = false,
+            clippedEnd = true,
+            originalStartMin = tonight.originalStartMin,
+            originalEndMin = yesterday.originalEndMin,
+        )
+        group.forEach { if (it.index != winnerIndexed.index) droppedIndices.add(it.index) }
+    }
+    return entries.mapIndexedNotNull { index, entry ->
+        when {
+            index in droppedIndices -> null
+            index in mergedAtIndex -> mergedAtIndex.getValue(index)
+            else -> entry
+        }
+    }
+}
+
+internal data class TodayRowTimeLabels(val start: String, val end: String?)
+
+/**
+ * BUG-148：时间卡起止时刻展示。
+ * 使用真实起止 originalStartMin / originalEndMin，避免 1440 % 24 出现 00:00，
+ * 并为跨午夜片段补充「昨日 / 次日」前缀。
+ */
+internal fun todayRowTimeLabels(entry: TimelineEntry): TodayRowTimeLabels {
+    if (entry.isAllDay) return TodayRowTimeLabels("全天", null)
+    if (entry.clippedStart && entry.clippedEnd) return TodayRowTimeLabels("跨多日", "全时段")
+    fun clock(min: Int) = "%02d:%02d".format(Locale.US, (min / 60) % 24, min % 60)
+    val start = (if (entry.clippedStart) "昨日 " else "") + clock(entry.originalStartMin)
+    val end = (if (entry.clippedEnd) "次日 " else "") + clock(entry.originalEndMin)
+    return TodayRowTimeLabels(start, end)
+}
+
 /**
  * 简报一句话（任务包 §3.1 优先级）：
  * 正在进行的定时安排 → 下一项定时安排 → 全天日程「今天：『X』（等 N 项）。」→ 定时安排都已结束 → 空态（null）。

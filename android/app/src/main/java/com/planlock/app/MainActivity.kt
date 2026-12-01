@@ -494,6 +494,26 @@ private fun AppContent(
                     SettingsDetailScreen(domain, themeMode, onThemeModeChange, onBack = { navController.popBackStack() })
                 }
             }
+            // CHANGE-068：兼容旧版设置深链路由，全部转发至对应高内聚聚合页或设置总览
+            composable("settings/theme") {
+                SettingsDetailScreen(SettingsDomain.APPEARANCE, themeMode, onThemeModeChange, onBack = { navController.popBackStack() })
+            }
+            composable("settings/weather") {
+                SettingsDetailScreen(SettingsDomain.APPEARANCE, themeMode, onThemeModeChange, onBack = { navController.popBackStack() })
+            }
+            composable("settings/devices") {
+                SettingsDetailScreen(SettingsDomain.ACCOUNT, themeMode, onThemeModeChange, onBack = { navController.popBackStack() })
+            }
+            composable("settings/password") {
+                SettingsDetailScreen(SettingsDomain.SECURITY, themeMode, onThemeModeChange, onBack = { navController.popBackStack() })
+            }
+            composable("settings/basic-tools") {
+                SettingsScreen(
+                    themeMode = themeMode,
+                    onOpenDomain = { domain -> navController.navigate("settings/${domain.route}") },
+                    onOpenPermissions = { navController.navigate("settings/permissions") },
+                )
+            }
             composable("settings/plugins") {
                 PluginSettingsScreen(
                     onBack = { navController.popBackStack() },

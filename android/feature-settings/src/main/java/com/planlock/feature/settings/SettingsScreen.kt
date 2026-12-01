@@ -4,15 +4,6 @@ import android.provider.Settings
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import com.planlock.design.ChoiceChips
-import com.planlock.design.PresentationCard
-import com.planlock.design.SectionHeading
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -26,64 +17,51 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import com.planlock.app.sync.AppSync
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.datastore.preferences.core.edit
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.datastore.preferences.core.edit
 import com.planlock.app.api.ApiClient
-import com.planlock.app.api.TokenStore
-import com.planlock.app.api.AuthSession
 import com.planlock.app.api.LoginAttemptGuard
-import com.planlock.app.api.planLockPreferences
 import com.planlock.app.api.PlanLockPreferenceKeys
+import com.planlock.app.api.TokenStore
 import com.planlock.app.api.WeatherClient
 import com.planlock.app.api.WeatherLocation
 import com.planlock.app.api.WeatherStore
-import kotlinx.coroutines.CancellationException
 import com.planlock.app.api.dto.BackupPasswordResetRequest
 import com.planlock.app.api.dto.BackupPasswordSetRequest
 import com.planlock.app.api.dto.DeviceDto
 import com.planlock.app.api.dto.LoginRequest
-import com.planlock.app.api.dto.MergeRequest
 import com.planlock.app.api.dto.SendCodeRequest
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import com.planlock.design.PersistentStatus
-import com.planlock.design.StatusCard
-import com.planlock.design.StatusActionRow
-import com.planlock.design.ThemeMode
-import com.planlock.design.SettingSwitch
-import com.planlock.design.planLockAtmosphere
+import com.planlock.app.api.planLockPreferences
+import com.planlock.app.security.BackupPasswordStore
+import com.planlock.app.sync.AppSync
+import com.planlock.design.ChoiceChips
+import com.planlock.design.InkHue
+import com.planlock.design.InkSnackbarHost
 import com.planlock.design.PageAtmosphere
+import com.planlock.design.PersistentStatus
 import com.planlock.design.SettingsCaption
 import com.planlock.design.SettingsDivider
 import com.planlock.design.SettingsGroup
@@ -91,10 +69,14 @@ import com.planlock.design.SettingsHero
 import com.planlock.design.SettingsItem
 import com.planlock.design.SettingsStateTag
 import com.planlock.design.SettingsSwitchItem
-import com.planlock.app.security.BackupPasswordStore
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.delay
+import com.planlock.design.ThemeMode
+import com.planlock.design.ThemeStyle
+import com.planlock.design.ThemeStyleStore
+import com.planlock.design.planLockAtmosphere
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private enum class Dialog { LOGIN, SET_PASSWORD, RESET_PASSWORD, WEATHER_CITY }
 
@@ -131,7 +113,6 @@ fun SettingsDetailScreen(
     LaunchedEffect(Unit) {
         while (true) { TokenStore.refreshLocalValidity(); delay(1_000) }
     }
-    var basicToolsEnabled by remember { mutableStateOf(true) }
     var actionGateEnabled by remember { mutableStateOf(false) }
     var weatherLocation by remember { mutableStateOf<WeatherLocation?>(null) }
     var parkedCity by remember { mutableStateOf(ParkedCity.get(context)) }
@@ -139,7 +120,7 @@ fun SettingsDetailScreen(
     val locationGate = com.planlock.design.rememberCapabilityPermissionGate()
     val located by com.planlock.app.api.SystemLocationProvider.get(context).state.collectAsState()
     LaunchedEffect(domain, weatherLocation) {
-        if (domain == SettingsDomain.WEATHER && weatherLocation == null) runCatching { com.planlock.app.api.SystemLocationProvider.get(context).resolve() }
+        if (domain == SettingsDomain.APPEARANCE && weatherLocation == null) runCatching { com.planlock.app.api.SystemLocationProvider.get(context).resolve() }
     }
     var hasPassword by remember { mutableStateOf<Boolean?>(null) }
     // 设备只在「已登录且未退出」时可管理；退出后不展示上一个账号残留的设备快照（v4.1）。
@@ -166,11 +147,10 @@ fun SettingsDetailScreen(
     LaunchedEffect(context) {
         try {
             context.planLockPreferences.data.collect { preferences ->
-                basicToolsEnabled = preferences[PlanLockPreferenceKeys.basicToolsEnabled] ?: true
                 actionGateEnabled = preferences[PlanLockPreferenceKeys.actionGateEnabled] ?: false
             }
         } catch (_: IOException) {
-            preferencesReadError = "基础工具设置读取失败，请重新打开设置页"
+            preferencesReadError = "安全保护设置读取失败，请重新打开设置页"
         }
     }
 
@@ -289,7 +269,7 @@ fun SettingsDetailScreen(
         modifier = Modifier.planLockAtmosphere(PageAtmosphere.QUIET),
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { com.planlock.design.InkSnackbarHost(snackbar) },
+        snackbarHost = { InkSnackbarHost(snackbar) },
         topBar = {
             TopAppBar(colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = androidx.compose.ui.graphics.Color.Transparent), title = {},
                 navigationIcon = {
@@ -308,147 +288,178 @@ fun SettingsDetailScreen(
             val mark = settingsMark(domain)
             item {
                 when (domain) {
-                    SettingsDomain.THEME -> com.planlock.design.ThemeStyleStore.current.let { style ->
-                        SettingsHero(mark.glyph, mark.hue, domain.title, style.label, true, style.motto)
+                    SettingsDomain.APPEARANCE -> ThemeStyleStore.current.let { style ->
+                        val weatherLabel = when {
+                            weatherLocation != null -> "天气已设手动城市"
+                            located.location != null -> "天气跟随当前位置"
+                            else -> "天气未设置"
+                        }
+                        SettingsHero(mark.glyph, mark.hue, domain.title, style.label, true, "${style.motto} · $weatherLabel")
                     }
-                    SettingsDomain.BASIC_TOOLS -> SettingsHero(mark.glyph, mark.hue, domain.title,
-                        if (basicToolsEnabled) "已开启" else "已关闭", basicToolsEnabled, "常用工具不计入分心")
-                    SettingsDomain.WEATHER -> SettingsHero(mark.glyph, mark.hue, domain.title,
-                        when { weatherLocation != null -> "手动"; located.location != null -> "当前位置"; else -> "未设置" },
-                        weatherLocation != null || located.location != null,
-                        // v4.4：地点已在下方卡片里写全，头部不再重复（且等宽字体显示地名很乱）
-                        if (weatherLocation != null || located.location != null) null else "未设置时今日页不显示天气")
-                    SettingsDomain.ACCOUNT -> SettingsHero(mark.glyph, mark.hue, domain.title, accountUi.title,
+                    SettingsDomain.ACCOUNT -> SettingsHero(
+                        mark.glyph,
+                        mark.hue,
+                        domain.title,
+                        accountUi.title,
                         authState.session.signedIn && !authState.signedOut && !authState.expired && !authState.ownershipMismatch,
-                        accountUi.description)
-                    SettingsDomain.PASSWORD -> SettingsHero(mark.glyph, mark.hue, domain.title,
-                        when (hasPassword) { null -> "读取中"; true -> "已设置"; false -> "未设置" }, hasPassword == true,
-                        if (actionGateEnabled) "执行期确认已开启" else "执行期确认未开启")
-                    SettingsDomain.DEVICES -> SettingsHero(mark.glyph, mark.hue, domain.title,
-                        when { !canManageDevices -> "未登录"; loadingDevices -> "读取中"; else -> "${devices.size} 台" },
-                        canManageDevices, if (canManageDevices) "已关联到当前账号的设备" else "登录后可查看和管理")
+                        if (canManageDevices && !loadingDevices) "${accountUi.description} · ${devices.size} 台已关联设备" else accountUi.description,
+                    )
+                    SettingsDomain.SECURITY -> SettingsHero(
+                        mark.glyph,
+                        mark.hue,
+                        domain.title,
+                        when (hasPassword) { null -> "读取中"; true -> "已设置"; false -> "未设置" },
+                        hasPassword == true,
+                        if (actionGateEnabled) "执行期确认已开启" else "执行期确认未开启",
+                    )
                     SettingsDomain.PLUGINS, SettingsDomain.CONNECTION -> SettingsHero(mark.glyph, mark.hue, domain.title)
                 }
             }
             when (domain) {
-                SettingsDomain.THEME -> {
+                SettingsDomain.APPEARANCE -> {
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SettingsCaption("主题")
-                        SettingsGroup {
-                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                com.planlock.design.ThemeStyleCards(inkDark = themeMode.isDark(androidx.compose.foundation.isSystemInDarkTheme()))
-                                Text("每套主题有自己的底色、字体与背景；切换时颜色渐变，不会重新加载页面。",
-                                    style = com.planlock.design.InkText.meta, color = com.planlock.design.InkTone.faint)
-                            }
-                        }
-                        }
-                    }
-                    if (com.planlock.design.ThemeStyleStore.current == com.planlock.design.ThemeStyle.INK) {
-                        item {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            SettingsCaption("墨序 · 明暗")
-                            SettingsGroup {
-                                Column(Modifier.padding(14.dp)) { com.planlock.design.ThemeSwatches(themeMode, onThemeModeChange) }
-                            }
-                            }
-                        }
-                        item {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            SettingsCaption("墨序 · 背景")
+                            SettingsCaption("主题")
                             SettingsGroup {
                                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    com.planlock.design.BackdropSwatches()
-                                    Text("背景铺在整个应用之下，切换页面时保持不动；晨雾会缓慢飘移，系统减弱动画时静止。",
+                                    com.planlock.design.ThemeStyleCards(inkDark = themeMode.isDark(androidx.compose.foundation.isSystemInDarkTheme()))
+                                    Text("每套主题有自己的底色、字体与背景；切换时颜色渐变，不会重新加载页面。",
                                         style = com.planlock.design.InkText.meta, color = com.planlock.design.InkTone.faint)
                                 }
                             }
-                            }
                         }
                     }
-                }
-                SettingsDomain.BASIC_TOOLS -> item {
-                    SettingsGroup {
-                        SettingsSwitchItem("基础工具默认不计入分心", "保留常用工具；系统必要功能始终不计入分心", basicToolsEnabled) { enabled ->
-                            scope.launch {
-                                try {
-                                    context.planLockPreferences.edit { it[PlanLockPreferenceKeys.basicToolsEnabled] = enabled }
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (_: Exception) {
-                                    feedback("基础工具设置保存失败，请重试")
+                    if (ThemeStyleStore.current == ThemeStyle.INK) {
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                SettingsCaption("墨序 · 明暗")
+                                SettingsGroup {
+                                    Column(Modifier.padding(14.dp)) { com.planlock.design.ThemeSwatches(themeMode, onThemeModeChange) }
                                 }
                             }
                         }
-                    }
-                }
-                SettingsDomain.WEATHER -> item {
-                    // v4.3：天气应用式的城市列表（WeatherSettings.kt）
-                    WeatherLocationsSection(
-                        manual = weatherLocation,
-                        parked = parkedCity,
-                        located = located,
-                        onUseMyLocation = {
-                            // 先申请定位；授权后改用定位，手动城市停放在列表里（v4.4：不再删除）
-                            locationGate.request(com.planlock.app.security.Capability.LOCATION) { granted ->
-                                if (granted) scope.launch {
-                                    weatherLocation?.let { ParkedCity.put(context, it); parkedCity = it }
-                                    if (weatherLocation != null) {
-                                        weatherStore.clearLocation()
-                                        sync.weatherLocationChanged()
-                                        weatherLocation = null
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                SettingsCaption("墨序 · 背景")
+                                SettingsGroup {
+                                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        com.planlock.design.BackdropSwatches()
+                                        Text("背景铺在整个应用之下，切换页面时保持不动；晨雾会缓慢飘移，系统减弱动画时静止。",
+                                            style = com.planlock.design.InkText.meta, color = com.planlock.design.InkTone.faint)
                                     }
-                                    val place = com.planlock.app.api.SystemLocationProvider.get(context).resolve(force = true)
-                                    feedback(if (place != null) "天气将跟随当前位置：${place.displayName.substringBefore(" · ")}" else "暂未获取当前位置，可稍后再试或添加城市")
                                 }
                             }
-                        },
-                        onAddCity = { dialog = Dialog.WEATHER_CITY },
-                        onActivateCity = { city ->
-                            scope.launch {
-                                weatherStore.saveLocation(city)
-                                sync.weatherLocationChanged()
-                                weatherLocation = city
-                                ParkedCity.clear(context); parkedCity = null
-                                feedback("今日页改为显示 ${city.displayName.substringBefore(" · ")} 的天气")
-                            }
-                        },
-                        onRemoveCity = {
-                            scope.launch {
-                                val wasActive = weatherLocation != null
-                                if (wasActive) {
-                                    weatherStore.clearLocation()
-                                    sync.weatherLocationChanged()
-                                    weatherLocation = null
-                                }
-                                ParkedCity.clear(context); parkedCity = null
-                                feedback(if (wasActive) "已移除手动城市，改为跟随当前位置" else "已移除手动城市")
-                            }
-                        },
-                    )
-                }
-                SettingsDomain.ACCOUNT -> item {
-                    if (accountUi.loginLabel.isNotEmpty() || accountUi.showSignOut) SettingsGroup {
-                        if (accountUi.loginLabel.isNotEmpty()) {
-                            SettingsItem(accountUi.loginLabel, "手机号或邮箱，密码或验证码", onClick = { dialog = Dialog.LOGIN })
                         }
-                        if (accountUi.loginLabel.isNotEmpty() && accountUi.showSignOut) SettingsDivider(inset = 14.dp)
-                        if (accountUi.showSignOut) {
-                            SettingsItem("退出登录", "本地计划与记录会保留", titleColor = MaterialTheme.colorScheme.error, onClick = {
-                                loginAttempts.invalidate()
-                                loginJob?.cancel()
-                                scope.launch {
-                                    try {
-                                        sync.withSessionChange { TokenStore.signOut(context.planLockPreferences) }
-                                        feedback("已退出登录，本地数据已保留")
-                                    } catch (cancelled: CancellationException) { throw cancelled }
-                                    catch (_: Exception) { feedback("退出登录保存失败，请重试") }
-                                }
-                            })
+                    }
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SettingsCaption("今日页天气")
+                            WeatherLocationsSection(
+                                manual = weatherLocation,
+                                parked = parkedCity,
+                                located = located,
+                                onUseMyLocation = {
+                                    // 先申请定位；授权后改用定位，手动城市停放在列表里（v4.4：不再删除）
+                                    locationGate.request(com.planlock.app.security.Capability.LOCATION) { granted ->
+                                        if (granted) scope.launch {
+                                            weatherLocation?.let { ParkedCity.put(context, it); parkedCity = it }
+                                            if (weatherLocation != null) {
+                                                weatherStore.clearLocation()
+                                                sync.weatherLocationChanged()
+                                                weatherLocation = null
+                                            }
+                                            val place = com.planlock.app.api.SystemLocationProvider.get(context).resolve(force = true)
+                                            feedback(if (place != null) "天气将跟随当前位置：${place.displayName.substringBefore(" · ")}" else "暂未获取当前位置，可稍后再试或添加城市")
+                                        }
+                                    }
+                                },
+                                onAddCity = { dialog = Dialog.WEATHER_CITY },
+                                onActivateCity = { city ->
+                                    scope.launch {
+                                        weatherStore.saveLocation(city)
+                                        sync.weatherLocationChanged()
+                                        weatherLocation = city
+                                        ParkedCity.clear(context); parkedCity = null
+                                        feedback("今日页改为显示 ${city.displayName.substringBefore(" · ")} 的天气")
+                                    }
+                                },
+                                onRemoveCity = {
+                                    scope.launch {
+                                        val wasActive = weatherLocation != null
+                                        if (wasActive) {
+                                            weatherStore.clearLocation()
+                                            sync.weatherLocationChanged()
+                                            weatherLocation = null
+                                        }
+                                        ParkedCity.clear(context); parkedCity = null
+                                        feedback(if (wasActive) "已移除手动城市，改为跟随当前位置" else "已移除手动城市")
+                                    }
+                                },
+                            )
                         }
                     }
                 }
-                SettingsDomain.PASSWORD -> {
+                SettingsDomain.ACCOUNT -> {
+                    if (accountUi.loginLabel.isNotEmpty() || accountUi.showSignOut) item {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SettingsCaption("账号")
+                            SettingsGroup {
+                                if (accountUi.loginLabel.isNotEmpty()) {
+                                    SettingsItem(accountUi.loginLabel, "手机号或邮箱，密码或验证码", onClick = { dialog = Dialog.LOGIN })
+                                }
+                                if (accountUi.loginLabel.isNotEmpty() && accountUi.showSignOut) SettingsDivider(inset = 14.dp)
+                                if (accountUi.showSignOut) {
+                                    SettingsItem("退出登录", "本地计划与记录会保留", titleColor = MaterialTheme.colorScheme.error, onClick = {
+                                        loginAttempts.invalidate()
+                                        loginJob?.cancel()
+                                        scope.launch {
+                                            try {
+                                                sync.withSessionChange { TokenStore.signOut(context.planLockPreferences) }
+                                                feedback("已退出登录，本地数据已保留")
+                                            } catch (cancelled: CancellationException) { throw cancelled }
+                                            catch (_: Exception) { feedback("退出登录保存失败，请重试") }
+                                        }
+                                    })
+                                }
+                            }
+                        }
+                    }
+                    if (!canManageDevices) item {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SettingsCaption("已关联设备")
+                            SettingsGroup {
+                                SettingsItem("未登录", "登录并联网后可查看和管理已关联设备")
+                            }
+                        }
+                    } else {
+                        item { SettingsCaption(if (loadingDevices) "正在读取设备…" else "已关联设备") }
+                        if (!loadingDevices && devices.isEmpty()) item {
+                            SettingsGroup { SettingsItem("暂无可管理设备", "联网同步后会显示在这里") }
+                        }
+                        if (!loadingDevices) items(devices, key = { it.id }) { device ->
+                            DeviceRow(
+                                device,
+                                onPrimary = {
+                                    scope.launch {
+                                        runCatching { api.setPrimaryDevice(device.id) }
+                                            .onFailure { feedback("设为主设备失败，请检查网络") }
+                                        sync.coordinator.refresh()?.join()
+                                        loadDevices()
+                                    }
+                                },
+                                onUnbind = {
+                                    scope.launch {
+                                        runCatching { api.unbindDevice(device.id) }
+                                            .onFailure { feedback("解绑设备失败，请检查网络") }
+                                        sync.coordinator.refresh()?.join()
+                                        loadDevices()
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+                SettingsDomain.SECURITY -> {
                     item {
                         SettingsGroup {
                             SettingsSwitchItem(
@@ -466,86 +477,35 @@ fun SettingsDetailScreen(
                     }
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SettingsCaption("密码")
-                        SettingsGroup {
-                            if (hasPassword == true) {
-                                SettingsItem("修改备用密码", "设置一个新的 4–16 位密码", onClick = { dialog = Dialog.SET_PASSWORD })
-                                SettingsDivider(inset = 14.dp)
-                                SettingsItem("忘记密码", "通过验证码或密保问题重置", onClick = { dialog = Dialog.RESET_PASSWORD })
-                            } else {
-                                SettingsItem("设置备用密码", "4–16 位，用于敏感操作确认", onClick = { dialog = Dialog.SET_PASSWORD })
-                                SettingsDivider(inset = 14.dp)
-                                SettingsItem("已在其他设备设置过", "通过验证码或密保问题重置后在本机使用", onClick = { dialog = Dialog.RESET_PASSWORD })
+                            SettingsCaption("密码")
+                            SettingsGroup {
+                                if (hasPassword == true) {
+                                    SettingsItem("修改备用密码", "设置一个新的 4–16 位密码", onClick = { dialog = Dialog.SET_PASSWORD })
+                                    SettingsDivider(inset = 14.dp)
+                                    SettingsItem("忘记密码", "通过验证码或密保问题重置", onClick = { dialog = Dialog.RESET_PASSWORD })
+                                } else {
+                                    SettingsItem("设置备用密码", "4–16 位，用于敏感操作确认", onClick = { dialog = Dialog.SET_PASSWORD })
+                                    SettingsDivider(inset = 14.dp)
+                                    SettingsItem("已在其他设备设置过", "通过验证码或密保问题重置后在本机使用", onClick = { dialog = Dialog.RESET_PASSWORD })
+                                }
                             }
-                        }
-                        }
-                    }
-                }
-                SettingsDomain.DEVICES -> {
-                    if (!canManageDevices) item {
-                        SettingsGroup {
-                            SettingsItem("登录账号", "登录并联网后可查看和管理已关联设备", onClick = { dialog = Dialog.LOGIN })
-                        }
-                    } else {
-                        item { SettingsCaption(if (loadingDevices) "正在读取设备…" else "已关联设备") }
-                        if (!loadingDevices && devices.isEmpty()) item {
-                            SettingsGroup { SettingsItem("暂无可管理设备", "联网同步后会显示在这里") }
-                        }
-                        if (!loadingDevices) items(devices, key = { it.id }) { device ->
-                            DeviceRow(
-                                device,
-                                onPrimary = { scope.launch { runCatching { api.setPrimaryDevice(device.id) }; sync.coordinator.refresh()?.join(); loadDevices() } },
-                                onUnbind = { scope.launch { runCatching { api.unbindDevice(device.id) }; sync.coordinator.refresh()?.join(); loadDevices() } },
-                            )
                         }
                     }
                 }
                 SettingsDomain.PLUGINS, SettingsDomain.CONNECTION -> Unit
             }
-            (if (domain == SettingsDomain.DEVICES) deviceReadError else preferencesReadError)?.let {
-                item { PersistentStatus("设置读取异常 · 详情", it) }
+            if (domain == SettingsDomain.ACCOUNT) {
+                deviceReadError?.let {
+                    item { PersistentStatus("设备读取异常 · 详情", it) }
+                }
+            }
+            if (domain == SettingsDomain.SECURITY) {
+                preferencesReadError?.let {
+                    item { PersistentStatus("设置读取异常 · 详情", it) }
+                }
             }
         }
     }
-}
-
-@Composable
-private fun GroupHeader(title: String, status: String? = null) {
-    SectionHeading(title, status)
-}
-
-@Composable
-private fun CompactInfoRow(title: String, description: String) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Text(description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-@Composable
-internal fun PermissionSettingRow(
-    title: String,
-    description: String,
-    status: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text(description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Text(status, style = MaterialTheme.typography.labelLarge, color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-@Composable
-private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
-    PresentationCard(content = content)
 }
 
 @Composable
@@ -557,7 +517,7 @@ private fun DeviceRow(device: DeviceDto, onPrimary: () -> Unit, onUnbind: () -> 
             title = device.deviceName ?: "未命名设备",
             detail = devicePlatformLabel(device.platform) + if (primary) " · 主设备" else "",
             glyph = if (primary) "主" else "机",
-            hue = if (primary) com.planlock.design.InkHue.seal else com.planlock.design.InkHue.amber,
+            hue = if (primary) InkHue.seal else InkHue.amber,
             trailing = { SettingsStateTag(if (online) "在线" else "离线", online) },
         )
         SettingsDivider(inset = 14.dp)

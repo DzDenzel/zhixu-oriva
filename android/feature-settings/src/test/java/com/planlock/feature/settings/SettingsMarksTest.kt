@@ -18,6 +18,16 @@ class SettingsMarksTest {
     @Test
     fun everyOverviewItemHasADistinctGlyph() {
         val glyphs = SettingsOverviewItem.entries.map { settingsMark(it).glyph }
+        assertEquals(7, glyphs.size)
         assertEquals(glyphs.size, glyphs.toSet().size)
+    }
+
+    @Test
+    fun everyDomainMarkMatchesItsOverviewItem() {
+        SettingsOverviewItem.entries.forEach { item ->
+            item.domain?.let { domain ->
+                assertEquals(settingsMark(domain), settingsMark(item))
+            }
+        }
     }
 }
