@@ -51,19 +51,20 @@ export function phoneConnectionOrigin(value: string, defaultProtocol = 'http:'):
   }
   const url = new URL(safe);
   if (url.port === '0' || isLoopback(url.hostname)) return null;
-  if (url.protocol === 'http:') {
-    // A decimal single label can be interpreted as a packed IPv4 address by URL.
-    const authority = pathStart === -1 ? authorityAndPath : authorityAndPath.slice(0, pathStart);
-    if (/^\d+\.?(?::\d*)?$/.test(authority) || !isPrivateHost(url.hostname)) return null;
-  }
+  // Use the original authority because URL can turn a decimal label into packed IPv4.
+  const authority = pathStart === -1 ? authorityAndPath : authorityAndPath.slice(0, pathStart);
+  const decodedAuthority = decodeURIComponent(authority).normalize('NFKC');
+  if (/^\d+[.\u3002]?(?::\d*)?$/.test(decodedAuthority) || /\.(?:local|lan)\.$/.test(url.hostname)) return null;
+  if (url.protocol === 'http:' && !isPrivateHost(url.hostname)) return null;
   return url.origin;
 }
 
 export function phoneInstanceLabel(name: string | null | undefined): string | null {
   if (name == null || name === '') return '我的知序';
   if (typeof name !== 'string' || name.length > MAX_INSTANCE_LABEL_LENGTH) return null;
-  const label = name.trim();
-  return label && !/[\x00-\x1f\x7f-\x9f]/.test(label) ? label : null;
+  // Unicode mode treats a valid surrogate pair as one code point.
+  if (/[\x00-\x1f\x7f-\x9f\uD800-\uDFFF]/u.test(name)) return null;
+  return name.trim() || null;
 }
 
 export function phoneConnectionLink(origin: string, name: string | null | undefined): string | null {

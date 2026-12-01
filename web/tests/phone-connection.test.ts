@@ -54,6 +54,25 @@ describe('phone connection and devices', () => {
     }
   });
 
+  it.each(['http', 'https'])('rejects ambiguous numeric and LAN hosts over %s', (scheme) => {
+    for (const input of [
+      '2130706433', '167772161:18080/api/v1/', '134744072.', '%31%36%37%37%37%32%31%36%31',
+      '１６７７７２１６１', 'oriva.local.', 'oriva.LAN.:18080', 'oriva.local%2e',
+    ]) {
+      expect(phoneConnectionOrigin(scheme + '://' + input), input).toBeNull();
+    }
+    expect(phoneConnectionOrigin(scheme + '://oriva.local:18080/api/v1/')).toBe(scheme + '://oriva.local:18080');
+  });
+
+  it('rejects raw control characters and unmatched surrogates before serializing the name', () => {
+    const origin = 'https://oriva.example';
+    for (const name of ['\t书房', '书房\r\n', '\u0000书房', '书房\u009f', '\ud800书房', '书房\udc00', '书房\ud800']) {
+      expect(phoneConnectionLink(origin, name)).toBeNull();
+    }
+    const link = phoneConnectionLink(origin, '  书房 📚  ');
+    expect(new URL(link!).searchParams.get('name')).toBe('书房 📚');
+  });
+
   it('names common browsers with their OS and formats timezone-less UTC locally', () => {
     expect(buildWebDeviceName('Windows NT 10.0; Chrome/142.0 Safari/537.36')).toBe('Chrome · Windows');
     expect(buildWebDeviceName('Macintosh; Chrome/142.0 Safari/537.36 Edg/142.0')).toBe('Edge · macOS');

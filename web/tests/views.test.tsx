@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
 import { ApiError, createApiClient, type ApiClient } from '../src/api/client';
 import { Shell } from '../src/components/Shell';
+import { DevicesPage } from '../src/pages/DevicesPage';
 import { JournalPage } from '../src/pages/JournalPage';
 import { LoginPage } from '../src/pages/LoginPage';
 import { PlansPage } from '../src/pages/PlansPage';
@@ -495,6 +496,35 @@ describe('Core views: XSS neutralization, 1409 conflict reload/merge, and B5 tru
   afterEach(() => {
     render(null, container);
     container.remove();
+  });
+
+  it('keeps the server address available when an invalid device QR label is refused', async () => {
+    const api = baseClientStub({ listDevices: vi.fn().mockResolvedValue([]) });
+    let me: MeResponse = {
+      userId: 1, deviceId: null, accountMasked: 'ow***@example.com', userType: 'OWNER', guest: false,
+      deviceName: null, devicePlatform: 'web', instanceLabel: '书房 📚', deploymentEnabled: true, version: '2.4',
+    };
+    const showDevices = () => render(<DevicesPage api={api} me={me} onNotify={() => {}} onLogout={() => {}} />, container);
+    showDevices();
+    await flushUi();
+    Array.from(container.querySelectorAll('button')).find((button) => button.textContent?.trim() === '获取接入二维码')!.click();
+    await flushUi();
+    const dialog = container.querySelector('dialog[open]')!;
+    const address = dialog.querySelector<HTMLInputElement>('input[type="text"]')!;
+    address.value = 'https://oriva.example';
+    address.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+    expect(dialog.querySelector('svg[aria-label="手机接入二维码"]')).not.toBeNull();
+
+    for (const instanceLabel of ['\t书房', '书房\n', '\u0085书房', '\ud800书房', '书房\udc00']) {
+      me = { ...me, instanceLabel };
+      showDevices();
+      expect(dialog.querySelector('svg[aria-label="手机接入二维码"]')).toBeNull();
+      expect(dialog.textContent).toContain('请在手机上输入服务器地址');
+      const copy = Array.from(dialog.querySelectorAll('button')).find((button) => button.textContent === '复制地址');
+      expect(copy?.disabled).toBe(false);
+      expect(address.value).toBe('https://oriva.example');
+    }
   });
 
   it.each([
