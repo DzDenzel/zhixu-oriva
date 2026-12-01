@@ -92,6 +92,7 @@ internal data class TodayRowTimeLabels(val start: String, val end: String?)
  */
 internal fun todayRowTimeLabels(entry: TimelineEntry): TodayRowTimeLabels {
     if (entry.isAllDay) return TodayRowTimeLabels("全天", null)
+    if (entry.clippedStart && entry.clippedEnd) return TodayRowTimeLabels("跨多日", "全时段")
     fun clock(min: Int) = "%02d:%02d".format(Locale.US, (min / 60) % 24, min % 60)
     val start = (if (entry.clippedStart) "昨日 " else "") + clock(entry.originalStartMin)
     val end = (if (entry.clippedEnd) "次日 " else "") + clock(entry.originalEndMin)

@@ -48,5 +48,13 @@ class TodayRowLabelTest {
 
         val allDay = TimelineEntry(TimelineKind.SCHEDULE, 3, "生日", 0, 1440, state = TimelineState.RUNNING, sourceLabel = "全天日程")
         assertEquals(TodayRowTimeLabels("全天", null), todayRowTimeLabels(allDay))
+
+        val multiDayMiddle = TimelineEntry(
+            TimelineKind.SCHEDULE, 4, "跨五日出差", 0, 1440,
+            clippedStart = true, clippedEnd = true,
+            state = TimelineState.RUNNING, sourceLabel = "日程",
+            originalStartMin = 1380, originalEndMin = 480,
+        )
+        assertEquals(TodayRowTimeLabels("跨多日", "全时段"), todayRowTimeLabels(multiDayMiddle))
     }
 }

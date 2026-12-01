@@ -1,10 +1,11 @@
 package com.planlock.feature.settings
 
+import com.planlock.design.InkHue
 import com.planlock.design.InkMasthead
 import com.planlock.design.InkSnackbarHost
 import com.planlock.design.InkText
 import com.planlock.design.InkTone
-import com.planlock.design.PersistentStatus
+import com.planlock.design.SettingsGroup
 import com.planlock.design.SettingsSwitchItem
 import com.planlock.design.inkReveal
 import androidx.compose.foundation.layout.Arrangement
@@ -34,8 +35,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.emptyPreferences
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.planlock.app.api.PlanLockPreferenceKeys
@@ -54,7 +55,6 @@ import com.planlock.design.planLockAtmosphere
 import com.planlock.plugin.PluginPlatform
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -102,7 +102,7 @@ internal object SettingsOverviewStructure {
     )
 }
 
-private data class SettingsSummary(
+internal data class SettingsSummary(
     val basicToolsEnabled: Boolean = true,
     val pluginSummary: String = "总开关关闭 · 安全模式开启",
     val weather: String = "天气未设置",
@@ -111,6 +111,64 @@ private data class SettingsSummary(
     val deviceCount: Int? = null,
     val permissions: BasePermissionSummary = basePermissionSummary(emptyMap()),
 )
+
+internal data class SettingsSummaryLoadResult(
+    val summary: SettingsSummary,
+    val preferencesReadError: String? = null,
+)
+
+internal suspend fun loadSettingsOverviewSummary(
+    fallback: SettingsSummary = SettingsSummary(),
+    readPreferences: suspend () -> Preferences,
+    readPluginSummary: suspend () -> String,
+    readWeather: suspend () -> String,
+    readHasPassword: suspend () -> Boolean,
+    readPermissions: suspend () -> BasePermissionSummary,
+    readDeviceCount: suspend () -> Int?,
+): SettingsSummaryLoadResult {
+    var readFailed = false
+    suspend fun <T> safeRead(default: T, block: suspend () -> T): T = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: IOException) {
+        readFailed = true
+        default
+    } catch (_: Exception) {
+        readFailed = true
+        default
+    }
+
+    val preferences = safeRead<Preferences?>(null) { readPreferences() }
+    val pluginSummary = safeRead(fallback.pluginSummary) { readPluginSummary() }
+    val weather = safeRead(fallback.weather) { readWeather() }
+    val hasPassword = safeRead<Boolean?>(null) { readHasPassword() }
+    val permissions = safeRead(fallback.permissions) { readPermissions() }
+    val devices = try {
+        readDeviceCount()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    return SettingsSummaryLoadResult(
+        summary = SettingsSummary(
+            basicToolsEnabled = preferences?.get(PlanLockPreferenceKeys.basicToolsEnabled) ?: fallback.basicToolsEnabled,
+            pluginSummary = pluginSummary,
+            weather = weather,
+            password = when (hasPassword) {
+                true -> "已设置"
+                false -> "未设置"
+                null -> fallback.password
+            },
+            actionGate = preferences?.get(PlanLockPreferenceKeys.actionGateEnabled) ?: fallback.actionGate,
+            deviceCount = devices,
+            permissions = permissions,
+        ),
+        preferencesReadError = if (readFailed) "设置读取失败，请点击重试" else null,
+    )
+}
 
 @Composable
 fun SettingsScreen(
@@ -134,30 +192,31 @@ fun SettingsScreen(
     var savingBasicTools by remember { mutableStateOf(false) }
 
     suspend fun refresh() {
-        var readFailed = false
-        val preferences = context.planLockPreferences.data.catch { error ->
-            if (error is IOException) {
-                readFailed = true
-                emit(emptyPreferences())
-            } else throw error
-        }.first()
-        preferencesReadError = if (readFailed) "基础工具设置读取失败，请重新打开设置页" else null
-        val pluginState = PluginPlatform.get(context).snapshot()
-        val weather = WeatherStore(context.planLockPreferences).location()
-        val password = BackupPasswordStore(context.planLockPreferences).hasPassword()
-        val permissions = PermissionChecker.check(context)
-        // 与账号与设备子页同源：同一份缓存的设备列表长度；未登录 / 已退出时不计数（v4.1）。
-        val devices = if (settingsDevicesManageable(TokenStore.state.value))
-            runCatching { sync.cache.read(TokenStore.userId).devices.orEmpty().size }.getOrNull() else -1
-        summary = SettingsSummary(
-            basicToolsEnabled = preferences[PlanLockPreferenceKeys.basicToolsEnabled] ?: true,
-            pluginSummary = "总开关${if (pluginState.globalEnabled) "开启" else "关闭"} · 安全模式${if (pluginState.safeMode) "开启" else "关闭"} · ${pluginState.installed.size} 个已安装",
-            weather = weather?.displayName?.substringBefore(" · ") ?: "天气未设置",
-            password = if (password) "已设置" else "未设置",
-            actionGate = preferences[PlanLockPreferenceKeys.actionGateEnabled] ?: false,
-            deviceCount = devices,
-            permissions = basePermissionSummary(permissions),
+        val loaded = loadSettingsOverviewSummary(
+            fallback = summary,
+            readPreferences = { context.planLockPreferences.data.first() },
+            readPluginSummary = {
+                val pluginState = PluginPlatform.get(context).snapshot()
+                "总开关${if (pluginState.globalEnabled) "开启" else "关闭"} · 安全模式${if (pluginState.safeMode) "开启" else "关闭"} · ${pluginState.installed.size} 个已安装"
+            },
+            readWeather = {
+                WeatherStore(context.planLockPreferences).location()?.displayName?.substringBefore(" · ") ?: "天气未设置"
+            },
+            readHasPassword = {
+                BackupPasswordStore(context.planLockPreferences).hasPassword()
+            },
+            readPermissions = {
+                basePermissionSummary(PermissionChecker.check(context))
+            },
+            readDeviceCount = {
+                // 与账号与设备子页同源：同一份缓存的设备列表长度；未登录 / 已退出时不计数（v4.1）。
+                if (settingsDevicesManageable(TokenStore.state.value))
+                    sync.cache.read(TokenStore.userId).devices.orEmpty().size
+                else -1
+            },
         )
+        summary = loaded.summary
+        preferencesReadError = loaded.preferencesReadError
     }
 
     fun toggleBasicTools(enabled: Boolean) {
@@ -257,7 +316,15 @@ fun SettingsScreen(
             }
             preferencesReadError?.let { error ->
                 item {
-                    PersistentStatus("设置读取异常 · 详情", error, modifier = Modifier.padding(top = 10.dp))
+                    SettingsGroup(modifier = Modifier.padding(top = 10.dp)) {
+                        com.planlock.design.SettingsItem(
+                            title = error,
+                            detail = "当前显示默认配置，点击重新读取",
+                            glyph = "!",
+                            hue = InkHue.amber,
+                            onClick = { scope.launch { refresh() } },
+                        )
+                    }
                 }
             }
         }

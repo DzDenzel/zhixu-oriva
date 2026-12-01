@@ -196,4 +196,21 @@ class TodayAllDayTest {
         assertEquals(TodayRowTimeLabels("23:00", "次日 06:00"), todayRowTimeLabels(merged[0]))
         assertEquals(TodayRowTimeLabels("昨日 22:30", "02:00"), todayRowTimeLabels(merged[1]))
     }
+
+    @Test fun multiDayTimedScheduleMiddleDayDoesNotLabelYesterdayOrTomorrow() {
+        val fiveDaySchedule = ScheduleSnapshotEntity(
+            88L, 1L, "多日外出调研",
+            "2026-11-28", "23:00", "2026-12-03", "08:00",
+            false, null, null, null, null, null, false, "Asia/Shanghai", 1, 0,
+        )
+        val raw = todayTimeline("2026-12-01", emptyList(), listOf(fiveDaySchedule), 720)
+        val list = todayListEntries(raw)
+        assertEquals(1, list.size)
+        val middle = list.single()
+        assertTrue(middle.clippedStart && middle.clippedEnd)
+        val labels = todayRowTimeLabels(middle)
+        assertEquals(TodayRowTimeLabels("跨多日", "全时段"), labels)
+        assertFalse(labels.start.contains("昨日"))
+        assertFalse(labels.end.orEmpty().contains("次日"))
+    }
 }
