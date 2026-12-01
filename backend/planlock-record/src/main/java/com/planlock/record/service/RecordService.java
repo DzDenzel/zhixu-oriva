@@ -26,6 +26,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -116,13 +117,21 @@ public class RecordService {
     }
 
     public TodaySummary today(Long userId) {
-        LocalDate today = LocalDate.now();
+        return today(userId, ZoneId.systemDefault());
+    }
+
+    public TodaySummary today(Long userId, ZoneId zone) {
+        ZoneId effectiveZone = zone == null ? ZoneId.systemDefault() : zone;
+        LocalDate today = LocalDate.now(effectiveZone);
         LocalDateTime start = today.atStartOfDay();
         LocalDateTime end = today.plusDays(1).atStartOfDay();
+        int violationCount = (int) violationMapper.findByUserBetween(userId, start, end).stream()
+                .filter(v -> !OwnPackages.isOwn(v.getPackageName()))
+                .count();
         return TodaySummary.builder()
                 .date(today)
                 .executions(executionMapper.findByUserAndDate(userId, today))
-                .violationCount(violationMapper.findByUserBetween(userId, start, end).size())
+                .violationCount(violationCount)
                 .unlockCount(unlockMapper.findByUserBetween(userId, start, end).size())
                 .build();
     }

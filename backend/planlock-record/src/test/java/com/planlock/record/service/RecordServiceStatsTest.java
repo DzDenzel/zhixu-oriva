@@ -3,6 +3,7 @@ package com.planlock.record.service;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.planlock.record.dto.PlanExecutionStat;
 import com.planlock.record.dto.StatsResponse;
+import com.planlock.record.dto.TodaySummary;
 import com.planlock.record.dto.ViolationAppStat;
 import com.planlock.record.entity.UnlockRecord;
 import com.planlock.record.entity.ExecutionRecord;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -184,5 +186,35 @@ class RecordServiceStatsTest {
         assertTrue(csv.contains(",'\u2007=1+1,app.formula.11,"), csv);
         assertTrue(csv.contains(",\"'\u202F@SUM(1,1)\",app.formula.12,"), csv);
         assertTrue(csv.contains(",'\uFEFF+2,app.formula.13,"), csv);
+    }
+
+    @Test
+    void todayUsesRequestedZoneDateWindowAndExcludesOwnPackages() {
+        ZoneId zone = ZoneId.of("America/New_York");
+        LocalDate zoneToday = LocalDate.now(zone);
+        LocalDateTime start = zoneToday.atStartOfDay();
+        LocalDateTime end = zoneToday.plusDays(1).atStartOfDay();
+
+        ViolationRecord thirdParty = new ViolationRecord();
+        thirdParty.setPackageName("com.tencent.mm");
+        ViolationRecord legacyNull = new ViolationRecord();
+        legacyNull.setPackageName(null);
+        ViolationRecord qaVariant = new ViolationRecord();
+        qaVariant.setPackageName("com.planlock.app.qa");
+        ViolationRecord req044Qa = new ViolationRecord();
+        req044Qa.setPackageName(" COM.PLANLOCK.REQ044.QA ");
+        ViolationRecord mainOwn = new ViolationRecord();
+        mainOwn.setPackageName("com.planlock.app");
+
+        when(executions.findByUserAndDate(15L, zoneToday)).thenReturn(List.of());
+        when(violations.findByUserBetween(15L, start, end))
+                .thenReturn(List.of(thirdParty, legacyNull, qaVariant, req044Qa, mainOwn));
+        when(unlocks.findByUserBetween(15L, start, end)).thenReturn(List.of());
+
+        TodaySummary summary = service.today(15L, zone);
+
+        assertEquals(zoneToday, summary.getDate());
+        assertEquals(2, summary.getViolationCount());
+        assertEquals(0, summary.getUnlockCount());
     }
 }
