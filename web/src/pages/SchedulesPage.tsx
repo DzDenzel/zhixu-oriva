@@ -219,10 +219,10 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
     <div class="stack-lg">
       <header class="page-header">
         <div>
-          <p class="eyebrow">W3 · 日程管理</p>
+          <p class="eyebrow">日程安排</p>
           <h1 class="page-title">日程</h1>
           <p class="page-subtitle">
-            编辑日程时完整保留移动端采集的地点经纬度与多曜日/月/年重复规则，并支持 ICS 导出与 1409 冲突保护。
+            记录重要事项、重复周期与地点备注，支持导出为通用日历文件。
           </p>
         </div>
         <div class="header-actions">

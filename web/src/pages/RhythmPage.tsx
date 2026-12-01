@@ -88,10 +88,10 @@ export function RhythmPage({ api, onNotify }: RhythmPageProps) {
     <div class="stack-lg">
       <header class="page-header">
         <div>
-          <p class="eyebrow">W4 · 我的节奏（时区 {tz} · 近 62 天）</p>
+          <p class="eyebrow">近 62 天 · {tz}</p>
           <h1 class="page-title">我的节奏</h1>
           <p class="page-subtitle">
-            {data?.headline || '按你的浏览器本地时区汇总近 7 天完成率、30 天专注与周/月趋势。'}
+            {data?.headline || '汇总近 7 天完成率、30 天专注时长与周月趋势。'}
           </p>
         </div>
         <div class="header-actions">
@@ -269,7 +269,7 @@ export function RhythmPage({ api, onNotify }: RhythmPageProps) {
 
             <div class="ink-block stack-md">
               <div>
-                <div class="eyebrow ink-block-accent">近 7 天分心时长（唯一墨块 · 移动端观测汇总）</div>
+                <div class="eyebrow ink-block-accent">近 7 天分心时长</div>
                 <div class="numeral numeral-lg">
                   {formatMinutes(data.distraction?.minutes7d ?? 0)}
                 </div>
@@ -284,7 +284,7 @@ export function RhythmPage({ api, onNotify }: RhythmPageProps) {
                   ))}
                 </div>
               ) : (
-                <p class="muted">近 7 天暂无分心来源记录（应用观测数据来自移动端上报）。</p>
+                <p class="muted">近 7 天暂无分心记录。</p>
               )}
             </div>
           </section>

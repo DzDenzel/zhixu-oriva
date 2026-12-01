@@ -222,10 +222,10 @@ export function JournalPage({ api, onNotify }: JournalPageProps) {
     <div class="stack-lg">
       <header class="page-header">
         <div>
-          <p class="eyebrow">W4 · REQ-039 日常记录</p>
+          <p class="eyebrow">随笔与复盘</p>
           <h1 class="page-title">日常记录</h1>
           <p class="page-subtitle">
-            全站纯文本渲染零 HTML 注入，支持按日期/心情/关键词筛选与防 Markdown 注入 .md 导出。
+            记录每日想法与心境，支持按日期、心情检索并导出为 Markdown。
           </p>
         </div>
         <div class="header-actions">

@@ -2,12 +2,20 @@ import { render } from 'preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
 import { ApiError, createApiClient, type ApiClient } from '../src/api/client';
+import { Shell } from '../src/components/Shell';
 import { JournalPage } from '../src/pages/JournalPage';
 import { LoginPage } from '../src/pages/LoginPage';
 import { PlansPage } from '../src/pages/PlansPage';
 import { PluginsPage } from '../src/pages/PluginsPage';
 import { SchedulesPage } from '../src/pages/SchedulesPage';
-import type { JournalItem, PlanItem, PluginCatalogDocument, ScheduleItem, StrategyItem } from '../src/types';
+import { TodayPage } from '../src/pages/TodayPage';
+import type { JournalItem, MeResponse, PlanItem, PluginCatalogDocument, ScheduleItem, StrategyItem } from '../src/types';
+import {
+  buildZhixingBrief,
+  evaluatePlanTodayStatus,
+  evaluateTodayPlans,
+  formatPlanTodayRange,
+} from '../src/utils/format';
 import {
   buildPlanUpsertPayload,
   buildScheduleUpsertPayload,
@@ -753,7 +761,7 @@ describe('Core views: XSS neutralization, 1409 conflict reload/merge, and B5 tru
       render(<App />, container);
       await flushUi();
 
-      expect(container.textContent).not.toContain('正在连接个人数字站…');
+      expect(container.textContent).not.toContain('正在载入知序…');
       expect(container.querySelector('input[name="account"]')).not.toBeNull();
       expect(container.textContent).toContain('登录会话已失效');
 
@@ -1373,5 +1381,288 @@ describe('Core views: XSS neutralization, 1409 conflict reload/merge, and B5 tru
     await flushUi();
     const optionValues = Array.from(selectEl.options).map((o) => o.value);
     expect(optionValues).toContain('preserve-custom');
+  });
+});
+
+describe('BUG-147 & CHANGE-068: cross-midnight plan status, official BrandMark SVG, linear nav icons, and de-jargoned Ink UI', () => {
+  let container: HTMLDivElement;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+  });
+
+  afterEach(() => {
+    render(null, container);
+    container.remove();
+  });
+
+  it('evaluates cross-midnight, same-day, weekly, and yesterday-only once plans accurately across all windows (BUG-147)', () => {
+    const sleepDaily: PlanItem = {
+      id: 1,
+      userId: 1,
+      name: '睡觉',
+      type: '休息',
+      startTime: '23:00:00',
+      endTime: '08:00:00',
+      repeatRule: { type: 'daily' },
+      status: 1,
+      version: 1,
+    };
+
+    // 00:50 -> cross-midnight carryover MUST be active (正在进行), never upcoming
+    const at0050 = new Date(2026, 10, 28, 0, 50); // Sat 2026-11-28 00:50
+    const ev0050 = evaluatePlanTodayStatus(sleepDaily, new Set(), at0050, '2026-11-28');
+    expect(ev0050.status).toBe('active');
+    expect(ev0050.label).toBe('正在进行');
+    expect(ev0050.tagClass).toBe('tag-vermilion');
+    expect(ev0050.isCrossMidnight).toBe(true);
+    expect(ev0050.isOvernightCarryover).toBe(true);
+    expect(formatPlanTodayRange(ev0050)).toBe('昨日 23:00 – 08:00');
+    const brief0050 = buildZhixingBrief([ev0050], []);
+    expect(brief0050).toContain('正在进行「睡觉」');
+    expect(brief0050).not.toContain('待完成');
+    expect(brief0050).not.toContain('下一项');
+
+    // 10:00 -> daily cross-midnight plan waits for tonight 23:00
+    const at1000 = new Date(2026, 10, 28, 10, 0);
+    const ev1000 = evaluatePlanTodayStatus(sleepDaily, new Set(), at1000, '2026-11-28');
+    expect(ev1000.status).toBe('upcoming');
+    expect(ev1000.label).toBe('待执行');
+    expect(formatPlanTodayRange(ev1000)).toBe('23:00 – 次日 08:00');
+
+    // 23:30 -> tonight's occurrence is active
+    const at2330 = new Date(2026, 10, 28, 23, 30);
+    const ev2330 = evaluatePlanTodayStatus(sleepDaily, new Set(), at2330, '2026-11-28');
+    expect(ev2330.status).toBe('active');
+    expect(ev2330.isOvernightCarryover).toBe(false);
+
+    // Completed always wins
+    const evCompleted = evaluatePlanTodayStatus(sleepDaily, new Set([1]), at0050, '2026-11-28');
+    expect(evCompleted.status).toBe('completed');
+    expect(evCompleted.label).toBe('今日已达成');
+    expect(evCompleted.tagClass).toBe('tag-jade');
+
+    // Yesterday-only once plan (2026-11-27 23:00–08:00): active at 00:50, ended after 08:00 (not upcoming!)
+    const yesterdayOnce: PlanItem = {
+      id: 2,
+      userId: 1,
+      name: '值夜班',
+      type: '工作',
+      startTime: '23:00:00',
+      endTime: '08:00:00',
+      repeatRule: { type: 'once', dates: ['2026-11-27'] },
+      status: 1,
+      version: 1,
+    };
+    expect(evaluatePlanTodayStatus(yesterdayOnce, new Set(), at0050, '2026-11-28').status).toBe('active');
+    const evOnce0830 = evaluatePlanTodayStatus(
+      yesterdayOnce,
+      new Set(),
+      new Date(2026, 10, 28, 8, 30),
+      '2026-11-28',
+    );
+    expect(evOnce0830.status).toBe('ended');
+    expect(evOnce0830.label).toBe('已结束');
+    expect(evOnce0830.tagClass).toBe('tag-stone');
+    expect(evaluatePlanTodayStatus(yesterdayOnce, new Set(), at2330, '2026-11-28').status).toBe('ended');
+
+    // Weekly Saturday-only overnight plan (weekday 6): at Sat 00:50 did NOT run Friday night -> upcoming
+    const satOnlyOvernight: PlanItem = {
+      id: 3,
+      userId: 1,
+      name: '周六夜读',
+      type: '阅读',
+      startTime: '23:00:00',
+      endTime: '01:00:00',
+      repeatRule: { type: 'weekly', weekdays: [6] },
+      status: 1,
+      version: 1,
+    };
+    expect(evaluatePlanTodayStatus(satOnlyOvernight, new Set(), at0050, '2026-11-28').status).toBe('upcoming');
+    expect(evaluatePlanTodayStatus(satOnlyOvernight, new Set(), at2330, '2026-11-28').status).toBe('active');
+
+    // Same-day plan (08:00–09:00): upcoming < 08:00, active in [08:00, 09:00), ended >= 09:00
+    const morningRead: PlanItem = {
+      id: 4,
+      userId: 1,
+      name: '晨读',
+      type: '阅读',
+      startTime: '08:00:00',
+      endTime: '09:00:00',
+      repeatRule: { type: 'daily' },
+      status: 1,
+      version: 1,
+    };
+    expect(
+      evaluatePlanTodayStatus(morningRead, new Set(), new Date(2026, 10, 28, 7, 30), '2026-11-28').status,
+    ).toBe('upcoming');
+    expect(
+      evaluatePlanTodayStatus(morningRead, new Set(), new Date(2026, 10, 28, 8, 30), '2026-11-28').status,
+    ).toBe('active');
+    expect(
+      evaluatePlanTodayStatus(morningRead, new Set(), new Date(2026, 10, 28, 9, 0), '2026-11-28').status,
+    ).toBe('ended');
+
+    // Monday-only plan excluded on Saturday (2026-11-28)
+    const monOnly: PlanItem = {
+      id: 5,
+      userId: 1,
+      name: '周一例会',
+      type: '工作',
+      startTime: '10:00:00',
+      endTime: '11:00:00',
+      repeatRule: { type: 'weekly', weekdays: [1] },
+      status: 1,
+      version: 1,
+    };
+    const evaluated = evaluateTodayPlans([sleepDaily, monOnly], new Set(), at0050, '2026-11-28');
+    expect(evaluated.map((e) => e.plan.id)).toEqual([1]);
+
+    // Zhixing brief falls back to all-day schedule when no active/upcoming plans remain
+    const endedRead = evaluatePlanTodayStatus(
+      morningRead,
+      new Set(),
+      new Date(2026, 10, 28, 12, 0),
+      '2026-11-28',
+    );
+    const allDaySchedule: ScheduleItem = {
+      id: 9,
+      userId: 1,
+      title: '纪念日',
+      startDate: '2026-11-28',
+      endDate: '2026-11-28',
+      allDay: true,
+      status: 1,
+      version: 1,
+    };
+    expect(buildZhixingBrief([endedRead], [allDaySchedule])).toBe('今天：「纪念日」。');
+    expect(buildZhixingBrief([endedRead], [])).toBe('今天的安排都结束了，好好休息。');
+  });
+
+  it('renders TodayPage at 00:50 with active cross-midnight 睡觉, synchronized sundial, zero ADR-022 banner, and P1 hidden empty schedule section', async () => {
+    const sleepPlan: PlanItem = {
+      id: 101,
+      userId: 1,
+      name: '睡觉',
+      type: '休息',
+      startTime: '23:00:00',
+      endTime: '08:00:00',
+      repeatRule: { type: 'daily' },
+      status: 1,
+      version: 1,
+    };
+    const api = baseClientStub({
+      getToday: vi.fn(async () => ({
+        date: '2026-11-28',
+        executions: [],
+        violationCount: 0,
+        unlockCount: 0,
+      })),
+      listPlans: vi.fn(async () => [sleepPlan]),
+      listSchedules: vi.fn(async () => []),
+      pullSyncMetadata: vi.fn(async () => ({ planTypes: [] })),
+    });
+    const me: MeResponse = {
+      userId: 1,
+      deviceId: 1,
+      accountMasked: 'ow***@example.com',
+      userType: 'OWNER',
+      guest: false,
+      deviceName: '桌面浏览器',
+      devicePlatform: 'web',
+      instanceLabel: '书房主机',
+      deploymentEnabled: true,
+      version: '2.3.0',
+    };
+
+    render(<TodayPage api={api} me={me} now={new Date(2026, 10, 28, 0, 50)} />, container);
+    await flushUi();
+
+    expect(container.textContent).toContain('夜深了');
+    expect(container.textContent).toContain('正在进行「睡觉」');
+    expect(container.textContent).toContain('00:50');
+    expect(container.textContent).toContain('昨日 23:00 – 08:00');
+    expect(container.querySelector('.now-strip')).not.toBeNull();
+    expect(container.querySelector('.tag-vermilion')?.textContent).toContain('正在进行');
+    expect(container.querySelector('.pulse-dot')).not.toBeNull();
+
+    // Never mis-classify as upcoming or leak engineering jargon
+    expect(container.textContent).not.toContain('待完成');
+    expect(container.textContent).not.toContain('下一项为「睡觉」');
+    expect(container.textContent).not.toContain('ADR-022');
+    expect(container.textContent).not.toContain('浏览器物理边界说明');
+    expect(container.textContent).not.toContain('Web 数字站');
+    expect(container.textContent).not.toContain('个人数字站');
+    // P1: no empty schedule block when todaySchedules is empty
+    expect(container.textContent).not.toContain('今日暂无日程安排');
+  });
+
+  it('renders authentic dual-arc jade BrandMark SVG and 7 linear 1.5px nav SVG icons in Shell and LoginPage without engineering jargon (CHANGE-068)', () => {
+    const me: MeResponse = {
+      userId: 1,
+      deviceId: 2,
+      accountMasked: 'ow***@example.com',
+      userType: 'OWNER',
+      guest: false,
+      deviceName: '桌面浏览器',
+      devicePlatform: 'web',
+      instanceLabel: null,
+      deploymentEnabled: true,
+      version: '2.3.0',
+    };
+
+    render(
+      <Shell
+        currentPath="/today"
+        me={me}
+        theme="light"
+        toast={null}
+        onDismissToast={() => {}}
+        onToggleTheme={() => {}}
+        onLogout={() => {}}
+      >
+        <div>内容区</div>
+      </Shell>,
+      container,
+    );
+
+    const shellBrandSvg = container.querySelector('.brand-mark-svg');
+    expect(shellBrandSvg).not.toBeNull();
+    expect(shellBrandSvg?.innerHTML).toContain('#779985');
+    expect(shellBrandSvg?.innerHTML).toContain('#85AD93');
+    expect(shellBrandSvg?.innerHTML).toContain('#3F765A');
+    expect(shellBrandSvg?.innerHTML).toContain('M47,27 C18,32');
+
+    const navSvgs = container.querySelectorAll('.nav-list .nav-icon-svg');
+    expect(navSvgs).toHaveLength(7);
+    for (const svg of Array.from(navSvgs)) {
+      expect(svg.getAttribute('viewBox')).toBe('0 0 24 24');
+      expect(svg.getAttribute('stroke')).toBe('currentColor');
+      expect(svg.getAttribute('stroke-width')).toBe('1.5');
+      expect(svg.getAttribute('fill')).toBe('none');
+      expect(svg.getAttribute('style')).toBeNull();
+    }
+    expect(container.querySelectorAll('.nav-seal')).toHaveLength(0);
+    expect(container.textContent).not.toContain('Web 数字站');
+    expect(container.textContent).not.toContain('自建部署实例');
+
+    render(
+      <LoginPage
+        api={baseClientStub({})}
+        theme="light"
+        noticeMessage={null}
+        onToggleTheme={() => {}}
+        onLoginSuccess={async () => {}}
+      />,
+      container,
+    );
+    const loginBrandSvg = container.querySelector('.brand-mark-svg');
+    expect(loginBrandSvg).not.toBeNull();
+    expect(loginBrandSvg?.innerHTML).toContain('#779985');
+    expect(loginBrandSvg?.innerHTML).toContain('M47,27 C18,32');
+    expect(container.textContent).not.toContain('ADR-022');
+    expect(container.textContent).not.toContain('Web 数字站');
+    expect(container.textContent).not.toContain('浏览器设备标识');
   });
 });

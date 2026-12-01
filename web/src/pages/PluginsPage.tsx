@@ -231,17 +231,17 @@ export function PluginsPage({ api, onNotify }: PluginsPageProps) {
     <div class="stack-lg">
       <header class="page-header">
         <div>
-          <p class="eyebrow">W5 · REQ-037 开源插件站只读视图</p>
+          <p class="eyebrow">扩展与插件</p>
           <h1 class="page-title">插件站</h1>
           <p class="page-subtitle">
-            同源浏览本实例公开插件目录（不携带会话令牌），并在浏览器本地对形态 B catalog.json 执行有界格式预检（零外部网络请求）。
+            浏览当前空间已收录的插件目录，或在本地校验开源插件清单 catalog.json。
           </p>
         </div>
       </header>
 
       <div class="notice notice-brass" role="note">
         <span>
-          Web 数字站仅提供目录只读审查与格式预检，未下载也未对插件包字节验签；.plp / .pljs 签名校验与运行均在 Android 端「设置 › 插件工坊」沙箱内完成。
+          浏览器端仅提供目录只读预览与格式预检，未下载也未对插件包字节验签；插件安装、签名校验与运行请在手机端「设置 › 插件扩展」中完成。
         </span>
       </div>
 
@@ -296,9 +296,9 @@ export function PluginsPage({ api, onNotify }: PluginsPageProps) {
       <section class="paper-card stack-md">
         <div class="row-between">
           <div>
-            <h2 class="section-title">形态 B 开源插件站 catalog.json 本地格式预检与指纹查看</h2>
+            <h2 class="section-title">开源插件清单 catalog.json 本地格式预检</h2>
             <p class="muted">
-              粘贴或选择本地下载的开源插件站 <span class="mono">catalog.json</span>（上限 2 MiB、最多 256 项插件），点击「校验并预览」在浏览器本地检查结构与安全边界。
+              粘贴或选择本地下载的插件清单 <span class="mono">catalog.json</span>（上限 2 MiB、最多 256 项插件），点击「校验并预览」在浏览器本地检查结构与安全边界。
             </p>
           </div>
           <div class="row-wrap">
@@ -331,8 +331,8 @@ export function PluginsPage({ api, onNotify }: PluginsPageProps) {
 
         <textarea
           class="textarea mono"
-          aria-label="形态 B catalog.json 输入"
-          placeholder='粘贴 REQ-037 形态 B catalog.json 原文后点击「校验并预览」…'
+          aria-label="开源插件清单 catalog.json 输入"
+          placeholder='粘贴开源插件清单 catalog.json 原文后点击「校验并预览」…'
           value={formBInput}
           onInput={(evt) => handleDraftChange((evt.currentTarget as HTMLTextAreaElement).value)}
         />

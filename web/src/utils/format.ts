@@ -1,4 +1,4 @@
-import type { PlanRepeatRule, SyncPlanTypeView } from '../types';
+import type { PlanItem, PlanRepeatRule, ScheduleItem, SyncPlanTypeView } from '../types';
 
 export interface PlanTypeOption {
   key: string;
@@ -160,4 +160,300 @@ export function timeToMinutes(hhmm: string): number {
 export function formatPercent(completed: number, total: number): number {
   if (total <= 0) return 0;
   return Math.round((completed / total) * 100);
+}
+
+const WEEKDAY_CN = ['日', '一', '二', '三', '四', '五', '六'];
+
+function parseIsoDateLocal(isoDate: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate.trim());
+  if (!match) return null;
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  const dt = new Date(y, m - 1, d);
+  if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) return null;
+  return dt;
+}
+
+export function shiftIsoDate(isoDate: string, deltaDays: number): string {
+  const dt = parseIsoDateLocal(isoDate);
+  if (!dt) return isoDate;
+  dt.setDate(dt.getDate() + deltaDays);
+  return todayIsoDate(dt);
+}
+
+export function getIsoWeekday(isoDate: string): number {
+  const dt = parseIsoDateLocal(isoDate);
+  if (!dt) return 1;
+  return dt.getDay() === 0 ? 7 : dt.getDay();
+}
+
+export function formatFullChineseDate(isoDate: string): string {
+  const dt = parseIsoDateLocal(isoDate);
+  if (!dt) return isoDate;
+  const weekday = WEEKDAY_CN[dt.getDay()];
+  return `${dt.getFullYear()} 年 ${dt.getMonth() + 1} 月 ${dt.getDate()} 日 · 周${weekday}`;
+}
+
+export type PlanTodayStatus = 'completed' | 'active' | 'upcoming' | 'ended';
+
+export interface PlanTodayEvaluation {
+  plan: PlanItem;
+  status: PlanTodayStatus;
+  label: string;
+  tagClass: string;
+  isCrossMidnight: boolean;
+  isOvernightCarryover: boolean;
+  scheduledToday: boolean;
+  scheduledYesterday: boolean;
+  appliesToday: boolean;
+  startMin: number;
+  endMin: number;
+}
+
+function extractStrictWeekdays(rule: PlanRepeatRule): number[] {
+  const raw = Array.isArray(rule.weekdays)
+    ? rule.weekdays
+    : Array.isArray((rule as Record<string, unknown>).days)
+      ? ((rule as Record<string, unknown>).days as unknown[])
+      : [];
+  const valid: number[] = [];
+  for (const item of raw) {
+    if (typeof item === 'number' && Number.isInteger(item) && item >= 1 && item <= 7) {
+      valid.push(item);
+    }
+  }
+  return valid;
+}
+
+/**
+ * 判定计划在指定本地日期（YYYY-MM-DD）是否按 repeatRule 安排生效。
+ * 支持 daily / weekly（1..7）/ custom（dates）/ once（dates / date / createdAt 兜底）。
+ */
+export function isPlanScheduledOnDate(
+  plan: PlanItem,
+  dateIso: string,
+  todayDate: string,
+  allowDatelessCarryover = false,
+): boolean {
+  const rule = plan.repeatRule;
+  const rawType = typeof rule?.type === 'string' ? rule.type.trim().toLowerCase() : 'once';
+
+  if (rawType === 'daily') {
+    return true;
+  }
+  if (rawType === 'weekly') {
+    const weekdays = rule ? extractStrictWeekdays(rule) : [];
+    if (weekdays.length === 0) return true;
+    return weekdays.includes(getIsoWeekday(dateIso));
+  }
+  if (rawType === 'custom') {
+    if (Array.isArray(rule?.dates) && rule.dates.length > 0) {
+      return rule.dates.includes(dateIso);
+    }
+    return false;
+  }
+  if (rawType === 'once') {
+    if (Array.isArray(rule?.dates) && rule.dates.length > 0) {
+      return rule.dates.includes(dateIso);
+    }
+    const singleDate = typeof rule?.date === 'string' ? rule.date.trim().slice(0, 10) : '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(singleDate)) {
+      return singleDate === dateIso;
+    }
+    const createdDate = typeof plan.createdAt === 'string' ? plan.createdAt.trim().slice(0, 10) : '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(createdDate)) {
+      return createdDate === dateIso;
+    }
+    return dateIso === todayDate || allowDatelessCarryover;
+  }
+  return true;
+}
+
+const STATUS_META: Record<PlanTodayStatus, { label: string; tagClass: string }> = {
+  completed: { label: '今日已达成', tagClass: 'tag-jade' },
+  active: { label: '正在进行', tagClass: 'tag-vermilion' },
+  upcoming: { label: '待执行', tagClass: 'tag-indigo' },
+  ended: { label: '已结束', tagClass: 'tag-stone' },
+};
+
+/**
+ * 计算单条启用计划在当前时刻的今日执行状态（BUG-147）：
+ * - 优先判定今日已达成（completedIds）；
+ * - 同日计划（endMin > startMin）：[startMin, endMin) 正在进行，< startMin 待执行，>= endMin 已结束；
+ * - 跨午夜计划（endMin < startMin，如 23:00–08:00）：
+ *   - 凌晨延续段 [0, endMin)：若昨日按规则生效则为「正在进行」（除非昨日场次已结束），否则「待执行」；
+ *   - 今晚新开段 [startMin, 1440)：若今日按规则生效则为「正在进行」（除非今日场次已结束），否则「已结束」；
+ *   - 白日空档 [endMin, startMin)：若今日按规则生效则为「待执行」，若仅昨日单次延续且今晚无安排则为「已结束」。
+ */
+export function evaluatePlanTodayStatus(
+  plan: PlanItem,
+  completedIds: ReadonlySet<number>,
+  now = new Date(),
+  todayDate = todayIsoDate(now),
+): PlanTodayEvaluation {
+  const startMin = timeToMinutes(formatTimeShort(plan.startTime));
+  const endMin = timeToMinutes(formatTimeShort(plan.endTime));
+  const isCrossMidnight = endMin < startMin;
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  const yesterdayDate = shiftIsoDate(todayDate, -1);
+
+  const scheduledToday = isPlanScheduledOnDate(plan, todayDate, todayDate, false);
+  const scheduledYesterday = isCrossMidnight
+    ? isPlanScheduledOnDate(plan, yesterdayDate, todayDate, true)
+    : false;
+  const appliesToday = scheduledToday || (isCrossMidnight && scheduledYesterday);
+
+  let status: PlanTodayStatus;
+  let isOvernightCarryover = false;
+
+  if (completedIds.has(plan.id)) {
+    status = 'completed';
+  } else if (!isCrossMidnight) {
+    if (plan.endedOccurrenceDate === todayDate) {
+      status = 'ended';
+    } else if (nowMin >= startMin && nowMin < endMin) {
+      status = 'active';
+    } else if (nowMin < startMin) {
+      status = 'upcoming';
+    } else {
+      status = 'ended';
+    }
+  } else if (nowMin < endMin) {
+    if (scheduledYesterday) {
+      if (plan.endedOccurrenceDate === yesterdayDate) {
+        status = 'ended';
+      } else {
+        status = 'active';
+        isOvernightCarryover = true;
+      }
+    } else {
+      status = 'upcoming';
+    }
+  } else if (nowMin >= startMin) {
+    if (scheduledToday) {
+      status = plan.endedOccurrenceDate === todayDate ? 'ended' : 'active';
+    } else {
+      status = 'ended';
+    }
+  } else {
+    status = scheduledToday ? 'upcoming' : 'ended';
+  }
+
+  return {
+    plan,
+    status,
+    label: STATUS_META[status].label,
+    tagClass: STATUS_META[status].tagClass,
+    isCrossMidnight,
+    isOvernightCarryover,
+    scheduledToday,
+    scheduledYesterday,
+    appliesToday,
+    startMin,
+    endMin,
+  };
+}
+
+const STATUS_SORT_RANK: Record<PlanTodayStatus, number> = {
+  active: 0,
+  upcoming: 1,
+  completed: 2,
+  ended: 3,
+};
+
+export function evaluateTodayPlans(
+  plans: PlanItem[],
+  completedIds: ReadonlySet<number>,
+  now = new Date(),
+  todayDate = todayIsoDate(now),
+): PlanTodayEvaluation[] {
+  return plans
+    .filter((p) => p.status === 1)
+    .map((p) => evaluatePlanTodayStatus(p, completedIds, now, todayDate))
+    .filter((ev) => ev.appliesToday)
+    .sort((a, b) => {
+      const rankDiff = STATUS_SORT_RANK[a.status] - STATUS_SORT_RANK[b.status];
+      if (rankDiff !== 0) return rankDiff;
+      if (a.isOvernightCarryover !== b.isOvernightCarryover) {
+        return a.isOvernightCarryover ? -1 : 1;
+      }
+      if (a.startMin !== b.startMin) return a.startMin - b.startMin;
+      return a.plan.id - b.plan.id;
+    });
+}
+
+export function formatPlanTodayRange(ev: PlanTodayEvaluation): string {
+  const start = formatTimeShort(ev.plan.startTime);
+  const end = formatTimeShort(ev.plan.endTime);
+  if (!ev.isCrossMidnight) {
+    return `${start} – ${end}`;
+  }
+  if (ev.isOvernightCarryover || (!ev.scheduledToday && ev.scheduledYesterday)) {
+    return `昨日 ${start} – ${end}`;
+  }
+  return `${start} – 次日 ${end}`;
+}
+
+/**
+ * 生成今日顶部知行一句话简报（优先级：正在进行 > 下一项待执行 > 全天/今日日程 > 已达成/已结束 > 空态）
+ */
+export function buildZhixingBrief(
+  evaluations: PlanTodayEvaluation[],
+  todaySchedules: ScheduleItem[],
+): string {
+  const activeList = evaluations.filter((e) => e.status === 'active');
+  if (activeList.length === 1) {
+    const cur = activeList[0];
+    const start = formatTimeShort(cur.plan.startTime);
+    const end = formatTimeShort(cur.plan.endTime);
+    const span = cur.isOvernightCarryover
+      ? `昨晚 ${start} 至今日 ${end}`
+      : cur.isCrossMidnight
+        ? `${start} 至次日 ${end}`
+        : `${start}–${end}`;
+    return `正在进行「${cur.plan.name}」（${span}），专心就好。`;
+  }
+  if (activeList.length > 1) {
+    return `正在进行「${activeList[0].plan.name}」等 ${activeList.length} 项计划，专心当下。`;
+  }
+
+  const upcomingList = evaluations
+    .filter((e) => e.status === 'upcoming')
+    .sort((a, b) => a.startMin - b.startMin);
+  if (upcomingList.length > 0) {
+    const next = upcomingList[0];
+    const start = formatTimeShort(next.plan.startTime);
+    const end = formatTimeShort(next.plan.endTime);
+    const span = next.isCrossMidnight ? `${start}–次日 ${end}` : `${start}–${end}`;
+    if (upcomingList.length === 1) {
+      return `下一项安排是「${next.plan.name}」（${span}）。`;
+    }
+    return `今日还有 ${upcomingList.length} 项待开始，下一项为「${next.plan.name}」（${span}）。`;
+  }
+
+  const allDaySchedules = todaySchedules.filter((s) => s.allDay);
+  if (allDaySchedules.length > 0) {
+    return allDaySchedules.length === 1
+      ? `今天：「${allDaySchedules[0].title}」。`
+      : `今天：「${allDaySchedules[0].title}」等 ${allDaySchedules.length} 项全天日程。`;
+  }
+  if (todaySchedules.length > 0) {
+    return todaySchedules.length === 1
+      ? `今日日程：「${todaySchedules[0].title}」。`
+      : `今日有「${todaySchedules[0].title}」等 ${todaySchedules.length} 项日程。`;
+  }
+
+  if (evaluations.length > 0) {
+    const completedCount = evaluations.filter((e) => e.status === 'completed').length;
+    if (completedCount === evaluations.length) {
+      return `今日 ${evaluations.length} 项计划均已达成，辛苦了。`;
+    }
+    if (completedCount > 0) {
+      return `今日安排已告一段落，已达成 ${completedCount} / ${evaluations.length} 项。`;
+    }
+    return '今天的安排都结束了，好好休息。';
+  }
+
+  return '今日纸面清静，按自己的节奏安排即可。';
 }

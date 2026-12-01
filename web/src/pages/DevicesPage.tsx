@@ -83,10 +83,10 @@ export function DevicesPage({ api, me, onNotify, onLogout }: DevicesPageProps) {
     <div class="stack-lg">
       <header class="page-header">
         <div>
-          <p class="eyebrow">W5 · 账号与已绑定设备</p>
+          <p class="eyebrow">账号与多端</p>
           <h1 class="page-title">设备管理</h1>
           <p class="page-subtitle">
-            查看连接到当前个人实例的手机与 Web 浏览器会话，支持切换主设备或解绑闲置设备。
+            查看已关联的手机与浏览器设备，支持切换主设备或解绑闲置设备。
           </p>
         </div>
         <div class="header-actions">
@@ -109,13 +109,13 @@ export function DevicesPage({ api, me, onNotify, onLogout }: DevicesPageProps) {
             <strong>{me.accountMasked}</strong>
           </div>
           <div>
-            <div class="eyebrow">实例标签与版本</div>
+            <div class="eyebrow">空间与版本</div>
             <strong>
-              {me.instanceLabel || '未命名实例'} · v{me.version}
+              {me.instanceLabel || '私人空间'} · v{me.version}
             </strong>
           </div>
           <div>
-            <div class="eyebrow">当前设备 ID</div>
+            <div class="eyebrow">当前设备编号</div>
             <strong class="mono">{me.deviceId ?? '—'}</strong>
           </div>
         </section>
