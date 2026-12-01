@@ -1,6 +1,8 @@
 package com.planlock.feature.stats
 
 import com.planlock.app.api.dto.DayCell
+import com.planlock.app.api.dto.Distraction
+import com.planlock.app.api.dto.DistractionSource
 import com.planlock.app.api.dto.Ratio
 import com.planlock.app.record.OccurrenceDate
 import org.junit.Assert.assertEquals
@@ -93,5 +95,24 @@ class RhythmPresentationTest {
         assertEquals("本周没有安排计划", rhythmPeriodSummary(week, rhythmRangeLabel(week, today)))
         val month = rhythmPeriod(RhythmRange.MONTH, 0, quiet, today)
         assertEquals("本月没有安排计划", rhythmPeriodSummary(month, rhythmRangeLabel(month, today)))
+    }
+
+    @Test fun distractionSecondsAndEventHelpersFormatSubMinuteClearly() {
+        assertEquals("0 秒", secondsOrMinutesLabel(0))
+        assertEquals("38 秒", secondsOrMinutesLabel(38))
+        assertEquals("1 分钟", secondsOrMinutesLabel(60))
+        assertEquals("2 分 15 秒", secondsOrMinutesLabel(135))
+        assertEquals("10 分钟", secondsOrMinutesLabel(600))
+        assertEquals("1 小时 20 分", secondsOrMinutesLabel(4800))
+
+        val legacyDistraction = Distraction(minutes7d = 4, topSources = listOf(DistractionSource("微信", 4)))
+        assertEquals(240, effectiveDistractionSeconds(legacyDistraction))
+        assertEquals(240, effectiveSourceSeconds(legacyDistraction.topSources.single()))
+
+        val richSource = DistractionSource("微信", 0, seconds = 38, count = 2)
+        assertEquals("微信 · 2 次", distractionSourceLabel(richSource))
+        assertEquals("无障碍观测", distractionObservationLabel("ACCESSIBILITY"))
+        assertEquals("系统使用统计", distractionObservationLabel("USAGE_STATS_APPROXIMATE"))
+        assertEquals("10-04 09:15–09:16", distractionEventTimeLabel("2026-10-04T09:15:02", "2026-10-04T09:16:10"))
     }
 }

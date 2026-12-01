@@ -19,8 +19,22 @@ class RhythmStatsTest {
             val executions = json.decodeFromJsonElement<List<ExecutionRecordDto>>(test.getValue("executions"))
             val behavior = json.decodeFromJsonElement<List<RhythmBehavior>>(test.getValue("behavior"))
             val expected = json.decodeFromJsonElement<RhythmSummary>(test.getValue("expected"))
-            assertEquals(test.getValue("name").jsonPrimitive.content, expected,
-                RhythmStats.aggregate(plans, executions, behavior, today, source = RhythmSource.SYNCED))
+            val actual = RhythmStats.aggregate(plans, executions, behavior, today, source = RhythmSource.SYNCED)
+            val legacyProjected = actual.copy(
+                distraction = actual.distraction?.let { d ->
+                    Distraction(
+                        minutes7d = d.minutes7d,
+                        topSources = d.topSources.map { DistractionSource(it.appName, it.minutes) },
+                    )
+                },
+            )
+            assertEquals(test.getValue("name").jsonPrimitive.content, expected, legacyProjected)
+            if (test.getValue("name").jsonPrimitive.content == "cross-month-disabled-status3-replay-multi-device") {
+                val d = requireNotNull(actual.distraction)
+                assertEquals(840, d.seconds7d)
+                assertEquals(4, d.eventCount7d)
+                assertEquals(4, d.recentEvents.size)
+            }
         }
     }
 
@@ -55,7 +69,72 @@ class RhythmStatsTest {
             RhythmBehavior(clientId = "next", appName = "tomorrow", packageName = "z", startedAt = "2026-10-05T00:00:00", endedAt = "2026-10-05T00:01:00", durationMs = 60_000),
         )
         val stats = RhythmStats.aggregate(emptyList(), emptyList(), rows + rows.first(), today)
-        assertEquals(Distraction(1, listOf(DistractionSource("A", 1))), stats.distraction)
+        assertEquals(
+            Distraction(
+                minutes7d = 1,
+                topSources = listOf(DistractionSource("A", 1, seconds = 60, count = 1)),
+                seconds7d = 60,
+                eventCount7d = 1,
+                recentEvents = listOf(
+                    DistractionEvent(
+                        appName = "A",
+                        packageName = "a",
+                        planId = 0,
+                        planName = "未关联计划",
+                        startedAt = "2026-09-28T00:00:00",
+                        endedAt = "2026-09-28T00:01:00",
+                        durationSec = 60,
+                        sourceLevel = null,
+                    ),
+                ),
+            ),
+            stats.distraction,
+        )
+    }
+
+    @Test fun subMinuteDistractionsQaExclusionsAndRecentEventsOrderAndCap() {
+        val plan = PlanSnapshotEntity(
+            id = 12L, userId = 1L, name = "深度阅读", type = "学习",
+            startTime = "09:00", endTime = "11:00", repeatRule = null,
+            color = null, icon = null, remindAdvanceMin = null, remindMethods = null,
+            status = 1, version = 1,
+        )
+        val qaSelf = RhythmBehavior(
+            clientId = "qa-self", appName = "知序", packageName = "com.planlock.req044.qa",
+            startedAt = "2026-10-04T09:10:00", endedAt = "2026-10-04T09:15:00", durationMs = 300_000,
+            planId = 12L, sourceLevel = "ACCESSIBILITY",
+        )
+        val events = (1..25).map { idx ->
+            val minute = (idx % 60).toString().padStart(2, '0')
+            RhythmBehavior(
+                id = idx.toLong(),
+                clientId = "wx-$idx",
+                appName = "微信",
+                packageName = "com.tencent.mm",
+                startedAt = "2026-10-04T10:$minute:00",
+                endedAt = "2026-10-04T10:$minute:01",
+                durationMs = if (idx == 1) 500L else 2_000L,
+                planId = 12L,
+                sourceLevel = "ACCESSIBILITY",
+            )
+        }
+        val summary = RhythmStats.aggregate(listOf(plan), emptyList(), events + qaSelf, today)
+        val distraction = requireNotNull(summary.distraction)
+        assertEquals(0, distraction.minutes7d)
+        assertEquals(48, distraction.seconds7d) // 500ms + 24 * 2000ms = 48_500ms -> 48s
+        assertEquals(25, distraction.eventCount7d)
+        assertEquals(1, distraction.topSources.size)
+        assertEquals(DistractionSource("微信", 0, seconds = 48, count = 25), distraction.topSources.single())
+        assertEquals(20, distraction.recentEvents.size)
+        assertEquals("2026-10-04T10:25:00", distraction.recentEvents.first().startedAt)
+        assertEquals("深度阅读", distraction.recentEvents.first().planName)
+        assertEquals(2, distraction.recentEvents.first().durationSec)
+        assertEquals("ACCESSIBILITY", distraction.recentEvents.first().sourceLevel)
+
+        // Sub-second single distraction still counts as 1 second
+        val tiny = RhythmStats.aggregate(listOf(plan), emptyList(), listOf(events.first()), today)
+        assertEquals(1, tiny.distraction?.seconds7d)
+        assertEquals(1, tiny.distraction?.recentEvents?.single()?.durationSec)
     }
 
     private fun OccurrenceDate.iso() = "%04d-%02d-%02d".format(year, month, day)

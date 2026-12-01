@@ -79,6 +79,20 @@ class AppSync private constructor(context: Context) {
                             if (ownerScope != records.currentScope() || ConnectionStore.state.value.config == null) return@withLock
                             ensureSession()
                             client.pushPendingRecords()
+                            val owner = TokenStore.userId
+                            val todayResp = runCatching {
+                                withTimeout(5_000) { api.today(java.util.TimeZone.getDefault().id) }
+                            }.getOrNull()
+                            if (todayResp?.code == 0 && todayResp.data != null &&
+                                owner == TokenStore.userId && ConnectionStore.state.value.config != null
+                            ) {
+                                val currentOverview = runCatching { cache.read(owner) }.getOrDefault(SyncOverview())
+                                val nextToday = todayResp.data
+                                if (currentOverview.today != nextToday) {
+                                    cache.save(owner, currentOverview.copy(today = nextToday))
+                                    coordinator.notifyOverviewUpdated()
+                                }
+                            }
                         }
                     }
                     if (ownerScope == records.currentScope()) coordinator.pendingFeedback(null)
@@ -200,7 +214,7 @@ class AppSync private constructor(context: Context) {
         part { client.pushPendingRecords() }
         part { withTimeout(10_000) { client.pull() } }
         part { withTimeout(30_000) { client.pullHistory() } }
-        part { val r = withTimeout(10_000) { api.today() }; check(r.code == 0); overview = overview.copy(today = checkNotNull(r.data)) }
+        part { val r = withTimeout(10_000) { api.today(java.util.TimeZone.getDefault().id) }; check(r.code == 0); overview = overview.copy(today = checkNotNull(r.data)) }
         part {
             val reports = fetchReportScopes { period -> withTimeout(10_000) { api.stats(period) } }
             overview = overview.withReportScopes(reports, System.currentTimeMillis())

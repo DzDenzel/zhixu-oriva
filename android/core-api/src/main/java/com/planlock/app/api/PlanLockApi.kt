@@ -109,7 +109,7 @@ interface PlanLockApi {
     ): ApiResponse<StrategyDto>
 
     @GET("records/today")
-    suspend fun today(): ApiResponse<TodaySummary>
+    suspend fun today(@Query("tz") tz: String = java.util.TimeZone.getDefault().id): ApiResponse<TodaySummary>
 
     @GET("records/stats")
     @Deprecated("Use rhythm() for REQ-042 statistics")

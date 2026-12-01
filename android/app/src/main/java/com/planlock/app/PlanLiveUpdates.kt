@@ -45,9 +45,11 @@ object PlanLiveUpdates {
         val tag = if (running) null else waitTag(plan.scope, plan.id)
         val id = if (running) FOREGROUND_ID else plan.id.hashCode()
         val displayTitle = if (running) PlanNotificationCopy.runningTitle(plan.name) else PlanNotificationCopy.waitingTitle(plan.name)
+        val shortCapsule = PlanNotificationCopy.shortCapsuleText(plan.name, running)
         if (manager.activeNotifications.any { it.tag == tag && it.id == id && it.notification.`when` == targetAt &&
                 it.notification.extras.getString(PHASE) == stage && it.notification.extras.getString("oriva_occurrence") == occurrence &&
-                it.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() == displayTitle }) return
+                it.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() == displayTitle &&
+                it.notification.extras.getCharSequence("android.shortCriticalText")?.toString() == shortCapsule }) return
         com.planlock.app.security.PlanReminderChannel.ensure(context)
         val open = PendingIntent.getActivity(context, plan.id.hashCode(), Intent(context, MainActivity::class.java)
             .setData(Uri.Builder().scheme("oriva").authority("plan").appendPath(plan.scope).appendPath(plan.id.toString()).build())
@@ -65,6 +67,7 @@ object PlanLiveUpdates {
             .setSmallIcon(R.drawable.ic_stat_oriva)
             .setContentTitle(displayTitle)
             .setContentText(detail)
+            .setShortCriticalText(shortCapsule)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS).setOngoing(true).setOnlyAlertOnce(true)
             .setContentIntent(open).setDeleteIntent(deleted).setWhen(targetAt).setShowWhen(true)
             .setUsesChronometer(true).setChronometerCountDown(true).setColorized(false)

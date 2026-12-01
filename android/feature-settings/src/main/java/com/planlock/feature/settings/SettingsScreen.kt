@@ -140,6 +140,7 @@ fun SettingsDetailScreen(
         val cfg = connection.config
         if (cfg != null && (domain == SettingsDomain.ACCOUNT || domain == SettingsDomain.SECURITY)) {
             val health = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ConnectionProbe.probeHealth(cfg) }
+            ConnectionStore.publishReachability(cfg.apiBaseUrl, health.reachable)
             if (health.reachable) {
                 healthSelfHosted = health.deploymentEnabled ?: health.initialized
                 health.instanceLabel?.let { serverInstanceLabel = it }
@@ -215,10 +216,14 @@ fun SettingsDetailScreen(
                 isSelfHosted = isSelfHosted,
                 onDismiss = { loginAttempts.invalidate(); loginJob?.cancel(); dialog = null },
                 sendCode = { account ->
-                    runCatching {
+                    try {
                         val result = api.sendCode(SendCodeRequest(account, "login"))
-                        if (result.code == 0) null else result.message
-                    }.getOrElse { "验证码发送失败，请检查网络" }
+                        if (result.code == 0) null else result.message.takeIf { it.isNotBlank() } ?: "验证码发送失败"
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        com.planlock.app.api.classifyAuthError(error)
+                    }
                 },
                 onSubmit = loginSubmit@{ account, credential, useCode ->
                     if (loginJob?.isActive == true) return@loginSubmit
@@ -239,10 +244,14 @@ fun SettingsDetailScreen(
                                         platform = "android"
                                     )
                                 )
-                            } catch (cancelled: CancellationException) { throw cancelled }
-                            catch (_: Exception) { null }
-                            val auth = result?.data
-                            if (result?.code == 0 && auth?.token != null) {
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                dialogError = com.planlock.app.api.classifyAuthError(error)
+                                return@launch
+                            }
+                            val auth = result.data
+                            if (result.code == 0 && auth?.token != null) {
                                 try {
                                     if (!loginAttempts.isCurrent(attempt)) throw CancellationException("登录操作已取消")
                                     val merged = sync.commitLogin(auth, loginConnection)
@@ -256,7 +265,9 @@ fun SettingsDetailScreen(
                                 dialog = null
                                 sync.coordinator.refresh()
                                 loadDevices()
-                            } else dialogError = result?.message ?: "登录失败，请稍后重试"
+                            } else {
+                                dialogError = result.message.takeIf { it.isNotBlank() } ?: "登录失败，请稍后重试"
+                            }
                         } finally {
                             loginAttempts.complete(attempt)
                         }
@@ -699,7 +710,7 @@ private fun LoginDialog(
             },
         )
         sendMessage?.let {
-            Text(it, color = if (it.contains("失败")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+            Text(it, color = MaterialTheme.colorScheme.error)
         }
     }
 }

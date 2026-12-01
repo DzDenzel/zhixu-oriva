@@ -60,4 +60,17 @@ class TodayRowLabelTest {
         )
         assertEquals(TodayRowTimeLabels("跨多日", "全时段"), todayRowTimeLabels(multiDayMiddle))
     }
+
+    @Test fun activeRunningPlanIsFilteredOutOfTimelineRowsAndStatsUseDistractionCopy() {
+        val running = TimelineEntry(TimelineKind.PLAN, 10L, "睡觉", 1380, 1440, state = TimelineState.RUNNING, sourceLabel = "计划")
+        val upcoming = TimelineEntry(TimelineKind.PLAN, 11L, "晨读", 420, 480, state = TimelineState.UPCOMING, sourceLabel = "计划")
+        val schedule = TimelineEntry(TimelineKind.SCHEDULE, 10L, "同号日程", 540, 600, state = TimelineState.RUNNING, sourceLabel = "日程")
+        val allDay = TimelineEntry(TimelineKind.SCHEDULE, 12L, "生日", 0, 1440, state = TimelineState.RUNNING, sourceLabel = "全天日程")
+
+        val filtered = todayTimelineRows(listOf(running, upcoming, schedule, allDay), activeRunningPlanId = 10L)
+        assertEquals(listOf(upcoming, schedule, allDay), filtered)
+
+        val stats = todayStatsSummaryItems(streak = 3, violations = 20, unlocks = 1)
+        assertEquals(listOf("连续 3 天", "分心 20 次", "提前解锁 1"), stats)
+    }
 }

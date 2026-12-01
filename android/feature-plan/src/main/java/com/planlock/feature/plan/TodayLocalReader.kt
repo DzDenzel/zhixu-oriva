@@ -1,12 +1,15 @@
 package com.planlock.feature.plan
 
 import android.content.Context
+import com.planlock.app.api.HostApplication
 import com.planlock.app.api.PlanTypeDefinition
 import com.planlock.app.api.WeatherSnapshot
 import com.planlock.app.api.WeatherStore
+import com.planlock.app.api.dto.RhythmBehavior
 import com.planlock.app.api.planLockPreferences
 import com.planlock.app.record.RecordStore
 import com.planlock.app.record.entity.JournalSnapshotEntity
+import com.planlock.app.record.entity.PendingRecordEntity
 import com.planlock.app.record.entity.PlanSnapshotEntity
 import com.planlock.app.record.entity.ScheduleSnapshotEntity
 import com.planlock.app.sync.AppSync
@@ -40,6 +43,10 @@ class TodayLocalReader(
     private val scopedJournals: (suspend (String) -> List<JournalSnapshotEntity>)? = null,
     private val planTypes: (suspend () -> List<PlanTypeDefinition>)? = null,
     private val scopedPlanTypes: (suspend (String) -> List<PlanTypeDefinition>)? = null,
+    private val behaviors: (suspend () -> List<RhythmBehavior>)? = null,
+    private val scopedBehaviors: (suspend (String) -> List<RhythmBehavior>)? = null,
+    private val pendingViolations: (suspend () -> List<PendingRecordEntity>)? = null,
+    private val scopedPendingViolations: (suspend (String) -> List<PendingRecordEntity>)? = null,
 ) {
     /** Shared disk-only path for cold preload and every subsequent page refresh. */
     suspend fun read(userId: Long?, todayKey: String, scope: String = ""): TodayLocalRead = withContext(Dispatchers.IO) {
@@ -48,14 +55,24 @@ class TodayLocalReader(
             val localSchedules = if (scope.isNotEmpty() && scopedSchedules != null) scopedSchedules.invoke(scope) else schedules()
             val localJournals = if (scope.isNotEmpty() && scopedJournals != null) scopedJournals.invoke(scope) else journals?.invoke().orEmpty()
             val localTypes = if (scope.isNotEmpty() && scopedPlanTypes != null) scopedPlanTypes.invoke(scope) else planTypes?.invoke().orEmpty()
-            check(scope.isEmpty() || localPlans.all { it.scope == scope } && localSchedules.all { it.scope == scope } && localJournals.all { it.scope == scope }) { "读取归属已变化" }
+            val localBehaviors = if (scope.isNotEmpty() && scopedBehaviors != null) scopedBehaviors.invoke(scope) else behaviors?.invoke().orEmpty()
+            val localPending = if (scope.isNotEmpty() && scopedPendingViolations != null) scopedPendingViolations.invoke(scope) else pendingViolations?.invoke().orEmpty()
+            check(
+                scope.isEmpty() || (
+                    localPlans.all { it.scope == scope } &&
+                        localSchedules.all { it.scope == scope } &&
+                        localJournals.all { it.scope == scope } &&
+                        localPending.all { it.scope == scope }
+                    ),
+            ) { "读取归属已变化" }
             val cached = if (scope.isNotEmpty() && scopedOverview != null) scopedOverview.invoke(scope) else overview(userId)
             val today = cached.today?.takeIf { it.date == todayKey }
+            val localTodayViolations = countTodayLocalDistractions(todayKey, localBehaviors, localPending)
             TodayLocalRead(
                 data = TodayLocalData(
                     plans = localPlans,
                     schedules = localSchedules,
-                    violations = today?.violationCount ?: 0,
+                    violations = maxOf(today?.violationCount ?: 0, localTodayViolations),
                     unlocks = today?.unlockCount ?: 0,
                     streak = cached.stats?.continuousDays ?: 0,
                     weather = weather(),
@@ -80,7 +97,47 @@ class TodayLocalReader(
             return TodayLocalReader(store::plans, store::schedules, cache::read, weather::cachedSnapshot,
                 scopedPlans = { store.forScope(it).plans() }, scopedSchedules = { store.forScope(it).schedules() }, scopedOverview = cache::readScope,
                 journals = { store.journals() }, scopedJournals = { store.forScope(it).journals() },
-                planTypes = { store.planTypes() }, scopedPlanTypes = { store.forScope(it).planTypes() })
+                planTypes = { store.planTypes() }, scopedPlanTypes = { store.forScope(it).planTypes() },
+                behaviors = { store.behaviorHistory() }, scopedBehaviors = { store.forScope(it).behaviorHistory() },
+                pendingViolations = { store.pending().filter { it.type == "violation" } },
+                scopedPendingViolations = { store.forScope(it).pending().filter { row -> row.type == "violation" } })
         }
     }
+}
+
+internal fun countTodayLocalDistractions(
+    todayKey: String,
+    behaviors: List<RhythmBehavior>,
+    pendingViolations: List<PendingRecordEntity>,
+): Int {
+    if (todayKey.length != 10) return 0
+    val seen = LinkedHashSet<String>()
+    fun matchesDate(ts: String?): Boolean = ts != null && ts.length >= 10 && ts.substring(0, 10) == todayKey
+    behaviors.forEachIndexed { index, row ->
+        if (HostApplication.owns(row.packageName)) return@forEachIndexed
+        val from = row.startedAt
+        val to = row.endedAt
+        if (from != null && to != null && to < from) return@forEachIndexed
+        if ((row.durationMs ?: 0L) < 0L) return@forEachIndexed
+        val ts = from ?: row.recordAt ?: to
+        if (!matchesDate(ts)) return@forEachIndexed
+        val key = when {
+            !row.clientId.isNullOrBlank() -> "client:${row.clientId}"
+            row.id != 0L -> "server:${row.id}"
+            else -> "behavior:$index:${row.packageName.orEmpty()}:$ts:${row.durationMs ?: -1}"
+        }
+        seen.add(key)
+    }
+    pendingViolations.forEach { row ->
+        if (row.type != "violation") return@forEach
+        if (HostApplication.owns(row.packageName)) return@forEach
+        val from = row.startedAt
+        val to = row.endedAt
+        if (from != null && to != null && to < from) return@forEach
+        if ((row.durationMs ?: 0L) < 0L) return@forEach
+        val ts = from ?: row.recordAt ?: to
+        if (!matchesDate(ts)) return@forEach
+        seen.add("client:${row.clientId}")
+    }
+    return seen.size
 }

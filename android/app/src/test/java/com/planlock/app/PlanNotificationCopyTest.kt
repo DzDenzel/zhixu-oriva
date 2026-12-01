@@ -52,4 +52,11 @@ class PlanNotificationCopyTest {
         assertEquals("系统限制了后台启动，点击恢复执行或前往后台权限设置", copy.body)
         assertEquals("知序 · 计划未能自动开始", PlanNotificationCopy.publicForegroundStartBlocked)
     }
+
+    @Test fun runningTitleAndShortCapsuleFitCompactlyWithoutBrackets() {
+        assertEquals("睡觉 · 进行中", PlanNotificationCopy.runningTitle("睡觉"))
+        assertEquals("睡觉 进行中", PlanNotificationCopy.shortCapsuleText("睡觉", running = true))
+        assertEquals("专注… 进行中", PlanNotificationCopy.shortCapsuleText("专注深度阅读计划", running = true))
+        assertEquals("睡觉 即将开始", PlanNotificationCopy.shortCapsuleText("睡觉", running = false))
+    }
 }

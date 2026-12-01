@@ -9,6 +9,8 @@ import com.planlock.app.api.AuthState
 import com.planlock.app.api.TokenStore
 import com.planlock.app.api.ConnectionStore
 import com.planlock.app.api.ConnectionConfig
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -42,6 +44,8 @@ internal fun SyncOverview.withReportScopes(
 /** User-scoped persistent cache; a missing cache is not an I/O failure. */
 class SyncOverviewCache(private val preferences: DataStore<Preferences>) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val mutableRevision = MutableStateFlow(0L)
+    val revision = mutableRevision.asStateFlow()
     private fun key(instance: String?, userId: Long?): Preferences.Key<String> {
         val scope = java.security.MessageDigest.getInstance("SHA-256").digest((instance ?: "local").toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
         return stringPreferencesKey("sync_overview_${scope}_${userId ?: "local"}")
@@ -64,6 +68,7 @@ class SyncOverviewCache(private val preferences: DataStore<Preferences>) {
     suspend fun save(userId: Long?, value: SyncOverview) {
         val instance = ConnectionStore.state.value.instanceId
         preferences.edit { it[key(instance, userId)] = json.encodeToString(value) }
+        mutableRevision.value += 1
     }
 }
 

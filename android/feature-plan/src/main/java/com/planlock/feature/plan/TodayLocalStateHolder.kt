@@ -28,6 +28,7 @@ class TodayLocalStateHolder internal constructor(
     private val scope: CoroutineScope,
     private val preloadDeadlineMillis: Long = 1_200L,
     private val localChanges: StateFlow<Long> = MutableStateFlow(0L),
+    private val overviewChanges: StateFlow<Long> = MutableStateFlow(0L),
 ) {
     private val mutableState = MutableStateFlow(TodayLocalState())
     val state: StateFlow<TodayLocalState> = mutableState.asStateFlow()
@@ -42,6 +43,15 @@ class TodayLocalStateHolder internal constructor(
             localChanges.collect { revision ->
                 if (revision != observed) {
                     observed = revision
+                    refreshAfterLocalChange()
+                }
+            }
+        }
+        var observedOverview = overviewChanges.value
+        scope.launch {
+            overviewChanges.collect { revision ->
+                if (revision != observedOverview) {
+                    observedOverview = revision
                     refreshAfterLocalChange()
                 }
             }
@@ -123,10 +133,12 @@ class TodayLocalStateHolder internal constructor(
         @Volatile private var instance: TodayLocalStateHolder? = null
 
         fun get(context: Context): TodayLocalStateHolder = instance ?: synchronized(this) {
+            val app = context.applicationContext
             instance ?: TodayLocalStateHolder(
-                reader = TodayLocalReader.create(context.applicationContext),
+                reader = TodayLocalReader.create(app),
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-                localChanges = com.planlock.app.record.RecordStore(context.applicationContext).localRevision,
+                localChanges = com.planlock.app.record.RecordStore(app).localRevision,
+                overviewChanges = com.planlock.app.sync.AppSync.get(app).cache.revision,
             ).also { instance = it }
         }
     }

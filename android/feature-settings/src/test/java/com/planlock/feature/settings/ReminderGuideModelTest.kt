@@ -144,4 +144,35 @@ class ReminderGuideModelTest {
         val customConfig = com.planlock.app.api.ConnectionConfig.parseUserInput("oriva://connect?url=http%3A%2F%2F192.168.1.9%3A18080&name=%E5%B7%A5%E4%BD%9C%E5%AE%A4")
         assertEquals("工作室", resolveConnectionLabelFromHealth(customConfig, serverHealth)?.instanceLabel)
     }
+
+    @Test fun unreachablePreviewNeverOffersConfirmConnectAndCardNeverClaimsConnected() {
+        val probingPreview = connectionPreviewDialogState(reachable = null, healthy = false, probing = true)
+        assertEquals(ConnectionPreviewActionMode.PROBING, probingPreview.actionMode)
+
+        val offlinePreview = connectionPreviewDialogState(reachable = false, healthy = false, probing = false)
+        assertEquals(ConnectionPreviewActionMode.RETRY_OR_SAVE_OFFLINE, offlinePreview.actionMode)
+        assertTrue(offlinePreview.statusIsError)
+        assertTrue(offlinePreview.statusText.contains("当前无法连接到服务器"))
+
+        val onlinePreview = connectionPreviewDialogState(reachable = true, healthy = true, probing = false)
+        assertEquals(ConnectionPreviewActionMode.CONFIRM_CONNECT, onlinePreview.actionMode)
+        assertTrue(onlinePreview.statusIsPositive)
+
+        val cardOffline = connectionCardPresentation("我的知序", reachable = false, probing = false)
+        assertFalse(cardOffline.title.contains("已连接"))
+        assertTrue(cardOffline.title.contains("服务器当前不可达"))
+        assertEquals("重新检测连接", cardOffline.primaryLabel)
+        assertFalse(cardOffline.primaryIsLogin)
+        assertEquals("尝试登录", cardOffline.secondaryLabel)
+
+        val cardUnknown = connectionCardPresentation("我的知序", reachable = null, probing = false)
+        assertFalse(cardUnknown.title.contains("已连接"))
+        assertTrue(cardUnknown.title.contains("等待连线"))
+        assertEquals("重新检测连接", cardUnknown.primaryLabel)
+
+        val cardOnline = connectionCardPresentation("我的知序", reachable = true, probing = false)
+        assertEquals("已连接「我的知序」", cardOnline.title)
+        assertEquals("立即登录账号", cardOnline.primaryLabel)
+        assertTrue(cardOnline.primaryIsLogin)
+    }
 }

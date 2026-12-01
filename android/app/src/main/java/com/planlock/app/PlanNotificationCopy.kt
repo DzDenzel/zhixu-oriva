@@ -23,7 +23,44 @@ internal object PlanNotificationCopy {
 
     fun startTitle(name: String) = "「$name」开始了"
 
-    fun runningTitle(name: String) = "「$name」进行中"
+    fun runningTitle(name: String): String {
+        val clean = name.trim().ifEmpty { "计划" }
+        return "$clean · 进行中"
+    }
+
+    /**
+     * Compact status-bar capsule label (<= 6 CJK chars width equivalent) for centered punch-hole
+     * live-update capsules such as OnePlus PJD110, avoiding right-edge clipping.
+     */
+    fun shortCapsuleText(name: String, running: Boolean): String = if (running) {
+        "${compactCapsuleName(name, maxUnits = 6)} 进行中"
+    } else {
+        "${compactCapsuleName(name, maxUnits = 4)} 即将开始"
+    }
+
+    internal fun compactCapsuleName(name: String, maxUnits: Int = 6): String {
+        val clean = name.trim().ifEmpty { "计划" }
+        var total = 0
+        for (ch in clean) {
+            total += charDisplayUnits(ch)
+        }
+        if (total <= maxUnits) return clean
+        val ellipsisUnits = 2
+        val budget = (maxUnits - ellipsisUnits).coerceAtLeast(2)
+        val out = StringBuilder()
+        var used = 0
+        for (ch in clean) {
+            val w = charDisplayUnits(ch)
+            if (used + w > budget) break
+            out.append(ch)
+            used += w
+        }
+        if (out.isEmpty()) out.append(clean.first())
+        out.append('…')
+        return out.toString()
+    }
+
+    private fun charDisplayUnits(ch: Char): Int = if (ch.code <= 0x7F) 1 else 2
 
     /** 「时段 · 类型」: the second line shared by every plan notification. */
     fun detail(startTime: String?, endTime: String?, typeLabel: String?): String =

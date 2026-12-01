@@ -2,8 +2,10 @@ package com.planlock.feature.plan
 
 import com.planlock.app.api.WeatherLocation
 import com.planlock.app.api.WeatherSnapshot
+import com.planlock.app.api.dto.RhythmBehavior
 import com.planlock.app.api.dto.StatsResponse
 import com.planlock.app.api.dto.TodaySummary
+import com.planlock.app.record.entity.PendingRecordEntity
 import com.planlock.app.record.entity.PlanSnapshotEntity
 import com.planlock.app.record.entity.ScheduleSnapshotEntity
 import com.planlock.app.sync.SyncOverview
@@ -94,5 +96,44 @@ class TodayLocalReaderTest {
         } catch (_: CancellationException) {
             // Expected.
         }
+    }
+
+    @Test
+    fun `local non-self distractions deduplicate behavior and pending rows and reconcile with cached today`() = runBlocking {
+        val behaviors = listOf(
+            RhythmBehavior(
+                id = 1, clientId = "c1", packageName = "com.tencent.mm",
+                startedAt = "2026-10-04T09:10:00", endedAt = "2026-10-04T09:10:30", durationMs = 30_000,
+            ),
+            RhythmBehavior(
+                id = 2, clientId = "qa-self", packageName = "com.planlock.req044.qa",
+                startedAt = "2026-10-04T09:12:00", endedAt = "2026-10-04T09:13:00", durationMs = 60_000,
+            ),
+            RhythmBehavior(
+                id = 3, clientId = "yesterday", packageName = "com.tencent.mm",
+                startedAt = "2026-10-03T22:00:00", endedAt = "2026-10-03T22:01:00", durationMs = 60_000,
+            ),
+        )
+        val pending = listOf(
+            PendingRecordEntity(
+                type = "violation", planId = 7, clientId = "c1", packageName = "com.tencent.mm",
+                startedAt = "2026-10-04T09:10:00", endedAt = "2026-10-04T09:10:30", durationMs = 30_000,
+            ),
+            PendingRecordEntity(
+                type = "violation", planId = 7, clientId = "c2", packageName = "com.ss.android.ugc.aweme",
+                startedAt = "2026-10-04T10:00:00", endedAt = "2026-10-04T10:00:15", durationMs = 15_000,
+            ),
+        )
+        val reader = TodayLocalReader(
+            plans = { emptyList() },
+            schedules = { emptyList() },
+            overview = { SyncOverview(TodaySummary("2026-10-04", null, violationCount = 1, unlockCount = 0)) },
+            weather = { null },
+            behaviors = { behaviors },
+            pendingViolations = { pending },
+        )
+        val data = requireNotNull(reader.read(null, "2026-10-04").data)
+        // c1 deduplicated across behavior + pending, c2 added locally, qa-self and yesterday excluded -> 2 > cached 1
+        assertEquals(2, data.violations)
     }
 }

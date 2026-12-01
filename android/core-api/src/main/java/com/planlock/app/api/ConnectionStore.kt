@@ -10,12 +10,20 @@ data class ConnectionState(val config: ConnectionConfig?, val revision: Long = 0
     val instanceId: String? get() = config?.instanceId
 }
 
+data class ConnectionReachability(
+    val apiBaseUrl: String? = null,
+    val reachable: Boolean? = null,
+    val checkedAtMs: Long = 0L,
+)
+
 /** Process state is published only after the DataStore transaction commits. */
 object ConnectionStore {
     internal val configKey = stringPreferencesKey("backend_connection_v1")
     internal val localOnlyKey = booleanPreferencesKey("backend_local_only")
     private val mutableState = MutableStateFlow(ConnectionState(ConnectionConfig.initial))
     val state = mutableState.asStateFlow()
+    private val mutableReachability = MutableStateFlow(ConnectionReachability(apiBaseUrl = ConnectionConfig.initial?.apiBaseUrl))
+    val reachability = mutableReachability.asStateFlow()
 
     suspend fun restore(store: DataStore<Preferences>) {
         val prefs = store.data.first()
@@ -37,8 +45,28 @@ object ConnectionStore {
         return state.value.config == null && prefs[localOnlyKey] != true
     }
 
+    fun reachabilityFor(apiBaseUrl: String?): Boolean? {
+        if (apiBaseUrl == null) return null
+        val current = mutableReachability.value
+        return if (current.apiBaseUrl == apiBaseUrl) current.reachable else null
+    }
+
+    fun publishReachability(
+        apiBaseUrl: String,
+        reachable: Boolean,
+        checkedAtMs: Long = System.currentTimeMillis(),
+    ) {
+        if (mutableState.value.config?.apiBaseUrl != apiBaseUrl) return
+        mutableReachability.value = ConnectionReachability(apiBaseUrl, reachable, checkedAtMs)
+    }
+
     internal fun publish(config: ConnectionConfig?) {
         val previous = mutableState.value
-        if (config != previous.config) mutableState.value = ConnectionState(config, previous.revision + 1)
+        if (config != previous.config) {
+            mutableState.value = ConnectionState(config, previous.revision + 1)
+            if (config?.apiBaseUrl != previous.config?.apiBaseUrl) {
+                mutableReachability.value = ConnectionReachability(apiBaseUrl = config?.apiBaseUrl)
+            }
+        }
     }
 }

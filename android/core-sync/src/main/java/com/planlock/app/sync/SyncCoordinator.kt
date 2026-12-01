@@ -33,6 +33,10 @@ class SyncCoordinator(
         if (coldStarted) null else { coldStarted = true; refresh(userInitiated = false) }
     }
     fun pageEntered() = Unit
+    fun notifyOverviewUpdated() = synchronized(monitor) {
+        val current = mutableState.value
+        mutableState.value = current.copy(revision = current.revision + 1)
+    }
     fun pendingFeedback(error: String?) = synchronized(monitor) {
         mutableState.value = mutableState.value.copy(error = error)
     }
