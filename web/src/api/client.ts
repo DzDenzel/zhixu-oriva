@@ -17,6 +17,7 @@ import type {
   TodaySummary,
 } from '../types';
 import { MAX_CATALOG_BYTES, validateSameOriginCatalog } from '../utils/catalog';
+import { getBrowserTimeZone } from '../utils/format';
 import {
   buildWebDeviceName,
   clearSessionToken,
@@ -283,8 +284,10 @@ export function createApiClient(options: ApiClientOptions = {}) {
       return requestJson<MeResponse>('/api/v1/me');
     },
 
-    getToday(): Promise<TodaySummary> {
-      return requestJson<TodaySummary>('/api/v1/records/today');
+    getToday(tz?: string): Promise<TodaySummary> {
+      const resolvedTz = tz || getBrowserTimeZone();
+      const qs = new URLSearchParams({ tz: resolvedTz });
+      return requestJson<TodaySummary>(`/api/v1/records/today?${qs.toString()}`);
     },
 
     async pullSyncMetadata(): Promise<SyncPullResponse> {
@@ -391,7 +394,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
 
     // Rhythm & Records Export
     getRhythm(days = 62, tz?: string): Promise<RhythmSummary> {
-      const resolvedTz = tz || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+      const resolvedTz = tz || getBrowserTimeZone();
       const qs = new URLSearchParams({
         days: String(days),
         tz: resolvedTz,

@@ -11,6 +11,7 @@ import {
   formatPlanTodayRange,
   formatRepeatRule,
   formatTimeShort,
+  getBrowserTimeZone,
   getGreeting,
   mergePlanTypes,
   resolvePlanTypeMeta,
@@ -51,7 +52,7 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
     loadedDateRef.current = todayIsoDate(snapshotNow);
     try {
       const [todayData, planList, scheduleList, syncMeta] = await Promise.all([
-        api.getToday(),
+        api.getToday(getBrowserTimeZone()),
         api.listPlans(),
         api.listSchedules(),
         api.pullSyncMetadata().catch(() => null),
@@ -189,7 +190,7 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
               )}
               {violationCount > 0 && (
                 <div class="reading-item">
-                  <span class="reading-label">违规结束</span>
+                  <span class="reading-label">分心记录</span>
                   <span class="numeral reading-value is-crimson">{violationCount}</span>
                 </div>
               )}

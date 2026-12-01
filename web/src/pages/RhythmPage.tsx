@@ -4,7 +4,24 @@ import { ApiError, StaleSessionError } from '../api/client';
 import { CompletionRing, RhythmBarChart } from '../components/RhythmCharts';
 import type { RhythmSummary } from '../types';
 import { triggerTextDownload } from '../utils/export';
-import { formatMinutes, formatPercent, mergePlanTypes, resolvePlanTypeMeta, todayIsoDate } from '../utils/format';
+import {
+  formatLocalEventTime,
+  formatMinutes,
+  formatPercent,
+  formatPreciseDuration,
+  getBrowserTimeZone,
+  mergePlanTypes,
+  resolvePlanTypeMeta,
+  todayIsoDate,
+} from '../utils/format';
+
+function observationLabel(sourceLevel: string | null): string {
+  switch (sourceLevel) {
+    case 'ACCESSIBILITY': return '无障碍观测';
+    case 'USAGE_STATS_APPROXIMATE': return '系统使用统计';
+    default: return '观测方式未标注';
+  }
+}
 
 export interface RhythmPageProps {
   api: ApiClient;
@@ -17,10 +34,9 @@ export function RhythmPage({ api, onNotify }: RhythmPageProps) {
   const [scale, setScale] = useState<'week' | 'month'>('week');
   const [pageOffset, setPageOffset] = useState(0); // 0 = 最新窗口，1 = 上一窗口
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  const [showDistractionEvents, setShowDistractionEvents] = useState(false);
   const [loading, setLoading] = useState(true);
   const [errorText, setErrorText] = useState<string | null>(null);
-
-  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
   async function loadRhythm() {
     const gen = api.getSessionGeneration();
@@ -28,7 +44,7 @@ export function RhythmPage({ api, onNotify }: RhythmPageProps) {
     setErrorText(null);
     try {
       const [summary, metadata] = await Promise.all([
-        api.getRhythm(62, tz),
+        api.getRhythm(62, getBrowserTimeZone()),
         api.pullSyncMetadata().catch(() => null),
       ]);
       if (!api.isGenerationCurrent(gen)) return;
@@ -88,6 +104,8 @@ export function RhythmPage({ api, onNotify }: RhythmPageProps) {
   const rateDelta = rate7d - ratePrev7d;
   const focusDelta = data ? data.focusMinutes30d - data.focusMinutesPrev30d : 0;
   const earlyDelta = data ? data.earlyEnds30d - data.earlyEndsPrev30d : 0;
+  const distraction = data?.distraction;
+  const recentEvents = distraction?.recentEvents ?? [];
 
   return (
     <div class="stack-lg">
@@ -275,21 +293,69 @@ export function RhythmPage({ api, onNotify }: RhythmPageProps) {
             <div class="ink-block stack-md">
               <div>
                 <div class="eyebrow ink-block-accent">近 7 天分心时长</div>
-                <div class="numeral numeral-lg">
-                  {formatMinutes(data.distraction?.minutes7d ?? 0)}
+                <div class="row-wrap">
+                  <div class="numeral numeral-lg">
+                    {formatPreciseDuration(distraction ? distraction.minutes7d : 0, distraction?.seconds7d)}
+                  </div>
+                  {distraction?.eventCount7d != null && (
+                    <span class="distraction-count">共 {distraction.eventCount7d} 次</span>
+                  )}
                 </div>
               </div>
-              {data.distraction && data.distraction.topSources.length > 0 ? (
+              <p class="muted distraction-note">记录专注期间离开白名单切往其他应用的时段，不采集聊天或屏幕内容</p>
+              {distraction && distraction.topSources.length > 0 ? (
                 <div class="stack-sm">
-                  {data.distraction.topSources.map((src) => (
-                    <div key={src.appName} class="row-between">
+                  {distraction.topSources.map((src) => (
+                    <div key={src.appName} class="distraction-row">
                       <span>{src.appName}</span>
-                      <span class="mono">{src.minutes} 分钟</span>
+                      <span class="row-wrap">
+                        {src.count != null && <span class="muted">{src.count} 次</span>}
+                        <span class="mono">{formatPreciseDuration(src.minutes, src.seconds)}</span>
+                      </span>
                     </div>
                   ))}
                 </div>
               ) : (
                 <p class="muted">近 7 天暂无分心记录。</p>
+              )}
+              {recentEvents.length > 0 && (
+                <div class="stack-sm">
+                  <button
+                    type="button"
+                    class="distraction-toggle"
+                    aria-expanded={showDistractionEvents}
+                    aria-controls="recent-distraction-events"
+                    onClick={() => setShowDistractionEvents((visible) => !visible)}
+                  >
+                    最近分心明细（{showDistractionEvents ? '收起' : '展开'}）
+                  </button>
+                  <div id="recent-distraction-events" hidden={!showDistractionEvents}>
+                    {showDistractionEvents && (
+                      <ul class="distraction-events">
+                        {recentEvents.map((event, index) => (
+                          <li key={index} class="distraction-row">
+                            <div>
+                              <strong>{event.appName}</strong>
+                              <div class="muted">在「{event.planName}」期间</div>
+                            </div>
+                            <div>
+                              <time
+                                dateTime={typeof event.startedAt === 'string' ? event.startedAt : undefined}
+                                class="mono"
+                              >
+                                {formatLocalEventTime(event.startedAt)}
+                              </time>
+                              <div class="muted">
+                                {formatPreciseDuration(undefined, event.durationSec)}
+                                {' · '}{observationLabel(event.sourceLevel)}
+                              </div>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
               )}
             </div>
           </section>

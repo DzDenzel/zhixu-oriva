@@ -514,6 +514,48 @@ describe('API client generation isolation, 1001 auto-logout, public catalog, and
     }
   });
 
+  it('forwards the explicit or browser IANA timezone to the today endpoint', async () => {
+    expect(writeSessionToken(makeTestJwt(futureExpSec(), 'today-u'))).toBe(true);
+    const summary = { date: '2026-12-02', executions: [], violationCount: 2, unlockCount: 0 };
+    const mockFetch = vi.fn<typeof fetch>(async () =>
+      new Response(JSON.stringify({ code: 0, data: summary }), {
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    const api = createApiClient({ fetchImpl: mockFetch });
+
+    await expect(api.getToday('Asia/Shanghai')).resolves.toEqual(summary);
+    expect(mockFetch.mock.calls[0][0]).toBe('/api/v1/records/today?tz=Asia%2FShanghai');
+
+    await expect(api.getToday()).resolves.toEqual(summary);
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    expect(mockFetch.mock.calls[1][0]).toBe(`/api/v1/records/today?tz=${encodeURIComponent(tz)}`);
+  });
+
+  it.each(['empty', 'throws'] as const)('uses UTC for Today and Rhythm when browser timezone detection is %s', async (mode) => {
+    expect(writeSessionToken(makeTestJwt(futureExpSec(), 'timezone-fallback-u'))).toBe(true);
+    const options = Intl.DateTimeFormat().resolvedOptions();
+    const detectOptions = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(() => {
+      if (mode === 'throws') throw new Error('Timezone unavailable');
+      return { ...options, timeZone: '' };
+    });
+    const mockFetch = vi.fn<typeof fetch>(async () =>
+      new Response(JSON.stringify({ code: 0, data: {} }), {
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    const api = createApiClient({ fetchImpl: mockFetch });
+
+    try {
+      await api.getToday();
+      await api.getRhythm();
+      expect(mockFetch.mock.calls[0][0]).toBe('/api/v1/records/today?tz=UTC');
+      expect(mockFetch.mock.calls[1][0]).toBe('/api/v1/stats/rhythm?days=62&tz=UTC');
+    } finally {
+      detectOptions.mockRestore();
+    }
+  });
+
   it('passes IANA timezone to rhythm endpoint and fetches public plugin catalog WITHOUT Bearer header', async () => {
     expect(writeSessionToken(makeTestJwt(futureExpSec(), 'rhythm-u'))).toBe(true);
     const seenHeaders: Array<HeadersInit | undefined> = [];

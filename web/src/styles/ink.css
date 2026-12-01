@@ -404,6 +404,54 @@ textarea {
   color: var(--ink-block-accent);
 }
 
+.distraction-count {
+  border: 1px solid currentColor;
+  border-radius: var(--ink-radius-md);
+  padding: 1px 8px;
+  color: var(--ink-block-soft);
+  font-size: 12px;
+}
+
+.distraction-note {
+  margin: 0;
+  font-size: 13px;
+}
+
+.distraction-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  column-gap: 14px;
+  row-gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.distraction-toggle {
+  align-self: flex-start;
+  padding: 6px 10px;
+  background: transparent;
+  border: 1px solid var(--ink-block-soft);
+  border-radius: var(--ink-radius-sm);
+  cursor: pointer;
+}
+
+.distraction-toggle:hover,
+.distraction-toggle:focus-visible {
+  background: var(--ink-block-fg);
+  color: var(--ink-block-bg);
+}
+
+.distraction-events {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.distraction-events li {
+  padding: 8px 0;
+  border-top: 1px solid var(--ink-block-soft);
+}
+
 .section-title {
   font-family: var(--font-serif);
   font-size: 17px;
@@ -776,6 +824,38 @@ textarea {
   background: var(--ink-paper-raised);
   color: var(--ink-text);
   box-shadow: var(--ink-shadow-sm);
+}
+
+.plans-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.plans-toolbar .segmented {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+}
+
+.plans-search {
+  flex: 0 1 260px;
+  min-width: 180px;
+  width: auto;
+  max-width: 100%;
+}
+
+@media (max-width: 640px) {
+  .plans-toolbar .segmented,
+  .plans-search {
+    flex: 0 0 100%;
+    min-width: 0;
+  }
+
+  .plans-toolbar .segmented {
+    flex-wrap: wrap;
+  }
 }
 
 /* 列表行（P2：纸面行式列表） */
@@ -1718,8 +1798,12 @@ textarea {
   pointer-events: none;
 }
 
-.today-row-link,
-a.now-strip {
+a.today-row-link,
+a.today-row-link:hover,
+a.today-row-link:focus-visible,
+a.now-strip,
+a.now-strip:hover,
+a.now-strip:focus-visible {
   color: inherit;
   text-decoration: none;
 }
