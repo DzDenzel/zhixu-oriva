@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { DeleteDialog } from '../components/Dialog';
 import type { ApiClient } from '../api/client';
 import { ApiError, StaleSessionError } from '../api/client';
 import { ConflictModal, type ConflictFieldRow } from '../components/ConflictModal';
@@ -80,29 +81,32 @@ export function JournalPage({ api, onNotify }: JournalPageProps) {
   const [moodFilter, setMoodFilter] = useState('');
   const [keyword, setKeyword] = useState('');
 
+  const [editorOpen, setEditorOpen] = useState(false);
   const [form, setForm] = useState<JournalFormState>(emptyJournalForm());
+  const [pendingDelete, setPendingDelete] = useState<JournalItem | null>(null);
   const [saving, setSaving] = useState(false);
   const [conflictServer, setConflictServer] = useState<JournalItem | null>(null);
 
-  async function loadEntries(params?: { from?: string; to?: string; mood?: string }) {
+  async function loadEntries() {
+    const generation = api.getSessionGeneration();
     setLoading(true);
     setErrorText(null);
     try {
-      const list = await api.listJournals(
-        params ?? {
-          from: fromDate || undefined,
-          to: toDate || undefined,
-          mood: moodFilter || undefined,
-        },
-      );
-      setEntries(list);
+      const list = await api.listJournals();
+      if (api.isGenerationCurrent(generation)) setEntries(list);
     } catch (err) {
-      if (err instanceof ApiError && !err.isUnauthorized) {
+      if (err instanceof ApiError && !err.isUnauthorized && api.isGenerationCurrent(generation)) {
         setErrorText(err.message);
       }
     } finally {
-      setLoading(false);
+      if (api.isGenerationCurrent(generation)) setLoading(false);
     }
+  }
+
+  function closeEditor() {
+    setEditorOpen(false);
+    setForm(emptyJournalForm());
+    setConflictServer(null);
   }
 
   useEffect(() => {
@@ -125,8 +129,7 @@ export function JournalPage({ api, onNotify }: JournalPageProps) {
         await api.updateJournal(form.id, overrideVersion ?? form.version ?? 0, payload);
         onNotify('已更新日常记录');
       }
-      setForm(emptyJournalForm());
-      setConflictServer(null);
+      closeEditor();
       await loadEntries();
     } catch (err) {
       if (err instanceof ApiError && err.isConflict && form.id !== null) {
@@ -137,10 +140,10 @@ export function JournalPage({ api, onNotify }: JournalPageProps) {
           setConflictServer(latest);
           if (!latest) {
             onNotify('该记录已在其他设备删除', 'warn');
-            setForm(emptyJournalForm());
+            closeEditor();
           }
         } catch {
-          onNotify('检测到 1409 版本冲突，请刷新后重试', 'warn');
+          onNotify('内容已在其他设备上更新，请刷新后重试', 'warn');
         }
       } else if (err instanceof ApiError && !err.isUnauthorized) {
         onNotify(err.message, 'error');
@@ -154,11 +157,11 @@ export function JournalPage({ api, onNotify }: JournalPageProps) {
     try {
       await api.deleteJournal(item.id, item.version);
       setEntries((prev) => prev.filter((e) => e.id !== item.id));
-      if (form.id === item.id) setForm(emptyJournalForm());
+      if (form.id === item.id) closeEditor();
       onNotify('已删除该条日常记录');
     } catch (err) {
       if (err instanceof ApiError && err.isConflict) {
-        onNotify('该记录版本已变化（1409），已重新加载', 'warn');
+        onNotify('记录已在其他设备上更新，已刷新列表', 'warn');
         await loadEntries();
       } else if (err instanceof ApiError && !err.isUnauthorized) {
         onNotify(err.message, 'error');
@@ -176,7 +179,7 @@ export function JournalPage({ api, onNotify }: JournalPageProps) {
         md,
         'text/markdown;charset=utf-8',
       );
-      onNotify('已导出全量日常记录（防注入 Markdown）');
+      onNotify('已导出全部日常记录');
     } catch (err) {
       if (err instanceof StaleSessionError) return;
       if (err instanceof ApiError && !err.isUnauthorized) {
@@ -192,10 +195,13 @@ export function JournalPage({ api, onNotify }: JournalPageProps) {
       md,
       'text/markdown;charset=utf-8',
     );
-    onNotify(`已导出当前筛选结果（${filteredEntries.length} 条防注入 Markdown）`);
+    onNotify(`已导出当前筛选结果（${filteredEntries.length} 条记录）`);
   }
 
+  const moods = [...new Set([...PRESET_MOODS, ...entries.flatMap((item) => item.mood ? [item.mood] : [])])];
   const filteredEntries = entries.filter((item) => {
+    if ((fromDate && item.entryDate < fromDate) || (toDate && item.entryDate > toDate)) return false;
+    if (moodFilter && item.mood !== moodFilter) return false;
     if (!keyword.trim()) return true;
     const q = keyword.trim().toLowerCase();
     return (
@@ -214,7 +220,6 @@ export function JournalPage({ api, onNotify }: JournalPageProps) {
           draftValue: form.content.slice(0, 80),
           serverValue: conflictServer.content.slice(0, 80),
         },
-        { label: '版本', draftValue: `v${form.version ?? 0}`, serverValue: `v${conflictServer.version}` },
       ]
     : [];
 
@@ -225,19 +230,23 @@ export function JournalPage({ api, onNotify }: JournalPageProps) {
           <p class="eyebrow">随笔与复盘</p>
           <h1 class="page-title">日常记录</h1>
           <p class="page-subtitle">
-            记录每日想法与心境，支持按日期、心情检索并导出为 Markdown。
+            记录每日想法与心境，按日期或心情查找。
           </p>
         </div>
         <div class="header-actions">
+          <button type="button" class="btn btn-primary" onClick={() => {
+            setForm(emptyJournalForm());
+            setEditorOpen(true);
+          }} disabled={editorOpen}>新建记录</button>
           <button type="button" class="btn" onClick={handleFilteredExportMarkdown}>
-            导出当前筛选 .md
+            导出筛选结果
           </button>
           <button
             type="button"
-            class="btn btn-primary"
+            class="btn"
             onClick={() => void handleServerExportMarkdown()}
           >
-            导出全量 .md
+            导出全部记录
           </button>
         </div>
       </header>
@@ -248,20 +257,10 @@ export function JournalPage({ api, onNotify }: JournalPageProps) {
         </div>
       )}
 
-      <section class="paper-card stack-md">
+      {editorOpen && <section class="paper-card stack-md" aria-labelledby="journal-editor">
         <div class="row-between">
-          <h2 class="section-title">
-            {form.id === null ? '写一段日常记录' : `正在编辑记录（v${form.version ?? 0}）`}
-          </h2>
-          {form.id !== null && (
-            <button
-              type="button"
-              class="btn btn-sm btn-ghost"
-              onClick={() => setForm(emptyJournalForm())}
-            >
-              取消编辑
-            </button>
-          )}
+          <h2 id="journal-editor" class="section-title">{form.id === null ? '新建记录' : '编辑记录'}</h2>
+          <button type="button" class="btn btn-sm" disabled={saving} onClick={closeEditor}>取消</button>
         </div>
 
         <form class="stack-md" onSubmit={(evt) => void handleSubmit(evt)}>
@@ -279,17 +278,13 @@ export function JournalPage({ api, onNotify }: JournalPageProps) {
               />
             </label>
             <label class="field">
-              <span class="field-label">心情（≤ 24 字）</span>
-              <input
-                type="text"
-                class="input"
-                maxLength={24}
-                placeholder="平静 / 专注 / 愉悦…"
-                value={form.mood}
-                onInput={(evt) =>
-                  setForm({ ...form, mood: (evt.currentTarget as HTMLInputElement).value })
-                }
-              />
+              <span class="field-label">心情</span>
+              <select class="input" value={form.mood} onChange={(event) =>
+                setForm({ ...form, mood: event.currentTarget.value })}>
+                <option value="">暂不选择</option>
+                {[...new Set([...PRESET_MOODS, ...(form.mood ? [form.mood] : [])])].map((mood) =>
+                  <option key={mood} value={mood}>{mood}</option>)}
+              </select>
             </label>
             <label class="field">
               <span class="field-label">标签（逗号分隔，最多 8 个）</span>
@@ -305,24 +300,12 @@ export function JournalPage({ api, onNotify }: JournalPageProps) {
             </label>
           </div>
 
-          <div class="row-wrap">
-            {PRESET_MOODS.map((m) => (
-              <button
-                key={m}
-                type="button"
-                class={`btn btn-sm${form.mood === m ? ' btn-primary' : ''}`}
-                onClick={() => setForm({ ...form, mood: m })}
-              >
-                {m}
-              </button>
-            ))}
-          </div>
-
           <label class="field">
-            <span class="field-label">正文（纯文本存储，支持多行）</span>
+            <span class="field-label">正文</span>
             <textarea
               class="textarea"
               name="journalContent"
+              autoFocus
               required
               maxLength={10000}
               placeholder="记录今天的想法、进展或微小的收获…"
@@ -335,11 +318,11 @@ export function JournalPage({ api, onNotify }: JournalPageProps) {
 
           <div class="row-wrap">
             <button type="submit" class="btn btn-vermilion" disabled={saving}>
-              {saving ? '保存中…' : form.id === null ? '发布记录' : '保存修改'}
+              {saving ? '保存中…' : form.id === null ? '保存记录' : '保存修改'}
             </button>
           </div>
         </form>
-      </section>
+      </section>}
 
       <section class="paper-card-sunk stack-sm">
         <div class="grid-4">
@@ -363,13 +346,10 @@ export function JournalPage({ api, onNotify }: JournalPageProps) {
           </label>
           <label class="field">
             <span class="field-label">心情筛选</span>
-            <input
-              type="text"
-              class="input"
-              placeholder="精确心情，如 平静"
-              value={moodFilter}
-              onInput={(evt) => setMoodFilter((evt.currentTarget as HTMLInputElement).value)}
-            />
+            <select class="input" value={moodFilter} onChange={(event) => setMoodFilter(event.currentTarget.value)}>
+              <option value="">全部心情</option>
+              {moods.map((mood) => <option key={mood} value={mood}>{mood}</option>)}
+            </select>
           </label>
           <label class="field">
             <span class="field-label">关键词</span>
@@ -382,30 +362,24 @@ export function JournalPage({ api, onNotify }: JournalPageProps) {
             />
           </label>
         </div>
-        <div class="row-wrap">
-          <button type="button" class="btn btn-sm btn-primary" onClick={() => void loadEntries()}>
-            应用服务端筛选
-          </button>
-          <button
-            type="button"
-            class="btn btn-sm btn-ghost"
-            onClick={() => {
-              setFromDate('');
-              setToDate('');
-              setMoodFilter('');
-              setKeyword('');
-              void loadEntries({});
-            }}
-          >
-            重置筛选
-          </button>
-        </div>
+        {(fromDate || toDate || moodFilter || keyword) && (
+          <button type="button" class="btn btn-sm btn-ghost" onClick={() => {
+            setFromDate('');
+            setToDate('');
+            setMoodFilter('');
+            setKeyword('');
+          }}>重置筛选</button>
+        )}
       </section>
 
       {loading ? (
         <div class="paper-card muted">正在加载日常记录…</div>
       ) : filteredEntries.length === 0 ? (
-        <div class="paper-card empty-state">暂无符合条件的日常记录。</div>
+        <div class="paper-card empty-state stack-sm">
+          <p>{entries.length ? '没有符合条件的记录。' : '还没有日常记录。'}</p>
+          {entries.length === 0 && !editorOpen && <button type="button" class="btn btn-sm"
+            onClick={() => setEditorOpen(true)}>写下第一条记录</button>}
+        </div>
       ) : (
         <div class="ledger-list">
           {filteredEntries.map((item) => (
@@ -419,20 +393,22 @@ export function JournalPage({ api, onNotify }: JournalPageProps) {
                       #{t}
                     </span>
                   ))}
-                  <span class="faint mono">v{item.version}</span>
                 </div>
                 <div class="row-wrap">
                   <button
                     type="button"
                     class="btn btn-sm"
-                    onClick={() => setForm(fromJournalItem(item))}
+                    onClick={() => {
+                      setForm(fromJournalItem(item));
+                      setEditorOpen(true);
+                    }}
                   >
                     编辑
                   </button>
                   <button
                     type="button"
                     class="btn btn-sm btn-danger"
-                    onClick={() => void handleDelete(item)}
+                    onClick={() => setPendingDelete(item)}
                   >
                     删除
                   </button>
@@ -446,20 +422,26 @@ export function JournalPage({ api, onNotify }: JournalPageProps) {
 
       {conflictServer && (
         <ConflictModal
-          title="日常记录存在并发修改（1409）"
-          description="其他设备已更新此条记录，请选择加载服务端最新正文或基于最新版本号覆盖保存。"
+          title="这条记录已更新"
+          description="其他设备已更新这条记录。你可以查看最新内容，或保存这份草稿。"
           rows={conflictRows}
           busy={saving}
           onReloadServer={() => {
             setForm(fromJournalItem(conflictServer));
             setConflictServer(null);
-            onNotify('已加载服务端最新记录');
+            onNotify('已载入最新记录');
           }}
           onOverwriteWithLatest={() => {
             void handleSubmit(undefined, conflictServer.version);
           }}
           onCancel={() => setConflictServer(null)}
         />
+      )}
+      {pendingDelete && (
+        <DeleteDialog title={pendingDelete.entryDate + ' 的日常记录'} onClose={() => setPendingDelete(null)} onDelete={() => {
+          setPendingDelete(null);
+          void handleDelete(pendingDelete);
+        }} />
       )}
     </div>
   );

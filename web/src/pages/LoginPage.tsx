@@ -3,7 +3,6 @@ import type { ApiClient } from '../api/client';
 import { ApiError } from '../api/client';
 import { BrandMark } from '../components/Icons';
 import type { InkThemeMode } from '../utils/session';
-import { getOrCreateDeviceUid } from '../utils/session';
 
 export interface LoginPageProps {
   api: ApiClient;
@@ -24,10 +23,12 @@ export function LoginPage({
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
-  const deviceUid = getOrCreateDeviceUid();
+  const [showPassword, setShowPassword] = useState(false);
 
   async function handleSubmit(evt: Event) {
     evt.preventDefault();
+    setShowPassword(false);
+    if (submitting) return;
     const trimmedAccount = account.trim();
     if (!trimmedAccount) {
       setErrorText('请输入手机号或邮箱账号');
@@ -110,19 +111,33 @@ export function LoginPage({
             />
           </label>
 
-          <label class="field">
-            <span class="field-label">密码</span>
-            <input
-              type="password"
-              class="input"
-              name="password"
-              autoComplete="current-password"
-              placeholder="请输入登录密码"
-              value={password}
-              disabled={submitting}
-              onInput={(evt) => setPassword((evt.currentTarget as HTMLInputElement).value)}
-            />
-          </label>
+          <div class="field">
+            <label class="field-label" for="login-password">密码</label>
+            <div class="password-field">
+              <input
+                id="login-password"
+                type={showPassword ? 'text' : 'password'}
+                class="input"
+                name="password"
+                autoComplete="current-password"
+                placeholder="请输入登录密码"
+                value={password}
+                disabled={submitting}
+                onInput={(evt) => setPassword((evt.currentTarget as HTMLInputElement).value)}
+              />
+              <button type="button" class="password-toggle" aria-controls="login-password"
+                aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                disabled={submitting}
+                onClick={() => setShowPassword(!showPassword)}>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
+                  stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z" />
+                  <circle cx="12" cy="12" r="2.5" />
+                  {showPassword && <path d="m4 4 16 16" />}
+                </svg>
+              </button>
+            </div>
+          </div>
 
           <button type="submit" class="btn btn-primary btn-block" disabled={submitting}>
             {submitting ? '正在登录…' : '进入知序'}
@@ -133,7 +148,6 @@ export function LoginPage({
           <p class="login-footnote-text">
             此浏览器的登录凭据仅存于当前标签页，关闭标签页或退出登录即自动清除。
           </p>
-          <p class="login-footnote-code mono">会话编号 · {deviceUid}</p>
         </footer>
       </section>
     </div>

@@ -516,3 +516,84 @@ button:hover {
   clip: rect(0, 0, 0, 0);
   border: 0;
 }
+
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+.source-tabs { margin-bottom: 16px; }
+.source-tab {
+  display: inline-block;
+  padding: 4px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--paper-raised);
+  color: var(--indigo);
+  font-weight: 600;
+}
+
+.filter-group, .card-actions { flex-wrap: wrap; }
+.controls, .filter-group { max-width: 100%; }
+.search-input { min-width: min(240px, 100%); }
+.card-head { justify-content: flex-start; align-items: center; overflow-wrap: anywhere; }
+.card-subtitle { font-family: var(--font-sans); color: var(--ink-soft); }
+.card-desc {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.store-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 42px;
+  height: 42px;
+  border-radius: var(--radius-md);
+  color: var(--indigo);
+  background: var(--paper-sunk);
+  font-size: 24px;
+  line-height: 1;
+}
+.store-icon-focus { color: var(--vermilion); }
+.store-icon-tools { color: var(--jade); }
+.subscription-panel { margin: 24px 0 0; }
+.subscription-panel summary { cursor: pointer; font-weight: 600; }
+.subscription-panel[open] summary { margin-bottom: 16px; }
+
+.detail-dialog {
+  color: var(--ink);
+  background: var(--paper-raised);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
+  padding: 20px;
+  width: min(540px, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+}
+.detail-dialog::backdrop { background: rgba(14, 18, 16, 0.56); }
+.detail-dialog .meta-table, .detail-dialog .hash-row { margin-block: 12px; }
+.detail-dialog .hash-row { flex-wrap: wrap; }
+.detail-dialog .hash-code {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.detail-status { margin: 6px 0 0; color: var(--jade); font-size: 13px; }
+.detail-status:empty { display: none; }
+.clipboard-buffer {
+  position: fixed;
+  inset: 0 auto auto 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.toast { max-width: calc(100% - 40px); }
+
+@media (max-width: 520px) {
+  .page-shell { padding-inline: 16px; }
+  .controls, .search-input { width: 100%; }
+  .filter-btn { padding-inline: 8px; }
+  .card-actions { justify-content: flex-start; }
+}

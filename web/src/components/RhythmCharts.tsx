@@ -71,7 +71,7 @@ export function RhythmBarChart({
     <svg
       class="rhythm-chart-svg"
       viewBox={`0 0 ${width} ${height}`}
-      role="img"
+      role="group"
       aria-label={scale === 'week' ? '周执行节奏柱状图' : '月执行节奏柱状图'}
     >
       <line x1={padLeft} y1={padTop} x2={width - padRight} y2={padTop} class="chart-grid-line" />
@@ -116,7 +116,15 @@ export function RhythmBarChart({
         const isSelected = selectedDate === cell.date;
 
         return (
-          <g key={cell.date} onClick={() => onSelectDate(cell.date)}>
+          <g key={cell.date} class="chart-day" role="button" tabIndex={0}
+            aria-label={cell.date + '，完成 ' + cell.completed + ' 次，专注 ' + cell.focusMinutes + ' 分钟'}
+            aria-pressed={isSelected} onClick={() => onSelectDate(cell.date)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                onSelectDate(cell.date);
+              }
+            }}>
             {isSelected && (
               <rect
                 x={(cx - step / 2 + 1).toFixed(1)}

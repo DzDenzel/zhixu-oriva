@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { DeleteDialog } from '../components/Dialog';
 import type { ApiClient } from '../api/client';
 import { ApiError, StaleSessionError } from '../api/client';
 import { ConflictModal, type ConflictFieldRow } from '../components/ConflictModal';
@@ -46,6 +47,7 @@ export function PlansPage({ api, onNotify }: PlansPageProps) {
   const [errorText, setErrorText] = useState<string | null>(null);
 
   const [editing, setEditing] = useState<PlanFormState | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<PlanItem | null>(null);
   const [saving, setSaving] = useState(false);
 
   // 1409 乐观锁冲突状态
@@ -107,6 +109,10 @@ export function PlansPage({ api, onNotify }: PlansPageProps) {
     setSaving(true);
     try {
       const payload = buildPlanUpsertPayload(editing, mergeServerSnapshot ?? null);
+      if (!payload.startTime || !payload.endTime || payload.startTime === payload.endTime) {
+        onNotify('请填写起止时间，开始与结束时间须不同。', 'warn');
+        return;
+      }
       if (editing.id === null) {
         await api.createPlan(payload);
         if (!api.isGenerationCurrent(gen)) return;
@@ -135,7 +141,7 @@ export function PlansPage({ api, onNotify }: PlansPageProps) {
           }
         } catch (reloadErr) {
           if (reloadErr instanceof StaleSessionError) return;
-          onNotify('检测到 1409 版本冲突，请刷新后重试', 'warn');
+          onNotify('内容已在其他设备上更新，请刷新后重试', 'warn');
         }
       } else if (err instanceof ApiError && !err.isUnauthorized) {
         onNotify(err.message, 'error');
@@ -172,7 +178,7 @@ export function PlansPage({ api, onNotify }: PlansPageProps) {
     } catch (err) {
       if (err instanceof StaleSessionError) return;
       if (err instanceof ApiError && err.isConflict) {
-        onNotify('该计划版本已变更（1409），已刷新最新列表', 'warn');
+        onNotify('计划已在其他设备上更新，已刷新列表', 'warn');
         await loadPlans();
       } else if (err instanceof ApiError && !err.isUnauthorized) {
         onNotify(err.message, 'error');
@@ -288,7 +294,7 @@ export function PlansPage({ api, onNotify }: PlansPageProps) {
         } catch (reloadErr) {
           if (reloadErr instanceof StaleSessionError) return;
           if (!isStrategyRequestCurrent(gen, reqSeq, targetPlan.id)) return;
-          onNotify('策略版本冲突（1409），请重新打开', 'warn');
+          onNotify('设置已在其他设备上更新，请重新打开', 'warn');
         }
       } else if (err instanceof ApiError && !err.isUnauthorized) {
         onNotify(err.message, 'error');
@@ -305,7 +311,7 @@ export function PlansPage({ api, onNotify }: PlansPageProps) {
     if (filterScope === 'paused' && p.status !== 0) return false;
     if (keyword.trim()) {
       const q = keyword.trim().toLowerCase();
-      return p.name.toLowerCase().includes(q) || p.type.toLowerCase().includes(q);
+      return p.name.toLowerCase().includes(q) || resolvePlanTypeMeta(p.type, planTypes).label.toLowerCase().includes(q);
     }
     return true;
   });
@@ -319,18 +325,14 @@ export function PlansPage({ api, onNotify }: PlansPageProps) {
             draftValue: `${editing.startTime}–${editing.endTime}`,
             serverValue: `${formatTimeShort(conflictServer.startTime)}–${formatTimeShort(conflictServer.endTime)}`,
           },
-          { label: '类型', draftValue: editing.type, serverValue: conflictServer.type },
+          { label: '类型', draftValue: resolvePlanTypeMeta(editing.type, planTypes).label,
+            serverValue: resolvePlanTypeMeta(conflictServer.type, planTypes).label },
           {
             label: '重复规则',
             draftValue: editing.dirtyFields.has('repeatRule')
               ? formatRepeatRule(buildPlanUpsertPayload(editing).repeatRule)
-              : '（未修改，合并时保留服务端最新）',
+              : '（未修改，将保留最新内容）',
             serverValue: formatRepeatRule(conflictServer.repeatRule),
-          },
-          {
-            label: '版本号',
-            draftValue: `v${editing.version ?? 0}`,
-            serverValue: `v${conflictServer.version}`,
           },
         ]
       : [];
@@ -410,7 +412,9 @@ export function PlansPage({ api, onNotify }: PlansPageProps) {
         <div class="paper-card muted">正在加载计划列表…</div>
       ) : filtered.length === 0 ? (
         <div class="paper-card empty-state">
-          <p>当前筛选下暂无计划。</p>
+          <p>{plans.length ? '没有匹配的计划。' : '还没有计划。'}</p>
+          {plans.length === 0 && <button type="button" class="btn btn-sm"
+            onClick={() => setEditing(emptyPlanForm())}>新建第一项计划</button>}
         </div>
       ) : (
         <div class="ledger-list">
@@ -433,7 +437,6 @@ export function PlansPage({ api, onNotify }: PlansPageProps) {
                     {plan.remindAdvanceMin !== null && plan.remindAdvanceMin !== undefined
                       ? `提前 ${plan.remindAdvanceMin} 分钟提醒`
                       : '未设提前提醒'}{' '}
-                    · 版本 v{plan.version}
                   </div>
                 </div>
                 <div class="row-wrap">
@@ -461,7 +464,7 @@ export function PlansPage({ api, onNotify }: PlansPageProps) {
                   <button
                     type="button"
                     class="btn btn-sm btn-danger"
-                    onClick={() => void handleDeletePlan(plan)}
+                    onClick={() => setPendingDelete(plan)}
                   >
                     删除
                   </button>
@@ -477,7 +480,7 @@ export function PlansPage({ api, onNotify }: PlansPageProps) {
           <div class="modal-panel stack-md">
             <div class="row-between">
               <h2 id="plan-form-title" class="section-title">
-                {editing.id === null ? '新建计划' : `编辑计划（v${editing.version ?? 0}）`}
+                {editing.id === null ? '新建计划' : '编辑计划'}
               </h2>
               <button type="button" class="btn btn-sm btn-ghost" onClick={() => setEditing(null)}>
                 关闭
@@ -669,13 +672,13 @@ export function PlansPage({ api, onNotify }: PlansPageProps) {
       {editing && conflictServer && (
         <ConflictModal
           title={`「${conflictServer.name}」已在其他设备修改`}
-          description="提交的 baseVersion 与服务端最新版本不一致（1409）。选择「以我的草稿覆盖最新版本」时，系统将基于服务端最新快照仅合并您明确改动的字段，保留移动端未修改字段与自定义日期。"
+          description="这项计划已在其他设备上更新。继续保存草稿时，只更新你在这里改动的内容。"
           rows={conflictRows}
           busy={saving}
           onReloadServer={() => {
             setEditing(planFormFromItem(conflictServer));
             setConflictServer(null);
-            onNotify('已加载服务端最新计划版本');
+            onNotify('已载入最新计划');
           }}
           onOverwriteWithLatest={() => {
             void handleSavePlan(undefined, conflictServer);
@@ -731,16 +734,16 @@ export function PlansPage({ api, onNotify }: PlansPageProps) {
                     白名单应用：{(strategyConflict ?? strategyData)?.whitelistApps?.length ?? 0} 项
                   </div>
                   <div class="faint">
-                    保存或冲突重试时均会基于服务端最新快照原样透传移动端应用黑白名单，仅更新上述两个开关。
+                    这里只修改这两个开关。需要管理允许或限制的应用，请打开手机版知序。
                   </div>
                 </div>
 
                 {strategyConflict && (
                   <div class="notice notice-brass">
                     <div class="stack-sm">
-                      <strong>检测到策略版本冲突（1409）</strong>
+                      <strong>策略已在其他设备上更新</strong>
                       <span>
-                        服务端已更新至 v{strategyConflict.version}（免打扰：
+                        其他设备的设置（免打扰：
                         {strategyConflict.autoDnd ? '开' : '关'}，通知静默：
                         {strategyConflict.notifySilence ? '开' : '关'}，黑名单：
                         {strategyConflict.blacklistApps?.length ?? 0} 项，白名单：
@@ -764,7 +767,7 @@ export function PlansPage({ api, onNotify }: PlansPageProps) {
                           class="btn btn-sm btn-vermilion"
                           onClick={() => void saveStrategy(strategyConflict)}
                         >
-                          保留最新名单并基于 v{strategyConflict.version} 保存开关
+                          保留最新名单并保存开关
                         </button>
                       </div>
                     </div>
@@ -792,6 +795,12 @@ export function PlansPage({ api, onNotify }: PlansPageProps) {
             )}
           </div>
         </div>
+      )}
+      {pendingDelete && (
+        <DeleteDialog title={pendingDelete.name} onClose={() => setPendingDelete(null)} onDelete={() => {
+          setPendingDelete(null);
+          void handleDeletePlan(pendingDelete);
+        }} />
       )}
     </div>
   );
