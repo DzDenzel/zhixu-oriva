@@ -211,11 +211,27 @@ export interface RhythmPlanPerformance {
 export interface RhythmDistractionSource {
   appName: string;
   minutes: number;
+  seconds?: number;
+  count?: number;
+}
+
+export interface DistractionEvent {
+  appName: string;
+  packageName: string;
+  planId: number;
+  planName: string;
+  startedAt: string;
+  endedAt: string;
+  durationSec: number;
+  sourceLevel: string | null;
 }
 
 export interface RhythmDistraction {
   minutes7d: number;
   topSources: RhythmDistractionSource[];
+  seconds7d?: number;
+  eventCount7d?: number;
+  recentEvents?: DistractionEvent[];
 }
 
 export interface RhythmSummary {

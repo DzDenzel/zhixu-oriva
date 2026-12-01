@@ -79,6 +79,15 @@ export function formatMinutes(minutes: number): string {
   return `${h} 小时 ${m} 分`;
 }
 
+export function formatPreciseDuration(minutes: number, seconds?: number): string {
+  if (seconds !== undefined && Number.isInteger(seconds) && seconds > 0 && seconds < 600) {
+    if (seconds < 60) return `${seconds} 秒`;
+    const remainder = seconds % 60;
+    if (remainder > 0) return `${Math.floor(seconds / 60)} 分 ${remainder} 秒`;
+  }
+  return formatMinutes(minutes);
+}
+
 export function resolveStrictWeeklyDays(rule?: {
   weekdays?: unknown;
   days?: unknown;
@@ -489,9 +498,18 @@ export function buildZhixingBrief(
 }
 export function formatLocalDeviceTime(value: string | null, now = new Date()): string {
   if (!value) return '未知';
-  // The server can send a UTC LocalDateTime without its zone suffix.
+  // Older device responses omitted the UTC suffix. Explicit offsets are already absolute.
   const iso = value.trim().replace(' ', 'T');
   const date = new Date(/T.*(?:z|[+-]\d{2}:?\d{2})$/i.test(iso) ? iso : `${iso}Z`);
+  return formatLocalDateTime(date, now);
+}
+
+export function formatLocalEventTime(value: string, now = new Date()): string {
+  // Offset-less behavior timestamps are local wall time.
+  return formatLocalDateTime(new Date(value.trim().replace(' ', 'T')), now);
+}
+
+function formatLocalDateTime(date: Date, now: Date): string {
   if (Number.isNaN(date.getTime())) return '未知';
   const pad = (part: number) => String(part).padStart(2, '0');
   const day = date.toDateString() === now.toDateString() ? '今天'

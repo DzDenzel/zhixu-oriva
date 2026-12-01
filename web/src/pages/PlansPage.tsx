@@ -367,7 +367,7 @@ export function PlansPage({ api, onNotify }: PlansPageProps) {
         </div>
       )}
 
-      <div class="row-between">
+      <div class="plans-toolbar">
         <div class="segmented" role="tablist" aria-label="计划筛选">
           <button
             type="button"
@@ -400,7 +400,7 @@ export function PlansPage({ api, onNotify }: PlansPageProps) {
 
         <input
           type="search"
-          class="input"
+          class="input plans-search"
           aria-label="搜索计划"
           placeholder="按名称或类型筛选…"
           value={keyword}

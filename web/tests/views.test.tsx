@@ -8,9 +8,10 @@ import { JournalPage } from '../src/pages/JournalPage';
 import { LoginPage } from '../src/pages/LoginPage';
 import { PlansPage } from '../src/pages/PlansPage';
 import { PluginsPage } from '../src/pages/PluginsPage';
+import { RhythmPage } from '../src/pages/RhythmPage';
 import { SchedulesPage } from '../src/pages/SchedulesPage';
 import { TodayPage } from '../src/pages/TodayPage';
-import type { JournalItem, MeResponse, PlanItem, PluginCatalogDocument, ScheduleItem, StrategyItem, TodaySummary } from '../src/types';
+import type { JournalItem, MeResponse, PlanItem, PluginCatalogDocument, RhythmSummary, ScheduleItem, StrategyItem, TodaySummary } from '../src/types';
 import { SAMPLE_FORM_B_CATALOG } from '../src/utils/catalog';
 import {
   buildZhixingBrief,
@@ -1978,7 +1979,7 @@ describe('BUG-147 & CHANGE-068: cross-midnight plan status, official BrandMark S
     await flushUi();
     expect(container.textContent).toContain('0/1');
     expect(container.textContent).not.toContain('提前解锁');
-    expect(container.textContent).not.toContain('违规结束');
+    expect(container.textContent).not.toContain('分心记录');
     render(null, container);
 
     let resolveFirstToday!: (val: TodaySummary) => void;
@@ -2022,10 +2023,150 @@ describe('BUG-147 & CHANGE-068: cross-midnight plan status, official BrandMark S
       });
       await vi.advanceTimersByTimeAsync(20);
       expect(container.textContent).toContain('提前解锁4');
-      expect(container.textContent).not.toContain('违规结束');
+      expect(container.textContent).not.toContain('分心记录');
       expect(container.textContent).not.toContain('今日已达成');
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('v2.5 plans toolbar, today summary, and rhythm distractions', () => {
+  let container: HTMLDivElement;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.append(container);
+  });
+
+  afterEach(() => {
+    render(null, container);
+    container.remove();
+  });
+
+  it('puts the three plan tabs and search in the plans toolbar and filters by both', async () => {
+    const plan: PlanItem = {
+      id: 1, userId: 1, name: '晨间阅读', type: '阅读',
+      startTime: '08:00:00', endTime: '10:00:00', status: 1, version: 1,
+    };
+    const api = baseClientStub({
+      listPlans: vi.fn().mockResolvedValue([plan]),
+      pullSyncMetadata: vi.fn().mockResolvedValue(null),
+    });
+    render(<PlansPage api={api} onNotify={vi.fn()} />, container);
+    await flushUi();
+
+    const toolbar = container.querySelector('.plans-toolbar')!;
+    const tabs = toolbar.querySelectorAll<HTMLButtonElement>('.segmented [role="tab"]');
+    const search = toolbar.querySelector<HTMLInputElement>('input.plans-search[type="search"]')!;
+    expect(Array.from(tabs, (tab) => tab.textContent)).toEqual(['全部（1）', '启用中（1）', '已暂停（0）']);
+    expect(search.getAttribute('aria-label')).toBe('搜索计划');
+
+    tabs[2].click();
+    await flushUi();
+    expect(tabs[2].getAttribute('aria-selected')).toBe('true');
+    expect(container.textContent).toContain('没有匹配的计划');
+    tabs[1].click();
+    await flushUi();
+    expect(container.textContent).toContain('晨间阅读');
+    search.value = 'no match';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+    expect(container.textContent).toContain('没有匹配的计划');
+  });
+
+  it('requests today in the browser timezone and labels the positive distraction count', async () => {
+    const getToday = vi.fn().mockResolvedValue({
+      date: '2026-12-02', executions: [], violationCount: 2, unlockCount: 0,
+    });
+    const api = baseClientStub({
+      getToday,
+      listPlans: vi.fn().mockResolvedValue([]),
+      listSchedules: vi.fn().mockResolvedValue([]),
+      pullSyncMetadata: vi.fn().mockResolvedValue(null),
+    });
+    render(<TodayPage api={api} me={null} now={new Date(2026, 11, 2, 12)} />, container);
+    await flushUi();
+
+    expect(getToday).toHaveBeenCalledExactlyOnceWith(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+    expect(container.querySelector('.reading-label')?.textContent).toBe('分心记录');
+    expect(container.querySelector('.reading-value')?.textContent).toBe('2');
+    expect(container.textContent).not.toContain('违规结束');
+  });
+
+  const summary: RhythmSummary = {
+    headline: '我的统计', streakDays: 0,
+    completionRate7d: { completed: 0, total: 0 }, completionRatePrev7d: { completed: 0, total: 0 },
+    focusMinutes30d: 0, focusMinutesPrev30d: 0, earlyEnds30d: 0, earlyEndsPrev30d: 0,
+    days: [], plans: [], distraction: null, source: 'server',
+  };
+
+  it('shows sub-minute totals, treats names as text, and expands and collapses recent events', async () => {
+    const event = {
+      appName: '<img src=x>', packageName: 'com.example.reader', planId: 1, planName: '晨间阅读',
+      startedAt: '2026-12-02T12:00:00', endedAt: '2026-12-02T12:00:15',
+      durationSec: 15, sourceLevel: 'ACCESSIBILITY',
+    };
+    const api = baseClientStub({
+      getRhythm: vi.fn().mockResolvedValue({
+        ...summary,
+        distraction: {
+          minutes7d: 0, seconds7d: 43, eventCount7d: 2,
+          topSources: [{ appName: event.appName, minutes: 0, seconds: 43, count: 2 }],
+          recentEvents: [event, {
+            ...event, startedAt: '2026-12-01T11:00:00', endedAt: '2026-12-01T11:00:28',
+            durationSec: 28, sourceLevel: 'USAGE_STATS_APPROXIMATE',
+          }],
+        },
+      }),
+      pullSyncMetadata: vi.fn().mockResolvedValue(null),
+    });
+    render(<RhythmPage api={api} onNotify={vi.fn()} />, container);
+    await flushUi();
+
+    const card = container.querySelector('.ink-block')!;
+    const toggle = card.querySelector<HTMLButtonElement>('.distraction-toggle')!;
+    expect(card.querySelector('.numeral')?.textContent).toBe('43 秒');
+    expect(card.querySelector('.distraction-count')?.textContent).toBe('共 2 次');
+    expect(card.querySelector('.distraction-row')?.textContent).toContain('2 次43 秒');
+    expect(card.textContent).toContain('不采集聊天或屏幕内容');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent).toBe('最近分心明细（展开）');
+    expect(card.querySelector('.distraction-events')).toBeNull();
+
+    toggle.click();
+    await flushUi();
+    const events = card.querySelectorAll('.distraction-events li');
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(toggle.textContent).toBe('最近分心明细（收起）');
+    expect(events).toHaveLength(2);
+    expect(events[0].querySelector('time')?.textContent).toMatch(/12:00$/);
+    expect(events[0].textContent).toContain('<img src=x>');
+    expect(events[0].textContent).toContain('在「晨间阅读」期间');
+    expect(events[0].textContent).toContain('15 秒 · 无障碍观测');
+    expect(events[1].textContent).toContain('28 秒 · 系统使用统计');
+    expect(card.querySelector('img')).toBeNull();
+
+    toggle.click();
+    await flushUi();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(card.querySelector('.distraction-events')).toBeNull();
+  });
+
+  it('renders old rhythm responses with minute totals and no detail toggle or count', async () => {
+    const api = baseClientStub({
+      getRhythm: vi.fn().mockResolvedValue({
+        ...summary,
+        distraction: { minutes7d: 12, topSources: [{ appName: '浏览器', minutes: 12 }] },
+      }),
+      pullSyncMetadata: vi.fn().mockResolvedValue(null),
+    });
+    render(<RhythmPage api={api} onNotify={vi.fn()} />, container);
+    await flushUi();
+
+    const card = container.querySelector('.ink-block')!;
+    expect(card.querySelector('.numeral')?.textContent).toBe('12 分钟');
+    expect(card.querySelector('.distraction-row .mono')?.textContent).toBe('12 分钟');
+    expect(card.querySelector('.distraction-count, .distraction-toggle')).toBeNull();
   });
 });

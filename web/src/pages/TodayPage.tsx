@@ -49,9 +49,10 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
       setClockNow(snapshotNow);
     }
     loadedDateRef.current = todayIsoDate(snapshotNow);
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
     try {
       const [todayData, planList, scheduleList, syncMeta] = await Promise.all([
-        api.getToday(),
+        api.getToday(tz),
         api.listPlans(),
         api.listSchedules(),
         api.pullSyncMetadata().catch(() => null),
@@ -189,7 +190,7 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
               )}
               {violationCount > 0 && (
                 <div class="reading-item">
-                  <span class="reading-label">违规结束</span>
+                  <span class="reading-label">分心记录</span>
                   <span class="numeral reading-value is-crimson">{violationCount}</span>
                 </div>
               )}
