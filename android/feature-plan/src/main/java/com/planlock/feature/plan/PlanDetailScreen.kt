@@ -68,6 +68,8 @@ import com.planlock.design.InkTone
 import com.planlock.design.PageAtmosphere
 import com.planlock.design.planLockAtmosphere
 import com.planlock.app.api.ApiClient
+import com.planlock.app.api.PlanTypeDefinition
+import com.planlock.app.api.PlanTypes
 import com.planlock.app.api.planLockPreferences
 import com.planlock.app.engine.executionHaptic
 import com.planlock.app.record.RecordStore
@@ -101,6 +103,7 @@ fun PlanDetailScreen(planId: Long, onEdit: () -> Unit = {}, onBack: () -> Unit =
     var plan by remember { mutableStateOf<PlanSnapshotEntity?>(null) }
     var strategy by remember { mutableStateOf<StrategySnapshotEntity?>(null) }
     var executionHistory by remember { mutableStateOf<List<com.planlock.app.record.entity.ExecutionHistoryEntity>>(emptyList()) }
+    var customTypes by remember { mutableStateOf<List<PlanTypeDefinition>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var showDelete by remember { mutableStateOf(false) }
     var pendingAction by remember { mutableStateOf<PendingPlanAction?>(null) }
@@ -126,9 +129,11 @@ fun PlanDetailScreen(planId: Long, onEdit: () -> Unit = {}, onBack: () -> Unit =
         val loadedPlan = owned.plan(planId)
         val loadedStrategy = owned.strategy(planId)
         val loadedHistory = owned.executionHistoryForDates(fromDate, throughDate)
+        val loadedTypes = owned.planTypes()
         plan = loadedPlan
         strategy = loadedStrategy
         executionHistory = loadedHistory
+        customTypes = loadedTypes
         loading = false
     }
 
@@ -243,7 +248,7 @@ fun PlanDetailScreen(planId: Long, onEdit: () -> Unit = {}, onBack: () -> Unit =
                             )
                         } else {
                             Column {
-                            PlanCard(value.toCardData(currentState), onClick = onEdit, sharedKey = "plan-${value.id}")
+                            PlanCard(value.toCardData(currentState, customTypes), onClick = onEdit, sharedKey = "plan-${value.id}")
                             // §7.9（v4.6）：今天这一次已完成 / 已结束时，卡片下补一行下一次时间；没有下一次则不显示
                             if (currentState == PlanVisualState.TODAY_DONE || currentState == PlanVisualState.TODAY_ENDED) {
                                 nextOccurrenceLabel(nextRepeatOccurrence(value, clock), clock)?.let { next ->
@@ -254,7 +259,7 @@ fun PlanDetailScreen(planId: Long, onEdit: () -> Unit = {}, onBack: () -> Unit =
                             }
                         }
                     }
-                    item { DetailSection("基本信息", latin = "PROFILE", rows =  listOf("类型" to value.type, "重复" to repeatLabel(value.repeatRule), "提醒" to (value.remindAdvanceMin?.let {
+                    item { DetailSection("基本信息", latin = "PROFILE", rows =  listOf("类型" to PlanTypes.label(value.type, customTypes), "重复" to repeatLabel(value.repeatRule), "提醒" to (value.remindAdvanceMin?.let {
                         "提前 $it 分钟" + when {
                             reminderCapabilities[com.planlock.app.security.Capability.NOTIFICATIONS] != true -> " · 通知未授权"
                             reminderCapabilities[com.planlock.app.security.Capability.EXACT_ALARM] != true -> " · 提醒可能延迟"
@@ -265,8 +270,16 @@ fun PlanDetailScreen(planId: Long, onEdit: () -> Unit = {}, onBack: () -> Unit =
                     if (contributions.isNotEmpty()) item {
                         PluginContributionContent(contributions, granted,
                             onAction = { bound, action ->
-                                if (action.input == ContributionActionInput.APPLICATION_SINGLE) applicationAction = bound to action
-                                else runContribution(bound, action)
+                                if (action.input == ContributionActionInput.APPLICATION_SINGLE) {
+                                    val until = plan?.let { PlanTime.activeUntilMillis(it, Calendar.getInstance()) } ?: 0L
+                                    if (until == 0L) {
+                                        scope.launch { snackbar.showSnackbar("当前计划未在执行，此操作仅在执行期间可用") }
+                                    } else {
+                                        applicationAction = bound to action
+                                    }
+                                } else {
+                                    runContribution(bound, action)
+                                }
                             },
                             onRequest = { bound, request ->
                                 PluginRuntimeRegistry.plugins.value.firstOrNull { it.manifest.id == bound.pluginId }

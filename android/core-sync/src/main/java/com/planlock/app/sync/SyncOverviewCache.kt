@@ -23,6 +23,9 @@ data class SyncOverview(
     val deviceCount: Int? = null,
     val devices: List<DeviceDto>? = null,
     val updatedAtEpochMs: Long? = null,
+    val accountLabel: String? = null,
+    val instanceLabel: String? = null,
+    val deploymentEnabled: Boolean? = null,
 ) {
     fun stats(period: String): StatsResponse? = statsByPeriod[period] ?: stats.takeIf { period == "week" }
 }

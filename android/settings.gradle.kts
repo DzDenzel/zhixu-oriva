@@ -36,7 +36,6 @@ include(
     ":core-sync",
     ":core-design",
     ":core-plugin",
-    ":plugin-force-blocker",
     ":feature-plan",
     ":feature-guide",
     ":feature-stats",

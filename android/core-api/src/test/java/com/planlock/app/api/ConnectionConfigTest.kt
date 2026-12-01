@@ -46,4 +46,56 @@ class ConnectionConfigTest {
             assertEquals(BuildConfig.API_BASE_URL, ConnectionConfig.initial?.apiBaseUrl)
         }
     }
+
+    @Test fun parsesPlainUrlsAndDeepLinksWithLanAndHttpsGuards() {
+        val lanPlain = ConnectionConfig.parseUserInput("192.168.1.5:18080")
+        assertEquals("http://192.168.1.5:18080/api/v1/", lanPlain.apiBaseUrl)
+        assertEquals("http://192.168.1.5:18080/api/v1/plugins/catalog/", lanPlain.pluginsCatalogUrl)
+        assertTrue(lanPlain.lanAllowed)
+        assertEquals("我的知序", lanPlain.instanceLabel)
+
+        val lanWithScheme = ConnectionConfig.decode("http://192.168.1.5:18080/api/v1")
+        assertEquals("http://192.168.1.5:18080/api/v1/", lanWithScheme.apiBaseUrl)
+        assertTrue(lanWithScheme.lanAllowed)
+
+        val publicDomain = ConnectionConfig.parseUserInput("oriva.example.com")
+        assertEquals("https://oriva.example.com/api/v1/", publicDomain.apiBaseUrl)
+        assertEquals("https://oriva.example.com/api/v1/plugins/catalog/", publicDomain.pluginsCatalogUrl)
+        assertFalse(publicDomain.lanAllowed)
+
+        val publicHttps = ConnectionConfig.decode("https://oriva.example.com/api/v1/")
+        assertEquals("https://oriva.example.com/api/v1/", publicHttps.apiBaseUrl)
+        assertFalse(publicHttps.lanAllowed)
+
+        val deepLink = ConnectionConfig.parseUserInput(
+            "oriva://connect?url=http%3A%2F%2F192.168.1.5%3A18080&name=%E5%B0%8F%E5%AE%B6%E7%A9%BA%E9%97%B4"
+        )
+        assertEquals("小家空间", deepLink.instanceLabel)
+        assertEquals("http://192.168.1.5:18080/api/v1/", deepLink.apiBaseUrl)
+        assertEquals("http://192.168.1.5:18080/api/v1/plugins/catalog/", deepLink.pluginsCatalogUrl)
+        assertTrue(deepLink.lanAllowed)
+
+        val aliasDeepLink = ConnectionConfig.decode("oriva://connect?u=https%3A%2F%2Foriva.example.com&n=Cloud")
+        assertEquals("Cloud", aliasDeepLink.instanceLabel)
+        assertEquals("https://oriva.example.com/api/v1/", aliasDeepLink.apiBaseUrl)
+        assertFalse(aliasDeepLink.lanAllowed)
+
+        listOf(
+            "http://oriva.example.com",
+            "https://user:DO_NOT_ECHO@oriva.example.com",
+            "https://oriva.example.com/?token=DO_NOT_ECHO",
+            "oriva://connect?url=http%3A%2F%2Foriva.example.com",
+            "oriva://connect?url=https%3A%2F%2Foriva.example.com&token=DO_NOT_ECHO",
+            "oriva://other?url=https%3A%2F%2Foriva.example.com",
+            "javascript:alert(1)",
+            "",
+        ).forEach { bad ->
+            try {
+                ConnectionConfig.parseUserInput(bad)
+                fail("Accepted invalid input: $bad")
+            } catch (e: IllegalArgumentException) {
+                assertFalse(e.message.orEmpty().contains("DO_NOT_ECHO"))
+            }
+        }
+    }
 }

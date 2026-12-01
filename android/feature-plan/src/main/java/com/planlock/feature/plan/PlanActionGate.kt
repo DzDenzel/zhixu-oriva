@@ -24,7 +24,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
@@ -283,6 +291,7 @@ fun PlanActionDialogHost(
         return
     }
     var password by remember(pending) { mutableStateOf("") }
+    var showPassword by remember(pending) { mutableStateOf(false) }
     var error by remember(pending) { mutableStateOf<String?>(null) }
     var submitting by remember(pending) { mutableStateOf(false) }
 
@@ -294,9 +303,18 @@ fun PlanActionDialogHost(
                 Text("执行时段内${current.action.label}计划需要备用密码。")
                 OutlinedTextField(
                     value = password,
-                    onValueChange = { password = it; error = null },
+                    onValueChange = { if (it.length <= 16) { password = it; error = null } },
                     label = { Text(if (current.setupRequired) "设置 4–16 位备用密码" else "备用密码") },
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            Icon(
+                                if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (showPassword) "隐藏密码" else "显示密码",
+                            )
+                        }
+                    },
                     singleLine = true,
                 )
                 error?.let { Text(it) }

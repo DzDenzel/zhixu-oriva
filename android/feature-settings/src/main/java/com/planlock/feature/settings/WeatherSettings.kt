@@ -222,22 +222,45 @@ internal fun WeatherCitySearchPage(
     search: suspend (String) -> List<WeatherLocation>,
     onDismiss: () -> Unit,
     onSelect: (WeatherLocation) -> Unit,
+    searchResult: (suspend (String) -> Result<List<WeatherLocation>>)? = null,
 ) {
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<WeatherLocation>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var searched by remember { mutableStateOf(false) }
+    var searchError by remember { mutableStateOf<String?>(null) }
+    var retryTick by remember { mutableStateOf(0) }
     var hotBusy by remember { mutableStateOf<String?>(null) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    LaunchedEffect(query) {
-        if (query.isBlank()) { results = emptyList(); searched = false; loading = false; return@LaunchedEffect }
+    LaunchedEffect(query, retryTick) {
+        if (query.isBlank()) {
+            results = emptyList()
+            searched = false
+            searchError = null
+            loading = false
+            return@LaunchedEffect
+        }
         delay(350)
         loading = true
-        results = try { search(query.trim()) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+        searchError = null
+        val outcome = try {
+            searchResult?.invoke(query.trim()) ?: Result.success(search(query.trim()))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+        outcome.onSuccess { list ->
+            results = list
+            searched = true
+        }.onFailure {
+            results = emptyList()
+            searched = false
+            searchError = "无法连接天气服务，请检查网络后重试"
+        }
         loading = false
-        searched = true
     }
     com.planlock.design.InkFullScreenPage(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars).imePadding()) {
@@ -266,9 +289,23 @@ internal fun WeatherCitySearchPage(
                             onClick = {
                                 if (hotBusy == null) scope.launch {
                                     hotBusy = city
-                                    val hit = runCatching { search(city).firstOrNull() }.getOrNull()
+                                    val outcome = try {
+                                        searchResult?.invoke(city) ?: Result.success(search(city))
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        Result.failure(e)
+                                    }
                                     hotBusy = null
-                                    if (hit != null) onSelect(hit) else { query = city }
+                                    val hit = outcome.getOrNull()?.firstOrNull()
+                                    if (hit != null) {
+                                        onSelect(hit)
+                                    } else if (outcome.isFailure) {
+                                        searchError = "无法连接天气服务，请检查网络后重试"
+                                        query = city
+                                    } else {
+                                        query = city
+                                    }
                                 }
                             },
                             shape = RoundedCornerShape(999.dp),
@@ -283,7 +320,16 @@ internal fun WeatherCitySearchPage(
                 }
             } else {
                 LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
-                    if (searched && !loading && results.isEmpty()) item {
+                    if (!loading && searchError != null) item {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(searchError.orEmpty(), style = InkText.caption, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { retryTick++ }) { Text("重试") }
+                        }
+                    } else if (searched && !loading && results.isEmpty()) item {
                         Text("没有找到「${query.trim()}」，换个写法试试", style = InkText.caption, color = InkTone.soft,
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp))
                     }

@@ -25,8 +25,13 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -43,18 +48,22 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.edit
 import com.planlock.app.api.ApiClient
+import com.planlock.app.api.ConnectionProbe
+import com.planlock.app.api.ConnectionStore
 import com.planlock.app.api.LoginAttemptGuard
 import com.planlock.app.api.PlanLockPreferenceKeys
 import com.planlock.app.api.TokenStore
 import com.planlock.app.api.WeatherClient
 import com.planlock.app.api.WeatherLocation
 import com.planlock.app.api.WeatherStore
+import com.planlock.app.api.currentAndroidDeviceName
 import com.planlock.app.api.dto.BackupPasswordResetRequest
 import com.planlock.app.api.dto.BackupPasswordSetRequest
 import com.planlock.app.api.dto.DeviceDto
 import com.planlock.app.api.dto.LoginRequest
 import com.planlock.app.api.dto.SendCodeRequest
 import com.planlock.app.api.planLockPreferences
+import com.planlock.core.api.BuildConfig
 import com.planlock.app.security.BackupPasswordStore
 import com.planlock.app.sync.AppSync
 import com.planlock.design.ChoiceChips
@@ -87,31 +96,55 @@ fun SettingsDetailScreen(
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
     onBack: () -> Unit,
+    autoOpenLogin: Boolean = false,
 ) {
     val context = LocalContext.current
     val api = remember { ApiClient.create() }
     val sync = remember { AppSync.get(context) }
     val syncState by sync.coordinator.state.collectAsState()
+    val connection by ConnectionStore.state.collectAsState()
     val passwordStore = remember { BackupPasswordStore(context.planLockPreferences) }
     val weatherStore = remember { WeatherStore(context.planLockPreferences) }
     val weatherClient = remember { WeatherClient() }
     val scope = rememberCoroutineScope()
     var devices by remember { mutableStateOf<List<DeviceDto>>(emptyList()) }
     var loadingDevices by remember { mutableStateOf(true) }
+    var accountLabel by remember { mutableStateOf<String?>(null) }
+    var serverInstanceLabel by remember { mutableStateOf<String?>(null) }
+    var serverDeploymentEnabled by remember { mutableStateOf<Boolean?>(null) }
+    var healthSelfHosted by remember { mutableStateOf<Boolean?>(null) }
     var dialog by remember { mutableStateOf<Dialog?>(null) }
     var dialogError by remember { mutableStateOf<String?>(null) }
+    var passwordSubmitting by remember { mutableStateOf(false) }
     val loginAttempts = remember { LoginAttemptGuard() }
     val loginSubmitting by loginAttempts.submitting.collectAsState()
     var loginJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    LaunchedEffect(dialog) { dialogError = null }
+    LaunchedEffect(dialog) { dialogError = null; passwordSubmitting = false }
     val snackbar = remember { SnackbarHostState() }
     var deviceReadError by remember { mutableStateOf<String?>(null) }
     var preferencesReadError by remember { mutableStateOf<String?>(null) }
     fun feedback(text: String) { scope.launch { snackbar.showSnackbar(text) } }
     val authState by TokenStore.state.collectAsState()
-    val accountUi = accountPresentation(authState)
+    val effectiveInstanceLabel = serverInstanceLabel ?: connection.config?.instanceLabel
+    val accountUi = accountPresentation(authState, accountLabel, effectiveInstanceLabel)
+    val isSelfHosted = serverDeploymentEnabled ?: healthSelfHosted ?: (connection.config != null && !BuildConfig.USE_MOCK)
     LaunchedEffect(Unit) {
         while (true) { TokenStore.refreshLocalValidity(); delay(1_000) }
+    }
+    LaunchedEffect(domain, autoOpenLogin, authState.session.signedIn) {
+        if (domain == SettingsDomain.ACCOUNT && autoOpenLogin && !authState.session.signedIn && dialog == null) {
+            dialog = Dialog.LOGIN
+        }
+    }
+    LaunchedEffect(connection.config) {
+        val cfg = connection.config
+        if (cfg != null && (domain == SettingsDomain.ACCOUNT || domain == SettingsDomain.SECURITY)) {
+            val health = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ConnectionProbe.probeHealth(cfg) }
+            if (health.reachable) {
+                healthSelfHosted = health.deploymentEnabled ?: health.initialized
+                health.instanceLabel?.let { serverInstanceLabel = it }
+            }
+        }
     }
     var actionGateEnabled by remember { mutableStateOf(false) }
     var weatherLocation by remember { mutableStateOf<WeatherLocation?>(null) }
@@ -123,17 +156,23 @@ fun SettingsDetailScreen(
         if (domain == SettingsDomain.APPEARANCE && weatherLocation == null) runCatching { com.planlock.app.api.SystemLocationProvider.get(context).resolve() }
     }
     var hasPassword by remember { mutableStateOf<Boolean?>(null) }
+    var securityQuestion by remember { mutableStateOf<String?>(null) }
     // 设备只在「已登录且未退出」时可管理；退出后不展示上一个账号残留的设备快照（v4.1）。
     val canManageDevices = settingsDevicesManageable(authState)
 
     suspend fun loadDevices() {
         loadingDevices = true
         if (!settingsDevicesManageable(TokenStore.state.value)) {
-            devices = emptyList(); deviceReadError = null; loadingDevices = false
+            devices = emptyList(); accountLabel = null; serverInstanceLabel = null; serverDeploymentEnabled = null
+            deviceReadError = null; loadingDevices = false
             return
         }
         try {
-            devices = sync.cache.read(TokenStore.userId).devices.orEmpty()
+            val cached = sync.cache.read(TokenStore.userId)
+            devices = cached.devices.orEmpty()
+            accountLabel = cached.accountLabel
+            serverInstanceLabel = cached.instanceLabel
+            serverDeploymentEnabled = cached.deploymentEnabled
             deviceReadError = null
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { deviceReadError = "本机设备快照读取失败，可重试同步" }
@@ -143,6 +182,7 @@ fun SettingsDetailScreen(
         loadDevices()
         weatherLocation = weatherStore.location()
         hasPassword = runCatching { passwordStore.hasPassword() }.getOrDefault(false)
+        securityQuestion = runCatching { passwordStore.securityQuestion() }.getOrNull()
     }
     LaunchedEffect(context) {
         try {
@@ -172,6 +212,7 @@ fun SettingsDetailScreen(
             Dialog.LOGIN -> LoginDialog(
                 error = dialogError,
                 submitting = loginSubmitting,
+                isSelfHosted = isSelfHosted,
                 onDismiss = { loginAttempts.invalidate(); loginJob?.cancel(); dialog = null },
                 sendCode = { account ->
                     runCatching {
@@ -194,7 +235,7 @@ fun SettingsDetailScreen(
                                         password = credential.takeUnless { useCode },
                                         code = credential.takeIf { useCode },
                                         deviceUid = deviceUid,
-                                        deviceName = "Android",
+                                        deviceName = currentAndroidDeviceName(),
                                         platform = "android"
                                     )
                                 )
@@ -205,6 +246,7 @@ fun SettingsDetailScreen(
                                 try {
                                     if (!loginAttempts.isCurrent(attempt)) throw CancellationException("登录操作已取消")
                                     val merged = sync.commitLogin(auth, loginConnection)
+                                    accountLabel = account
                                     feedback(if (merged != null) "登录成功，已合并 $merged 条本机内容" else "登录成功")
                                 } catch (e: CancellationException) { throw e }
                                 catch (_: Exception) {
@@ -222,29 +264,64 @@ fun SettingsDetailScreen(
                 }
             )
             Dialog.SET_PASSWORD -> SetPasswordDialog(
+                submitting = passwordSubmitting,
                 error = dialogError,
-                onDismiss = { dialog = null },
+                onDismiss = { if (!passwordSubmitting) dialog = null },
                 onSubmit = { password, question, answer ->
+                    if (passwordSubmitting) return@SetPasswordDialog
+                    passwordSubmitting = true
+                    dialogError = null
                     scope.launch {
-                        val ok = runCatching { api.setBackupPassword(BackupPasswordSetRequest(password, question, answer)).code == 0 }.getOrDefault(false)
-                        if (ok) passwordStore.set(password)
-                        if (ok) hasPassword = true
-                        if (ok) feedback("备用密码已设置") else dialogError = "设置失败，请检查输入或网络"
-                        if (ok) dialog = null
+                        try {
+                            val response = runCatching { api.setBackupPassword(BackupPasswordSetRequest(password, question, answer)) }.getOrNull()
+                            if (response?.code == 0) {
+                                passwordStore.set(password)
+                                passwordStore.saveSecurityQuestion(question)
+                                securityQuestion = question?.trim()?.takeIf { it.isNotEmpty() }
+                                hasPassword = true
+                                feedback("备用密码已设置")
+                                dialog = null
+                            } else {
+                                dialogError = response?.message?.takeIf { it.isNotBlank() } ?: "设置失败，请检查输入或网络"
+                            }
+                        } finally {
+                            passwordSubmitting = false
+                        }
                     }
                 }
             )
             Dialog.RESET_PASSWORD -> ResetPasswordDialog(
+                submitting = passwordSubmitting,
+                isSelfHosted = isSelfHosted,
+                securityQuestion = securityQuestion,
                 error = dialogError,
-                onDismiss = { dialog = null },
+                onDismiss = { if (!passwordSubmitting) dialog = null },
                 onSubmit = { account, credential, useCode, password ->
+                    if (passwordSubmitting) return@ResetPasswordDialog
+                    passwordSubmitting = true
+                    dialogError = null
                     scope.launch {
-                        val request = BackupPasswordResetRequest(account, code = credential.takeIf { useCode }, securityAnswer = credential.takeUnless { useCode }, newBackupPassword = password)
-                        val ok = runCatching { api.resetBackupPassword(request).code == 0 }.getOrDefault(false)
-                        if (ok) passwordStore.set(password)
-                        if (ok) hasPassword = true
-                        if (ok) feedback("备用密码已重置") else dialogError = "重置失败，请检查验证码或密保答案"
-                        if (ok) dialog = null
+                        try {
+                            val effectiveUseCode = useCode && !isSelfHosted
+                            val request = BackupPasswordResetRequest(
+                                account,
+                                code = credential.takeIf { effectiveUseCode },
+                                securityAnswer = credential.takeUnless { effectiveUseCode },
+                                newBackupPassword = password,
+                            )
+                            val response = runCatching { api.resetBackupPassword(request) }.getOrNull()
+                            if (response?.code == 0) {
+                                passwordStore.set(password)
+                                hasPassword = true
+                                feedback("备用密码已重置")
+                                dialog = null
+                            } else {
+                                dialogError = response?.message?.takeIf { it.isNotBlank() }
+                                    ?: if (isSelfHosted) "重置失败，请检查账号、密保答案或网络" else "重置失败，请检查验证码或密保答案"
+                            }
+                        } finally {
+                            passwordSubmitting = false
+                        }
                     }
                 }
             )
@@ -261,6 +338,7 @@ fun SettingsDetailScreen(
                         dialog = null
                     }
                 },
+                searchResult = weatherClient::searchCitiesResult,
             )
         }
     }
@@ -400,15 +478,30 @@ fun SettingsDetailScreen(
                     }
                 }
                 SettingsDomain.ACCOUNT -> {
-                    if (accountUi.loginLabel.isNotEmpty() || accountUi.showSignOut) item {
+                    val showAccountIdentity = authState.session.signedIn && !authState.signedOut
+                    if (showAccountIdentity || accountUi.loginLabel.isNotEmpty() || accountUi.showSignOut) item {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             SettingsCaption("账号")
                             SettingsGroup {
-                                if (accountUi.loginLabel.isNotEmpty()) {
-                                    SettingsItem(accountUi.loginLabel, "手机号或邮箱，密码或验证码", onClick = { dialog = Dialog.LOGIN })
+                                var rendered = false
+                                if (showAccountIdentity) {
+                                    SettingsItem(
+                                        title = accountLabel?.takeIf { it.isNotBlank() } ?: "已登录账号",
+                                        detail = effectiveInstanceLabel?.takeIf { it.isNotBlank() }?.let { "所属空间：$it" } ?: "已连接云端同步",
+                                    )
+                                    rendered = true
                                 }
-                                if (accountUi.loginLabel.isNotEmpty() && accountUi.showSignOut) SettingsDivider(inset = 14.dp)
+                                if (accountUi.loginLabel.isNotEmpty()) {
+                                    if (rendered) SettingsDivider(inset = 14.dp)
+                                    SettingsItem(
+                                        accountUi.loginLabel,
+                                        if (isSelfHosted) "手机号或邮箱与登录密码" else "手机号或邮箱，密码或验证码",
+                                        onClick = { dialog = Dialog.LOGIN },
+                                    )
+                                    rendered = true
+                                }
                                 if (accountUi.showSignOut) {
+                                    if (rendered) SettingsDivider(inset = 14.dp)
                                     SettingsItem("退出登录", "本地计划与记录会保留", titleColor = MaterialTheme.colorScheme.error, onClick = {
                                         loginAttempts.invalidate()
                                         loginJob?.cancel()
@@ -479,14 +572,15 @@ fun SettingsDetailScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             SettingsCaption("密码")
                             SettingsGroup {
+                                val resetDetail = if (isSelfHosted) "通过密保问题重置" else "通过验证码或密保问题重置"
                                 if (hasPassword == true) {
                                     SettingsItem("修改备用密码", "设置一个新的 4–16 位密码", onClick = { dialog = Dialog.SET_PASSWORD })
                                     SettingsDivider(inset = 14.dp)
-                                    SettingsItem("忘记密码", "通过验证码或密保问题重置", onClick = { dialog = Dialog.RESET_PASSWORD })
+                                    SettingsItem("忘记密码", resetDetail, onClick = { dialog = Dialog.RESET_PASSWORD })
                                 } else {
                                     SettingsItem("设置备用密码", "4–16 位，用于敏感操作确认", onClick = { dialog = Dialog.SET_PASSWORD })
                                     SettingsDivider(inset = 14.dp)
-                                    SettingsItem("已在其他设备设置过", "通过验证码或密保问题重置后在本机使用", onClick = { dialog = Dialog.RESET_PASSWORD })
+                                    SettingsItem("已在其他设备设置过", "${resetDetail}后在本机使用", onClick = { dialog = Dialog.RESET_PASSWORD })
                                 }
                             }
                         }
@@ -533,6 +627,7 @@ private fun DeviceRow(device: DeviceDto, onPrimary: () -> Unit, onUnbind: () -> 
 @Composable
 private fun LoginDialog(
     submitting: Boolean,
+    isSelfHosted: Boolean,
     onDismiss: () -> Unit,
     sendCode: suspend (String) -> String?,
     error: String?,
@@ -541,7 +636,8 @@ private fun LoginDialog(
     val scope = rememberCoroutineScope()
     var account by remember { mutableStateOf("") }
     var credential by remember { mutableStateOf("") }
-    var useCode by remember { mutableStateOf(false) }
+    var useCode by remember(isSelfHosted) { mutableStateOf(false) }
+    var showPassword by remember { mutableStateOf(false) }
     var cooldown by remember { mutableIntStateOf(0) }
     var sendMessage by remember { mutableStateOf<String?>(null) }
 
@@ -552,30 +648,55 @@ private fun LoginDialog(
         }
     }
 
-    FormDialog("账号登录", onDismiss, !submitting && account.isNotBlank() && credential.isNotBlank(), { onSubmit(account.trim(), credential, useCode) }, error) {
-        OutlinedTextField(account, { account = it }, label = { Text("手机号或邮箱") }, singleLine = true)
-        ChoiceChips(listOf(false to "密码登录", true to "验证码登录"), useCode,
-            { useCode = it; credential = ""; sendMessage = null })
+    FormDialog(
+        title = "账号登录",
+        onDismiss = onDismiss,
+        valid = !submitting && account.isNotBlank() && credential.isNotBlank(),
+        onConfirm = { onSubmit(account.trim(), credential, useCode && !isSelfHosted) },
+        error = error,
+        confirmLabel = if (submitting) "登录中…" else "确认",
+        dismissEnabled = !submitting,
+    ) {
+        OutlinedTextField(account, { account = it }, label = { Text("手机号或邮箱") }, singleLine = true, enabled = !submitting)
+        if (!isSelfHosted) {
+            ChoiceChips(
+                listOf(false to "密码登录", true to "验证码登录"),
+                useCode,
+                { useCode = it; credential = ""; sendMessage = null },
+            )
+        }
+        val codeMode = useCode && !isSelfHosted
         OutlinedTextField(
             credential,
             { credential = it },
-            label = { Text(if (useCode) "验证码" else "密码") },
+            label = { Text(if (codeMode) "验证码" else "密码") },
             singleLine = true,
-            visualTransformation = if (useCode) VisualTransformation.None else PasswordVisualTransformation(),
-            trailingIcon = if (useCode) {
+            enabled = !submitting,
+            visualTransformation = if (codeMode || showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = if (codeMode) KeyboardType.Number else KeyboardType.Password),
+            trailingIcon = if (codeMode) {
                 {
                     TextButton(
                         onClick = {
                             scope.launch {
-                                val error = sendCode(account.trim())
-                                sendMessage = error
-                                if (error == null) cooldown = 60
+                                val err = sendCode(account.trim())
+                                sendMessage = err
+                                if (err == null) cooldown = 60
                             }
                         },
-                        enabled = account.isNotBlank() && cooldown == 0
+                        enabled = !submitting && account.isNotBlank() && cooldown == 0,
                     ) { Text(if (cooldown > 0) "${cooldown}s" else "获取验证码") }
                 }
-            } else null
+            } else {
+                {
+                    IconButton(onClick = { showPassword = !showPassword }) {
+                        Icon(
+                            if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            contentDescription = if (showPassword) "隐藏密码" else "显示密码",
+                        )
+                    }
+                }
+            },
         )
         sendMessage?.let {
             Text(it, color = if (it.contains("失败")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
@@ -584,34 +705,126 @@ private fun LoginDialog(
 }
 
 @Composable
-private fun SetPasswordDialog(onDismiss: () -> Unit, error: String?, onSubmit: (String, String?, String?) -> Unit) {
-    var password by remember { mutableStateOf("") }; var question by remember { mutableStateOf("") }; var answer by remember { mutableStateOf("") }
-    FormDialog("设置备用密码", onDismiss, password.length in 4..16, { onSubmit(password, question.ifBlank { null }, answer.ifBlank { null }) }, error) {
-        OutlinedTextField(password, { password = it }, label = { Text("4–16 位备用密码") }, visualTransformation = PasswordVisualTransformation())
-        OutlinedTextField(question, { question = it }, label = { Text("密保问题（可选）") })
-        OutlinedTextField(answer, { answer = it }, label = { Text("密保答案（可选）") })
+private fun SetPasswordDialog(
+    submitting: Boolean,
+    onDismiss: () -> Unit,
+    error: String?,
+    onSubmit: (String, String?, String?) -> Unit,
+) {
+    var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var question by remember { mutableStateOf("") }
+    var answer by remember { mutableStateOf("") }
+    FormDialog(
+        title = "设置备用密码",
+        onDismiss = onDismiss,
+        valid = !submitting && password.length in 4..16,
+        onConfirm = { onSubmit(password, question.ifBlank { null }, answer.ifBlank { null }) },
+        error = error,
+        confirmLabel = if (submitting) "提交中…" else "确认",
+        dismissEnabled = !submitting,
+    ) {
+        OutlinedTextField(
+            password,
+            { if (it.length <= 16) password = it },
+            label = { Text("4–16 位备用密码") },
+            singleLine = true,
+            enabled = !submitting,
+            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            trailingIcon = {
+                IconButton(onClick = { showPassword = !showPassword }) {
+                    Icon(
+                        if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                        contentDescription = if (showPassword) "隐藏密码" else "显示密码",
+                    )
+                }
+            },
+        )
+        OutlinedTextField(question, { question = it }, label = { Text("密保问题（可选，建议填写）") }, singleLine = true, enabled = !submitting)
+        OutlinedTextField(answer, { answer = it }, label = { Text("密保答案（可选）") }, singleLine = true, enabled = !submitting)
     }
 }
 
 @Composable
-private fun ResetPasswordDialog(onDismiss: () -> Unit, error: String?, onSubmit: (String, String, Boolean, String) -> Unit) {
-    var account by remember { mutableStateOf("") }; var credential by remember { mutableStateOf("") }; var password by remember { mutableStateOf("") }; var useCode by remember { mutableStateOf(true) }
-    FormDialog("重置备用密码", onDismiss, account.isNotBlank() && credential.isNotBlank() && password.length in 4..16, { onSubmit(account.trim(), credential.trim(), useCode, password) }, error) {
-        OutlinedTextField(account, { account = it }, label = { Text("手机号或邮箱") })
-        ChoiceChips(listOf(true to "验证码", false to "密保答案"), useCode, { useCode = it })
-        OutlinedTextField(credential, { credential = it }, label = { Text(if (useCode) "验证码" else "密保答案") })
-        OutlinedTextField(password, { password = it }, label = { Text("新备用密码") }, visualTransformation = PasswordVisualTransformation())
+private fun ResetPasswordDialog(
+    submitting: Boolean,
+    isSelfHosted: Boolean,
+    securityQuestion: String?,
+    onDismiss: () -> Unit,
+    error: String?,
+    onSubmit: (String, String, Boolean, String) -> Unit,
+) {
+    var account by remember { mutableStateOf("") }
+    var credential by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var useCode by remember(isSelfHosted) { mutableStateOf(!isSelfHosted) }
+    val codeMode = useCode && !isSelfHosted
+    FormDialog(
+        title = "重置备用密码",
+        onDismiss = onDismiss,
+        valid = !submitting && account.isNotBlank() && credential.isNotBlank() && password.length in 4..16,
+        onConfirm = { onSubmit(account.trim(), credential.trim(), codeMode, password) },
+        error = error,
+        confirmLabel = if (submitting) "提交中…" else "确认",
+        dismissEnabled = !submitting,
+    ) {
+        OutlinedTextField(account, { account = it }, label = { Text("手机号或邮箱") }, singleLine = true, enabled = !submitting)
+        if (!isSelfHosted) {
+            ChoiceChips(listOf(true to "验证码", false to "密保答案"), useCode, { useCode = it; credential = "" })
+        }
+        if (!codeMode) {
+            Text(
+                securityQuestion?.let { "密保问题：$it" } ?: "请输入设置备用密码时填写的密保答案",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        OutlinedTextField(
+            credential,
+            { credential = it },
+            label = { Text(if (codeMode) "验证码" else "密保答案") },
+            singleLine = true,
+            enabled = !submitting,
+        )
+        OutlinedTextField(
+            password,
+            { if (it.length <= 16) password = it },
+            label = { Text("新备用密码（4–16 位）") },
+            singleLine = true,
+            enabled = !submitting,
+            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            trailingIcon = {
+                IconButton(onClick = { showPassword = !showPassword }) {
+                    Icon(
+                        if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                        contentDescription = if (showPassword) "隐藏密码" else "显示密码",
+                    )
+                }
+            },
+        )
     }
 }
 
 @Composable
-private fun FormDialog(title: String, onDismiss: () -> Unit, valid: Boolean, onConfirm: () -> Unit, error: String? = null, fields: @Composable ColumnScope.() -> Unit) {
+private fun FormDialog(
+    title: String,
+    onDismiss: () -> Unit,
+    valid: Boolean,
+    onConfirm: () -> Unit,
+    error: String? = null,
+    confirmLabel: String = "确认",
+    dismissEnabled: Boolean = true,
+    fields: @Composable ColumnScope.() -> Unit,
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) { fields(); error?.let { Text(it, color = MaterialTheme.colorScheme.error) } } },
-        confirmButton = { Button(modifier = Modifier.heightIn(min = 48.dp), onClick = onConfirm, enabled = valid) { Text("确认") } },
-        dismissButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("取消") } }
+        confirmButton = { Button(modifier = Modifier.heightIn(min = 48.dp), onClick = onConfirm, enabled = valid) { Text(confirmLabel) } },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = dismissEnabled, modifier = Modifier.heightIn(min = 48.dp)) { Text("取消") } }
     )
 }
 

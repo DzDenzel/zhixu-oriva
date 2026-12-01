@@ -1,10 +1,16 @@
 package com.planlock.feature.settings
 
 import com.planlock.plugin.CustomPluginSource
+import com.planlock.plugin.InstalledPluginRecord
 import com.planlock.plugin.PluginCapability
+import com.planlock.plugin.PluginManifest
+import com.planlock.plugin.PluginPlatformSnapshot
 import com.planlock.plugin.PluginSlots
+import com.planlock.plugin.PluginSourceType
 import org.junit.Assert.*
 import org.junit.Test
+import java.net.ConnectException
+import java.net.SocketTimeoutException
 
 class PluginPresentationTest {
     @Test fun `all runtime capabilities have readable labels without altering IDs`() {
@@ -18,6 +24,8 @@ class PluginPresentationTest {
     }
     @Test fun `known platforms use familiar names and unknown platforms retain their identity`() {
         assertEquals("Android", devicePlatformLabel("android"))
+        assertEquals("网页端", devicePlatformLabel("web"))
+        assertEquals("网页端", devicePlatformLabel("WEB"))
         assertEquals("iOS", devicePlatformLabel("IOS"))
         assertEquals("custom-platform", devicePlatformLabel("custom-platform"))
         assertEquals("未知平台", devicePlatformLabel(null))
@@ -55,5 +63,25 @@ class PluginPresentationTest {
         )
         assertTrue(customSourceTrustLabel(unanchored).contains("未配置"))
         assertTrue(formatPluginInstallError("No trust anchors registered for source community-1").contains("不会跳过签名校验"))
+    }
+
+    @Test fun `plugin overview summary and network errors use human friendly chinese`() {
+        val empty = PluginPlatformSnapshot(globalEnabled = true, safeMode = true, installed = emptyList())
+        assertEquals("暂未安装扩展", formatPluginOverviewSummary(empty))
+
+        val manifest = PluginManifest("focus-advice", "专注建议", "1.0.0", 2, "entry", "official", PluginSourceType.OFFICIAL)
+        val enabled = PluginPlatformSnapshot(
+            globalEnabled = true,
+            safeMode = true,
+            installed = listOf(InstalledPluginRecord(manifest, "a.pljs", "sha", "fp", enabled = true)),
+        )
+        assertEquals("已启用 1 个扩展", formatPluginOverviewSummary(enabled))
+
+        val disabledAll = enabled.copy(globalEnabled = false)
+        assertTrue(formatPluginOverviewSummary(disabledAll).contains("已暂停"))
+
+        assertFalse(formatPluginNetworkError(ConnectException("Failed to connect to /10.0.2.2:18080")).contains("10.0.2.2"))
+        assertTrue(formatPluginNetworkError(SocketTimeoutException("timeout")).contains("超时"))
+        assertEquals(12, PluginCapability.entries.map(::pluginCapabilityExplanation).distinct().size)
     }
 }

@@ -170,7 +170,7 @@ class AppSync private constructor(context: Context) {
                 requireAutomaticRegistration(TokenStore.canRegisterDevice, TokenStore.state.value)
                 val uid = Settings.Secure.getString(app.contentResolver, Settings.Secure.ANDROID_ID) ?: "android-dev"
                 val auth = registrationGate.register(ConnectionStore.state.value) {
-                    api.deviceRegister(DeviceRegisterRequest(uid, "Android", "android"))
+                    api.deviceRegister(DeviceRegisterRequest(uid, currentAndroidDeviceName(), "android"))
                 }
                 localIdentityLock.withLock {
                     TokenStore.save(app.planLockPreferences, AuthSession(auth.token, auth.userId, auth.deviceId, auth.userId))
@@ -206,6 +206,16 @@ class AppSync private constructor(context: Context) {
             overview = overview.withReportScopes(reports, System.currentTimeMillis())
         }
         part { val r = withTimeout(10_000) { api.devices() }; check(r.code == 0); val devices = checkNotNull(r.data); overview = overview.copy(deviceCount = devices.size, devices = devices) }
+        try {
+            val me = withTimeout(5_000) { api.me() }
+            if (me.code == 0 && me.data != null) {
+                overview = overview.copy(
+                    accountLabel = me.data?.accountMasked ?: overview.accountLabel,
+                    instanceLabel = me.data?.instanceLabel ?: overview.instanceLabel,
+                    deploymentEnabled = me.data?.deploymentEnabled ?: overview.deploymentEnabled,
+                )
+            }
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { }
         // Never assign a response received across an identity change to the new account.
         if (owner == TokenStore.userId) cache.save(owner, overview)
         if (failures.isNotEmpty()) throw failures.first()

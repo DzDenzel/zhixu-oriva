@@ -56,4 +56,18 @@ class PlanOverviewTest {
         assertEquals(1, result.upcoming.single().dayOffset)
         assertTrue(result.current.isEmpty())
     }
+
+    @Test
+    fun `custom plan types resolve human label for category counts and card data`() {
+        val customKey = "custom:550e8400-e29b-41d4-a716-446655440000"
+        val customDefs = listOf(com.planlock.app.api.PlanTypeDefinition(customKey, "写作", "rose"))
+        val customPlan = plan(20, "写周报", customKey)
+        val result = PlanOverview.build(listOf(customPlan), nowMinutes = 8 * 60, today = OccurrenceDate(2026, 10, 19, 1), customTypes = customDefs)
+        assertEquals(mapOf("写作" to 1), result.categoryCounts)
+        val filtered = result.scheduled.filter { com.planlock.app.api.PlanTypes.label(it.type, customDefs) == "写作" }
+        assertEquals(listOf(20L), filtered.map { it.id })
+        val card = customPlan.toCardData(customTypes = customDefs)
+        assertEquals("写作", card.type)
+        assertEquals("rose", card.colorKey)
+    }
 }

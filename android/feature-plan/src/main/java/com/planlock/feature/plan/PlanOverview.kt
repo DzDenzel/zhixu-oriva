@@ -34,7 +34,10 @@ object PlanOverview {
             current = current,
             upcoming = upcoming,
             categoryCounts = categoryCounts,
-            scheduled = scheduled.sortedWith(compareBy<PlanSnapshotEntity> { it.type }.thenBy { PlanTime.minutesOfDay(it.startTime) }),
+            scheduled = scheduled.sortedWith(
+                compareBy<PlanSnapshotEntity> { com.planlock.app.api.PlanTypes.label(it.type, customTypes) }
+                    .thenBy { PlanTime.minutesOfDay(it.startTime) },
+            ),
             stored = unique.filterNot(::isScheduled).sortedBy { it.name },
         )
     }

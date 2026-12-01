@@ -135,6 +135,11 @@ fun PlanScreen(onCreate: (Boolean) -> Unit = {}, onOpenDetail: (Long) -> Unit = 
     val actionGate = remember { PlanActionGate(store, api, BackupPasswordStore(context.planLockPreferences), context.planLockPreferences, sync = syncClient) }
     val scope = rememberCoroutineScope()
     val clock = rememberPlanClock()
+    val typeCatalog = remember(store, syncClient, scope) { PlanTypeCatalog(store, syncClient, scope) }
+    val typeCatalogState by typeCatalog.state.collectAsState()
+    val customTypes = remember(typeCatalogState, authState.dataScope) {
+        if (typeCatalogState.dataScope == authState.dataScope) typeCatalogState.types else emptyList()
+    }
     var plans by remember { mutableStateOf<List<PlanSnapshotEntity>>(emptyList()) }
     var executionHistory by remember { mutableStateOf<List<com.planlock.app.record.entity.ExecutionHistoryEntity>>(emptyList()) }
     var schedules by remember { mutableStateOf<List<ScheduleSnapshotEntity>>(emptyList()) }
@@ -172,7 +177,7 @@ fun PlanScreen(onCreate: (Boolean) -> Unit = {}, onOpenDetail: (Long) -> Unit = 
 
     fun cardData(value: PlanSnapshotEntity, state: PlanVisualState) = value.toCardData(value.visualState(Calendar.getInstance(), executionHistory).takeIf {
         it == PlanVisualState.TODAY_ENDED || it == PlanVisualState.TODAY_DONE
-    } ?: state).copy(
+    } ?: state, customTypes).copy(
         supportingText = if (confirmations.any { it.affectedPlanId() == value.id }) "需要确认" else null,
     )
 
@@ -289,9 +294,14 @@ fun PlanScreen(onCreate: (Boolean) -> Unit = {}, onOpenDetail: (Long) -> Unit = 
 
     val nowMinutes = clock.get(Calendar.HOUR_OF_DAY) * 60 + clock.get(Calendar.MINUTE)
     val today = OccurrenceDate.from(clock)
-    val overview = remember(plans, nowMinutes, today) { PlanOverview.build(plans, nowMinutes, today) }
-    val filteredAll = remember(overview.scheduled, selectedCategory) {
-        overview.scheduled.filter { selectedCategory == null || it.type.trim().ifEmpty { "其他" } == selectedCategory }
+    val overview = remember(plans, nowMinutes, today, customTypes) { PlanOverview.build(plans, nowMinutes, today, customTypes) }
+    LaunchedEffect(overview.categoryCounts) {
+        if (selectedCategory != null && selectedCategory !in overview.categoryCounts) selectedCategory = null
+    }
+    val filteredAll = remember(overview.scheduled, selectedCategory, customTypes) {
+        overview.scheduled.filter {
+            selectedCategory == null || com.planlock.app.api.PlanTypes.label(it.type, customTypes) == selectedCategory
+        }
     }
     // BUG-105：切换签数字与列表同源
     val scheduleShelf = remember(schedules, today) { scheduleShelf(schedules, today) }

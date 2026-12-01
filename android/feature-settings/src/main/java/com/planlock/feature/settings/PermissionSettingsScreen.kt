@@ -78,9 +78,8 @@ fun PermissionSettingsScreen(onBack: () -> Unit, onOpenReminderGuide: () -> Unit
         .getBoolean(Capability.LOCATION.name, false)
     var states by remember { mutableStateOf(readStates()) }
     var reminderCanAlert by remember { mutableStateOf(PlanReminderChannel.canAlert(context)) }
-    var locationRequested by remember { mutableStateOf(false) }
+    var locationRequested by remember { mutableStateOf(hasRequestedLocation()) }
     var locationRationale by remember { mutableStateOf(activity?.shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_COARSE_LOCATION) == true) }
-    var requestMarkerLoaded by remember { mutableStateOf(false) }
     var pendingPermission by remember { mutableStateOf<PermissionKind?>(null) }
     // 已开启的权限也能点：说明用途，并可前往系统设置查看或关闭（v4.1）。
     var grantedPermission by remember { mutableStateOf<PermissionKind?>(null) }
@@ -111,8 +110,14 @@ fun PermissionSettingsScreen(onBack: () -> Unit, onOpenReminderGuide: () -> Unit
     }
 
     LaunchedEffect(Unit) {
-        locationRequested = hasRequestedLocation() || context.planLockPreferences.data.first()[PlanLockPreferenceKeys.locationPermissionRequested] == true
-        requestMarkerLoaded = true
+        val persistedLocationRequested = runCatching {
+            context.planLockPreferences.data.first()[PlanLockPreferenceKeys.locationPermissionRequested] == true
+        }.getOrDefault(false)
+        if (persistedLocationRequested && !hasRequestedLocation()) {
+            context.getSharedPreferences("capability_requests", Context.MODE_PRIVATE)
+                .edit().putBoolean(Capability.LOCATION.name, true).apply()
+        }
+        locationRequested = hasRequestedLocation() || persistedLocationRequested
         states = readStates()
         locationRationale = activity?.shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_COARSE_LOCATION) == true
     }
@@ -215,14 +220,14 @@ fun PermissionSettingsScreen(onBack: () -> Unit, onOpenReminderGuide: () -> Unit
                                     kind == PermissionKind.NOTIFICATIONS && states[kind] == true && !PlanReminderChannel.canAlert(context) ->
                                         runCatching { context.startActivity(PlanReminderChannel.settingsIntent(context)) }
                                     states[kind] == true -> grantedPermission = kind
-                                    kind == PermissionKind.LOCATION && requestMarkerLoaded || kind == PermissionKind.NOTIFICATIONS -> {
+                                    kind == PermissionKind.LOCATION || kind == PermissionKind.NOTIFICATIONS -> {
                                         gate.request(if (kind == PermissionKind.LOCATION) Capability.LOCATION else Capability.NOTIFICATIONS) {
                                             states = readStates()
                                             locationRequested = locationRequested || hasRequestedLocation()
                                             locationRationale = activity?.shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_COARSE_LOCATION) == true
                                         }
                                     }
-                                    kind != PermissionKind.LOCATION -> pendingPermission = kind
+                                    else -> pendingPermission = kind
                                 }
                             },
                             trailing = {

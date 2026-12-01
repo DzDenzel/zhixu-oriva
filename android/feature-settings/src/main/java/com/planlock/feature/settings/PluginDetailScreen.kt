@@ -2,9 +2,16 @@ package com.planlock.feature.settings
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +50,7 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
     val granted = rememberPermissionPresentation().granted
     val permissionPrompt = rememberPluginPermissionPrompt()
     var confirmUninstall by remember { mutableStateOf(false) }
+    var showTechnicalDetails by remember { mutableStateOf(false) }
     DisposableEffect(owner, platform) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) {
             snapshot = platform.snapshot()
@@ -57,7 +65,35 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
         confirmButton = { DestructiveButton("卸载", onClick = { platform.uninstall(pluginId); confirmUninstall = false; onBack() }) },
         dismissButton = { TextButton(onClick = { confirmUninstall = false }) { Text("取消") } },
     )
-    PluginScaffold("插件详情", onBack) { padding ->
+    if (showTechnicalDetails && record != null) {
+        val manifest = record.manifest
+        AlertDialog(
+            onDismissRequest = { showTechnicalDetails = false },
+            title = { Text("技术与安全详情") },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("插件标识：${manifest.id}", style = MaterialTheme.typography.bodySmall)
+                    Text("来源标识：${manifest.sourceId}（${manifest.sourceType.name}）", style = MaterialTheme.typography.bodySmall)
+                    Text("契约版本：v${manifest.contractVersion} · 类型：${manifest.type}", style = MaterialTheme.typography.bodySmall)
+                    Text("包文件校验（SHA-256）：\n${record.sha256}", style = MaterialTheme.typography.bodySmall)
+                    Text("签名证书指纹：\n${record.signerFingerprint}", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "原始能力：${manifest.requiredCapabilities.joinToString { it.name }.ifBlank { "无" }}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        "界面贡献点：${manifest.contributions.joinToString { "${it.id} (${it.slot})" }.ifBlank { "无" }}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { showTechnicalDetails = false }) { Text("关闭") } },
+        )
+    }
+    PluginScaffold("扩展详情", onBack) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (record == null) item { UIStatePanel(UiState.EMPTY, "此插件已卸载或不存在", onBack, emptySubject = "插件") }
             else {
@@ -120,18 +156,25 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                     }
                 } }
                 item { PluginCard {
-                    Text("能力声明", style = MaterialTheme.typography.titleMedium)
-                    if (manifest.requiredCapabilities.isEmpty()) Text("无")
+                    Text("所需权限说明", style = MaterialTheme.typography.titleMedium)
+                    if (manifest.requiredCapabilities.isEmpty()) Text("此扩展无需额外的系统或数据权限。", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     manifest.requiredCapabilities.forEach { capability ->
                         val kind = capability.permissionKind()
-                        Text("${pluginCapabilityLabel(capability)} · ${when {
+                        val statusText = when {
                             kind != null -> if (capability in granted) "已就绪" else "未开启或未运行"
-                            capability in PluginCapabilityCatalog.registered -> "已注册，执行时检查可用性"
-                            else -> "平台未支持"
-                        }}")
+                            capability in PluginCapabilityCatalog.registered -> "已就绪"
+                            else -> "暂不支持"
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("${pluginCapabilityLabel(capability)} · $statusText", style = MaterialTheme.typography.bodyMedium)
+                            Text(pluginCapabilityExplanation(capability), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
-                    PersistentStatus("技术标识 · 详情", "插件：${manifest.id}\n来源：${manifest.sourceId}\n来源类型：${manifest.sourceType.name}\n协议：v${manifest.contractVersion}\n类型：${manifest.type}\n能力：${manifest.requiredCapabilities.joinToString { it.name }}\n界面贡献：${manifest.contributions.joinToString { "${it.id} · ${it.slot}" }}")
-                    OutlinedButton(onClick = { confirmUninstall = true }) { Text("卸载") }
+                    Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(onClick = { showTechnicalDetails = true }) { Text("技术与安全详情") }
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedButton(onClick = { confirmUninstall = true }) { Text("卸载") }
+                    }
                 } }
             }
         }

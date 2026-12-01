@@ -156,6 +156,7 @@ private fun AppRoot(showColdSplash: Boolean, systemSplashGone: Boolean, onThemeC
     var themeMode by remember { mutableStateOf(ThemeMode.SYSTEM) }
     var loaded by remember { mutableStateOf(false) }
     var needsConnectionChoice by remember { mutableStateOf(false) }
+    var openAccountAfterOnboarding by remember { mutableStateOf(false) }
     var connecting by remember { mutableStateOf(false) }
     var choosingConnection by remember { mutableStateOf(false) }
     var connectionError by remember { mutableStateOf<String?>(null) }
@@ -216,9 +217,15 @@ private fun AppRoot(showColdSplash: Boolean, systemSplashGone: Boolean, onThemeC
         } else if (needsConnectionChoice) {
             androidx.activity.compose.BackHandler(enabled = connecting) { connecting = false }
             if (connecting) {
-                val connection by com.planlock.app.api.ConnectionStore.state.collectAsState()
-                com.planlock.feature.settings.ConnectionSettingsScreen(onBack = { connecting = false }, onLogin = { needsConnectionChoice = false }, firstRun = true)
-                LaunchedEffect(connection) { if (connection.config != null) needsConnectionChoice = false }
+                com.planlock.feature.settings.ConnectionSettingsScreen(
+                    onBack = { connecting = false },
+                    onLogin = {
+                        openAccountAfterOnboarding = true
+                        needsConnectionChoice = false
+                    },
+                    firstRun = true,
+                    onFinishFirstRun = { needsConnectionChoice = false },
+                )
             } else FirstConnectionScreen(choosingConnection, connectionError, onLocal = {
                 if (!choosingConnection) scope.launch {
                     choosingConnection = true
@@ -240,6 +247,8 @@ private fun AppRoot(showColdSplash: Boolean, systemSplashGone: Boolean, onThemeC
                     splashVisible = splashVisible,
                     todayHolder = todayHolder,
                     todayKey = key,
+                    initialOpenAccount = openAccountAfterOnboarding,
+                    onConsumedInitialOpenAccount = { openAccountAfterOnboarding = false },
                 ) { mode ->
                     scope.launch {
                         try { preference.save(mode); themeMode = mode }
@@ -277,6 +286,8 @@ private fun AppContent(
     splashVisible: Boolean,
     todayHolder: TodayLocalStateHolder,
     todayKey: TodayLocalKey,
+    initialOpenAccount: Boolean = false,
+    onConsumedInitialOpenAccount: () -> Unit = {},
     onThemeModeChange: (ThemeMode) -> Unit,
 ) {
     val reducedMotion = LocalReducedMotion.current
@@ -349,6 +360,12 @@ private fun AppContent(
 
 
     val navController = rememberNavController()
+    LaunchedEffect(initialOpenAccount, navController) {
+        if (initialOpenAccount) {
+            onConsumedInitialOpenAccount()
+            navController.navigate("settings/${SettingsDomain.ACCOUNT.route}?autoLogin=true") { launchSingleTop = true }
+        }
+    }
     LaunchedEffect(navController) {
         val activity = context as? android.app.Activity
         val incoming = activity?.intent
@@ -489,10 +506,25 @@ private fun AppContent(
                     onOpenPermissions = { navController.navigate("settings/permissions") },
                 )
             }
-            SettingsDomain.entries.filterNot { it == SettingsDomain.PLUGINS || it == SettingsDomain.CONNECTION }.forEach { domain ->
+            SettingsDomain.entries.filterNot { it == SettingsDomain.PLUGINS || it == SettingsDomain.CONNECTION || it == SettingsDomain.ACCOUNT }.forEach { domain ->
                 composable("settings/${domain.route}") {
                     SettingsDetailScreen(domain, themeMode, onThemeModeChange, onBack = { navController.popBackStack() })
                 }
+            }
+            composable(
+                "settings/${SettingsDomain.ACCOUNT.route}?autoLogin={autoLogin}",
+                arguments = listOf(navArgument("autoLogin") { type = NavType.BoolType; defaultValue = false }),
+            ) { backStack ->
+                SettingsDetailScreen(
+                    SettingsDomain.ACCOUNT,
+                    themeMode,
+                    onThemeModeChange,
+                    onBack = { navController.popBackStack() },
+                    autoOpenLogin = backStack.arguments?.getBoolean("autoLogin") == true,
+                )
+            }
+            composable("settings/${SettingsDomain.ACCOUNT.route}") {
+                SettingsDetailScreen(SettingsDomain.ACCOUNT, themeMode, onThemeModeChange, onBack = { navController.popBackStack() })
             }
             // CHANGE-068：兼容旧版设置深链路由，全部转发至对应高内聚聚合页或设置总览
             composable("settings/theme") {
@@ -524,7 +556,7 @@ private fun AppContent(
             composable("settings/connection") {
                 com.planlock.feature.settings.ConnectionSettingsScreen(
                     onBack = { navController.popBackStack() },
-                    onLogin = { navController.navigate("settings/${SettingsDomain.ACCOUNT.route}") },
+                    onLogin = { navController.navigate("settings/${SettingsDomain.ACCOUNT.route}?autoLogin=true") { launchSingleTop = true } },
                 )
             }
             composable(
