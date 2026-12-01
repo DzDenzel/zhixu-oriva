@@ -2,6 +2,7 @@ import { safeHttpUrl } from './security';
 
 export const MAX_PHONE_ADDRESS_LENGTH = 2048;
 const MAX_INSTANCE_LABEL_LENGTH = 80;
+const DOTTED_IPV4 = /^\d+(?:\.\d+){3}$/;
 
 // URL canonicalizes IPv6 and legacy IPv4 spellings. Classify a mapped IPv6
 // literal by its embedded IPv4 address, as the phone's address parser does.
@@ -28,7 +29,7 @@ export function isLoopback(host: string): boolean {
 function isPrivateHost(host: string): boolean {
   host = classifyHost(host);
   const [first, second] = host.split('.').map(Number);
-  return /^\d+(?:\.\d+){3}$/.test(host)
+  return DOTTED_IPV4.test(host)
     ? first === 10 || (first === 172 && second >= 16 && second <= 31) ||
       (first === 192 && second === 168) || (first === 169 && second === 254)
     : /^\[(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):/i.test(host) ||
@@ -51,10 +52,14 @@ export function phoneConnectionOrigin(value: string, defaultProtocol = 'http:'):
   }
   const url = new URL(safe);
   if (url.port === '0' || isLoopback(url.hostname)) return null;
-  // Use the original authority because URL can turn a decimal label into packed IPv4.
-  const authority = pathStart === -1 ? authorityAndPath : authorityAndPath.slice(0, pathStart);
-  const decodedAuthority = decodeURIComponent(authority).normalize('NFKC');
-  if (/^\d+[.\u3002]?(?::\d*)?$/.test(decodedAuthority) || /\.(?:local|lan)\.$/.test(url.hostname)) return null;
+  // For a numeric host, require the decoded spelling to match URL's canonical
+  // ASCII IPv4. This also catches spellings changed by IDNA or IPv4 parsing.
+  if (/^[\d.]+$/.test(url.hostname)) {
+    const authority = pathStart === -1 ? authorityAndPath : authorityAndPath.slice(0, pathStart);
+    const originalHost = decodeURIComponent(authority.split(':', 1)[0]);
+    if (!DOTTED_IPV4.test(url.hostname) || originalHost !== url.hostname) return null;
+  }
+  if (/\.(?:local|lan)\.$/.test(url.hostname)) return null;
   if (url.protocol === 'http:' && !isPrivateHost(url.hostname)) return null;
   return url.origin;
 }

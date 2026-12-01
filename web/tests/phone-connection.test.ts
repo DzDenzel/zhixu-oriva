@@ -56,12 +56,23 @@ describe('phone connection and devices', () => {
 
   it.each(['http', 'https'])('rejects ambiguous numeric and LAN hosts over %s', (scheme) => {
     for (const input of [
-      '2130706433', '167772161:18080/api/v1/', '134744072.', '%31%36%37%37%37%32%31%36%31',
+      '2130706433', '213\u00ad0706433', '167772161:18080/api/v1/', '134744072.', '%31%36%37%37%37%32%31%36%31',
       '１６７７７２１６１', 'oriva.local.', 'oriva.LAN.:18080', 'oriva.local%2e',
     ]) {
       expect(phoneConnectionOrigin(scheme + '://' + input), input).toBeNull();
     }
     expect(phoneConnectionOrigin(scheme + '://oriva.local:18080/api/v1/')).toBe(scheme + '://oriva.local:18080');
+  });
+
+  it.each(['http', 'https'])('requires canonical dotted IPv4 even after IDNA processing over %s', (scheme) => {
+    for (const host of [
+      '167\u00ad772161', '167\u200b772\u00ad161', '167%C2%AD772161',
+      '10.0.\u00ad0.1', '10.1', '012.0.0.1', '0x0a000001', '10.0.0.1.',
+    ]) {
+      expect(phoneConnectionOrigin(scheme + '://' + host + ':18080/api/v1/'), JSON.stringify(host)).toBeNull();
+    }
+    expect(phoneConnectionOrigin(scheme + '://10.0.0.1:18080/api/v1/')).toBe(scheme + '://10.0.0.1:18080');
+    expect(phoneConnectionOrigin(scheme + '://书房.local/api/v1/')).toBe(new URL(scheme + '://书房.local').origin);
   });
 
   it('rejects raw control characters and unmatched surrogates before serializing the name', () => {
