@@ -136,7 +136,7 @@ export function App({ apiClient, initialPath }: AppProps) {
   if (bootstrapping) {
     return (
       <div class="login-shell">
-        <div class="paper-card">正在连接个人数字站…</div>
+        <div class="paper-card">正在载入知序…</div>
       </div>
     );
   }
@@ -144,11 +144,11 @@ export function App({ apiClient, initialPath }: AppProps) {
   if (resolved.kind === 'unknown') {
     return (
       <div class="login-shell">
-        <section class="login-card stack-md">
-          <span class="tag tag-brass">未登记路由</span>
+        <section class="login-sheet stack-md">
+          <span class="tag tag-brass">未找到页面</span>
           <h1 class="page-title">页面不存在</h1>
           <p class="muted">
-            知序 Web 数字站仅开放 9 条显式页面路径，未识别路径 <span class="mono">{resolved.rawPath}</span>。
+            路径 <span class="mono">{resolved.rawPath}</span> 暂不可访问，请返回首页继续浏览。
           </p>
           <button
             type="button"

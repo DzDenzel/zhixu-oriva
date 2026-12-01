@@ -402,6 +402,31 @@ describe('static CSP, zero-innerHTML, and release secret-pattern invariants (B8)
           /https?:\/\//i,
         );
       }
+      if (file.endsWith('.tsx')) {
+        for (const jargon of ['ADR-022', 'Web 数字站', '自建部署实例', '浏览器设备标识']) {
+          expect(withoutComments, `${file} must not expose engineering jargon: ${jargon}`).not.toContain(
+            jargon,
+          );
+        }
+      }
     }
+
+    // Verify official dual-arc jade BrandMark favicon.svg matches Android launcher palette & has zero inline style / external URLs
+    const faviconSvg = fs.readFileSync(
+      path.join(webRoot, 'public', 'web-assets', 'favicon.svg'),
+      'utf-8',
+    );
+    expect(faviconSvg).toContain('#E2EBDF');
+    expect(faviconSvg).toContain('#FFFAF1');
+    expect(faviconSvg).toContain('#FDE7C8');
+    expect(faviconSvg).toContain('#779985');
+    expect(faviconSvg).toContain('#85AD93');
+    expect(faviconSvg).toContain('#3F765A');
+    expect(faviconSvg).toContain('M47,27 C18,32');
+    expect(faviconSvg).not.toMatch(/\bstyle\s*=/i);
+    expect(faviconSvg.replace('xmlns="http://www.w3.org/2000/svg"', '')).not.toMatch(
+      /https?:\/\//i,
+    );
+    expect(indexHtml).not.toContain('Web 数字站');
   });
 });

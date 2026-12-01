@@ -339,10 +339,10 @@ export function PlansPage({ api, onNotify }: PlansPageProps) {
     <div class="stack-lg">
       <header class="page-header">
         <div>
-          <p class="eyebrow">W3 · 计划与基础策略</p>
+          <p class="eyebrow">时间秩序</p>
           <h1 class="page-title">计划</h1>
           <p class="page-subtitle">
-            支持新建、编辑（乐观锁 1409 冲突保护）、暂停恢复、基础免打扰策略切换与 ICS 导出。
+            安排每日专注时段与免打扰策略，支持暂停恢复与日历导出。
           </p>
         </div>
         <div class="header-actions">
@@ -710,7 +710,7 @@ export function PlansPage({ api, onNotify }: PlansPageProps) {
                     checked={autoDnd}
                     onChange={(evt) => setAutoDnd((evt.currentTarget as HTMLInputElement).checked)}
                   />
-                  <span>执行期间自动开启免打扰（autoDnd）</span>
+                  <span>执行期间自动开启免打扰</span>
                 </label>
 
                 <label class="checkbox-row">
@@ -721,7 +721,7 @@ export function PlansPage({ api, onNotify }: PlansPageProps) {
                       setNotifySilence((evt.currentTarget as HTMLInputElement).checked)
                     }
                   />
-                  <span>执行期间静默非必要通知（notifySilence）</span>
+                  <span>执行期间静默非必要通知</span>
                 </label>
 
                 <div class="paper-card-sunk stack-sm">

@@ -1,5 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="16" fill="#C8412B"/>
-  <path d="M16 44C24 41 36 33 48 20" fill="none" stroke="#FAF7F1" stroke-width="5" stroke-linecap="round"/>
-  <circle cx="33" cy="24" r="5" fill="#FAF7F1"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="12 12 84 84">
+  <defs>
+    <linearGradient id="oriva-fav-bg" x1="12" y1="12" x2="96" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#E2EBDF" />
+      <stop offset="0.5" stop-color="#FFFAF1" />
+      <stop offset="1" stop-color="#FDE7C8" />
+    </linearGradient>
+    <linearGradient id="oriva-fav-jade" x1="54" y1="29" x2="54" y2="79" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#85AD93" />
+      <stop offset="1" stop-color="#3F765A" />
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="84" height="84" rx="20" fill="url(#oriva-fav-bg)" />
+  <path fill="#779985" d="M47,27 C18,32 18,76 47,81 C25,69 25,39 47,27 Z M61,27 C90,32 90,76 61,81 C83,69 83,39 61,27 Z" />
+  <path fill="url(#oriva-fav-jade)" d="M54,29 C43,29 43,45 49,51 C40,45 31,50 33,59 C35,67 46,66 51,61 C45,70 49,81 57,79 C67,77 65,65 59,58 C69,64 77,59 75,51 C73,43 63,45 60,39 C59,33 58,29 54,29 Z" />
 </svg>

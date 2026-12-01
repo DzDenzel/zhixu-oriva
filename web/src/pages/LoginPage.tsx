@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks';
 import type { ApiClient } from '../api/client';
 import { ApiError } from '../api/client';
+import { BrandMark } from '../components/Icons';
 import type { InkThemeMode } from '../utils/session';
 import { getOrCreateDeviceUid } from '../utils/session';
 
@@ -45,7 +46,7 @@ export function LoginPage({
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.message.includes('15 分钟') || err.message.includes('尝试过多')) {
-          setErrorText('登录尝试次数已达部署实例限制（15 分钟内最多 5 次），请 15 分钟后再试。');
+          setErrorText('尝试次数过多（15 分钟内最多 5 次），请 15 分钟后再试。');
         } else {
           setErrorText(err.message);
         }
@@ -59,30 +60,26 @@ export function LoginPage({
 
   return (
     <div class="login-shell">
-      <section class="login-card stack-lg" aria-labelledby="login-heading">
-        <div class="row-between">
+      <section class="login-sheet stack-lg" aria-labelledby="login-heading">
+        <div class="login-top">
           <div class="brand-lockup">
-            <div class="brand-seal" aria-hidden="true">
-              <svg viewBox="0 0 64 64" focusable="false">
-                <path
-                  d="M14 45C24 41 37 33 50 18"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="6"
-                  stroke-linecap="round"
-                />
-                <circle cx="33" cy="23" r="5.5" fill="currentColor" />
-              </svg>
+            <div class="brand-seal brand-seal-lg" aria-hidden="true">
+              <BrandMark idPrefix="login-brand" />
             </div>
-            <div>
-              <h1 id="login-heading" class="brand-title">
+            <div class="brand-copy">
+              <h1 id="login-heading" class="login-brand-title">
                 知序 ORIVA
               </h1>
-              <p class="brand-sub">个人 Web 数字站 · 同源直连</p>
+              <p class="brand-sub">知你所想 · 序你所行</p>
             </div>
           </div>
-          <button type="button" class="btn btn-sm" onClick={onToggleTheme}>
-            {theme === 'dark' ? '宣纸' : '夜墨'}
+          <button
+            type="button"
+            class="btn btn-sm btn-ghost"
+            onClick={onToggleTheme}
+            aria-pressed={theme === 'dark'}
+          >
+            {theme === 'dark' ? '宣纸浅色' : '夜墨深色'}
           </button>
         </div>
 
@@ -100,13 +97,13 @@ export function LoginPage({
 
         <form class="stack-md" onSubmit={handleSubmit}>
           <label class="field">
-            <span class="field-label">实例账号（手机号或邮箱）</span>
+            <span class="field-label">账号</span>
             <input
               type="text"
               class="input"
               name="account"
               autoComplete="username"
-              placeholder="例如 owner@example.com 或手机号"
+              placeholder="手机号或邮箱"
               value={account}
               disabled={submitting}
               onInput={(evt) => setAccount((evt.currentTarget as HTMLInputElement).value)}
@@ -120,27 +117,24 @@ export function LoginPage({
               class="input"
               name="password"
               autoComplete="current-password"
-              placeholder="请输入账号密码"
+              placeholder="请输入登录密码"
               value={password}
               disabled={submitting}
               onInput={(evt) => setPassword((evt.currentTarget as HTMLInputElement).value)}
             />
           </label>
 
-          <button type="submit" class="btn btn-primary" disabled={submitting}>
-            {submitting ? '正在验证并连接实例…' : '登录数字站'}
+          <button type="submit" class="btn btn-primary btn-block" disabled={submitting}>
+            {submitting ? '正在登录…' : '进入知序'}
           </button>
         </form>
 
-        <div class="paper-card-sunk stack-sm">
-          <div class="eyebrow">会话与设备安全边界（ADR-022）</div>
-          <div class="muted">
-            会话令牌仅存于当前浏览器标签页的 <span class="mono">sessionStorage</span>，关闭标签页或退出登录即自动清除；不写入持久 Cookie 或跨站存储。
-          </div>
-          <div class="muted">
-            当前浏览器设备标识：<span class="mono">{deviceUid}</span>
-          </div>
-        </div>
+        <footer class="login-footnote">
+          <p class="login-footnote-text">
+            此浏览器的登录凭据仅存于当前标签页，关闭标签页或退出登录即自动清除。
+          </p>
+          <p class="login-footnote-code mono">会话编号 · {deviceUid}</p>
+        </footer>
       </section>
     </div>
   );
