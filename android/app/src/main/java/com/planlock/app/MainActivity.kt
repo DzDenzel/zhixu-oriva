@@ -568,8 +568,12 @@ private fun AppContent(
                 PluginRepositoryScreen(source, onBack = { navController.popBackStack() })
             }
             composable("settings/permissions") {
-                PermissionSettingsScreen(onBack = { navController.popBackStack() },
-                    onOpenReminderGuide = { navController.navigate("settings/reminders") { launchSingleTop = true } })
+                val appContext = LocalContext.current.applicationContext
+                PermissionSettingsScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenReminderGuide = { navController.navigate("settings/reminders") { launchSingleTop = true } },
+                    readReminderReadiness = { ReminderReadinessReader.read(appContext) },
+                )
             }
             composable("settings/reminders") {
                 val appContext = LocalContext.current.applicationContext

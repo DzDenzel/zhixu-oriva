@@ -54,7 +54,7 @@ fun ConnectionSettingsScreen(
     var confirmLocal by remember { mutableStateOf(false) }
     var showConfig by remember { mutableStateOf(false) }
     var showScanner by remember { mutableStateOf(false) }
-    var connectedPrompt by remember { mutableStateOf<ConnectionConfig?>(null) }
+    var connectedPrompt by remember { mutableStateOf<Pair<ConnectionConfig, Boolean>?>(null) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
 
@@ -93,12 +93,14 @@ fun ConnectionSettingsScreen(
         busy = true
         scope.launch {
             try {
-                val resolvedConfig = if (config != null && config.instanceLabel == "我的知序" && previewHealth == null) {
-                    val health = withContext(Dispatchers.IO) { ConnectionProbe.probeHealth(config) }
-                    health.instanceLabel?.let { config.copy(instanceLabel = it) } ?: config
+                val health = if (config != null) {
+                    previewHealth?.takeIf { previewKey == config.apiBaseUrl }
+                        ?: withContext(Dispatchers.IO) { ConnectionProbe.probeHealth(config) }
                 } else {
-                    config
+                    null
                 }
+                val resolvedConfig = resolveConnectionLabelFromHealth(config, health)
+                val reachable = health?.reachable == true
                 val sameInstance = connection.instanceId == resolvedConfig?.instanceId
                 AppSync.get(context).withSessionChange {
                     TokenStore.changeConnection(context.planLockPreferences, resolvedConfig)
@@ -113,12 +115,15 @@ fun ConnectionSettingsScreen(
                 val needsLogin = resolvedConfig != null && !TokenStore.state.value.session.signedIn
                 message = when {
                     resolvedConfig == null -> "已设为仅本地使用，计划与记录已保留"
-                    sameInstance -> "连接已保存，重启后仍有效"
-                    needsLogin -> "连接已保存，重启后仍有效。可立即登录账号开始同步，本地数据已保留。"
-                    else -> "连接已保存，重启后仍有效。本地数据已保留。"
+                    sameInstance && reachable -> "连接已保存，重启后仍有效"
+                    sameInstance -> "连接已保存（当前暂未连上服务器），重启后仍有效"
+                    needsLogin && reachable -> "连接已保存，重启后仍有效。可立即登录账号开始同步，本地数据已保留。"
+                    needsLogin -> "连接已保存（当前暂未连上服务器），待服务器在线后可登录同步，本地数据已保留。"
+                    reachable -> "连接已保存，重启后仍有效。本地数据已保留。"
+                    else -> "连接已保存（当前暂未连上服务器），重启后仍有效。本地数据已保留。"
                 }
                 if (firstRun && resolvedConfig != null && needsLogin) {
-                    connectedPrompt = resolvedConfig
+                    connectedPrompt = resolvedConfig to reachable
                 } else if (firstRun && resolvedConfig != null) {
                     onFinishFirstRun()
                 }
@@ -204,18 +209,17 @@ fun ConnectionSettingsScreen(
         )
     }
 
-    connectedPrompt?.let { config ->
+    connectedPrompt?.let { (config, reachable) ->
+        val (promptTitle, promptBody) = connectionSaveDialogCopy(config.instanceLabel, reachable)
         AlertDialog(
             onDismissRequest = {},
-            title = { Text("已连上「${config.instanceLabel}」") },
-            text = {
-                Text("连接已保存。现在登录你的知序账号，即可开始同步计划与日程；也可以先仅在本地使用。")
-            },
+            title = { Text(promptTitle) },
+            text = { Text(promptBody) },
             confirmButton = {
                 Button(onClick = {
                     connectedPrompt = null
                     onLogin()
-                }) { Text("立即登录账号") }
+                }) { Text(if (reachable) "立即登录账号" else "先前往登录") }
             },
             dismissButton = {
                 TextButton(onClick = {
@@ -350,3 +354,19 @@ fun ConnectionSettingsScreen(
         }
     }
 }
+
+internal fun resolveConnectionLabelFromHealth(
+    config: ConnectionConfig?,
+    health: ConnectionHealthResult?,
+): ConnectionConfig? {
+    if (config == null || config.instanceLabel != "我的知序") return config
+    val serverLabel = health?.instanceLabel ?: return config
+    return config.copy(instanceLabel = serverLabel)
+}
+
+internal fun connectionSaveDialogCopy(instanceLabel: String, reachable: Boolean): Pair<String, String> =
+    if (reachable) {
+        "已连上「$instanceLabel」" to "连接已保存。现在登录你的知序账号，即可开始同步计划与日程；也可以先仅在本地使用。"
+    } else {
+        "已保存「$instanceLabel」" to "连接已保存，但当前暂未连上服务器。可在服务器恢复后再登录同步，或先仅在本地使用。"
+    }

@@ -65,7 +65,11 @@ import kotlinx.coroutines.CancellationException
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PermissionSettingsScreen(onBack: () -> Unit, onOpenReminderGuide: () -> Unit) {
+fun PermissionSettingsScreen(
+    onBack: () -> Unit,
+    onOpenReminderGuide: () -> Unit,
+    readReminderReadiness: (suspend () -> com.planlock.app.api.ReminderReadiness)? = null,
+) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -90,12 +94,12 @@ fun PermissionSettingsScreen(onBack: () -> Unit, onOpenReminderGuide: () -> Unit
     LaunchedEffect(context) {
         com.planlock.app.api.PlanTimingPreferences.enabled(context.planLockPreferences).collect { punctualStart = it }
     }
-    // REQ-044 U-R6：权限页用单行入口汇总全屏 / 实时通知 / 后台运行三项状态，细项统一收拢到 ReminderGuideScreen。
-    var reminderItems by remember { mutableStateOf<Map<com.planlock.app.api.ReadinessKey, com.planlock.app.api.ReadinessState>>(emptyMap()) }
-    suspend fun readReminderItems() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        com.planlock.app.security.probeReminderReadiness(context, calendarFallbackOn = false, lastDeferral = null)
-            .items.associate { it.key to it.state }
-    }
+    // REQ-044 U-R6：权限页用单行入口汇总全屏 / 实时通知 / 后台运行三项状态与最近延期记录，细项统一收拢到 ReminderGuideScreen。
+    var reminderReadiness by remember { mutableStateOf<com.planlock.app.api.ReminderReadiness?>(null) }
+    suspend fun readReminderItems() = readReminderReadiness?.invoke()
+        ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.planlock.app.security.probeReminderReadiness(context, calendarFallbackOn = false, lastDeferral = null)
+        }
     fun updateTiming(enabled: Boolean) {
         scope.launch {
             timingSaving = true; timingError = null
@@ -120,12 +124,12 @@ fun PermissionSettingsScreen(onBack: () -> Unit, onOpenReminderGuide: () -> Unit
         locationRequested = hasRequestedLocation() || persistedLocationRequested
         states = readStates()
         locationRationale = activity?.shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_COARSE_LOCATION) == true
-        reminderItems = readReminderItems()
+        reminderReadiness = readReminderItems()
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                scope.launch { reminderItems = readReminderItems() }
+                scope.launch { reminderReadiness = readReminderItems() }
                 states = readStates()
                 reminderCanAlert = PlanReminderChannel.canAlert(context)
                 locationRequested = locationRequested || hasRequestedLocation()
@@ -242,7 +246,7 @@ fun PermissionSettingsScreen(onBack: () -> Unit, onOpenReminderGuide: () -> Unit
                 }
             }
             item {
-                val reminderSummary = summarizeReminderReadiness(reminderItems)
+                val reminderSummary = summarizeReminderReadiness(reminderReadiness)
                 SettingsGroup {
                     SettingsSwitchItem("准时开始",
                         if (punctualStart != false) "用系统闹钟通道让计划准点开始；部分手机还需在系统里允许后台运行"
@@ -282,17 +286,41 @@ private val reminderCheckKeys = listOf(
 )
 
 internal fun summarizeReminderReadiness(
-    items: Map<com.planlock.app.api.ReadinessKey, com.planlock.app.api.ReadinessState>,
+    readiness: com.planlock.app.api.ReminderReadiness?,
 ): ReminderReadinessSummary {
-    if (items.isEmpty()) {
+    if (readiness == null) {
+        return ReminderReadinessSummary("去查看", false, "点按核对全屏提醒、实时通知与后台运行状态")
+    }
+    val itemMap = readiness.items.associate { it.key to it.state }
+    return summarizeReminderReadiness(itemMap, readiness.lastDeferral != null)
+}
+
+internal fun summarizeReminderReadiness(
+    items: Map<com.planlock.app.api.ReadinessKey, com.planlock.app.api.ReadinessState>,
+    deferred: Boolean = false,
+): ReminderReadinessSummary {
+    if (items.isEmpty() && !deferred) {
         return ReminderReadinessSummary("去查看", false, "点按核对全屏提醒、实时通知与后台运行状态")
     }
     val offCount = reminderCheckKeys.count { items[it] == com.planlock.app.api.ReadinessState.OFF }
-    if (offCount > 0) {
-        return ReminderReadinessSummary("待处理（$offCount 项）", false, "有 $offCount 项提醒保障未开启，点按逐项处理")
-    }
     val unknownCount = reminderCheckKeys.count {
         (items[it] ?: com.planlock.app.api.ReadinessState.UNKNOWN) == com.planlock.app.api.ReadinessState.UNKNOWN
+    }
+    val attentionCount = offCount + unknownCount
+    if (offCount > 0 || deferred) {
+        return when {
+            attentionCount > 0 && deferred ->
+                ReminderReadinessSummary("待处理（$attentionCount 项 · 有延期）", false, "近期有提醒被系统推迟，且有 $attentionCount 项保障待处理或核对")
+            attentionCount > 0 ->
+                ReminderReadinessSummary(
+                    "待处理（$attentionCount 项）",
+                    false,
+                    if (unknownCount > 0) "有 $offCount 项未开启、$unknownCount 项待系统核对，点按逐项处理"
+                    else "有 $offCount 项提醒保障未开启，点按逐项处理",
+                )
+            else ->
+                ReminderReadinessSummary("曾有延期", false, "近期有提醒被系统推迟，点按查看系统设置排查")
+        }
     }
     if (unknownCount > 0) {
         return ReminderReadinessSummary("待确认（$unknownCount 项）", false, "有 $unknownCount 项需在系统设置中核对，点按查看细节")
