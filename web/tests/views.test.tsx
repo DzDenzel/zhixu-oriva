@@ -9,7 +9,7 @@ import { PlansPage } from '../src/pages/PlansPage';
 import { PluginsPage } from '../src/pages/PluginsPage';
 import { SchedulesPage } from '../src/pages/SchedulesPage';
 import { TodayPage } from '../src/pages/TodayPage';
-import type { JournalItem, MeResponse, PlanItem, PluginCatalogDocument, ScheduleItem, StrategyItem } from '../src/types';
+import type { JournalItem, MeResponse, PlanItem, PluginCatalogDocument, ScheduleItem, StrategyItem, TodaySummary } from '../src/types';
 import {
   buildZhixingBrief,
   evaluatePlanTodayStatus,
@@ -1687,24 +1687,33 @@ describe('BUG-147 & CHANGE-068: cross-midnight plan status, official BrandMark S
       id: 13,
       repeatRule: { type: 'weekly', weekdays: '1,2' as unknown as number[] },
     };
-    const legacyFallbackWeekly: PlanItem = {
+    const explicitInvalidWithLegacyDays: PlanItem = {
       ...allInvalidWeekly,
       id: 14,
       repeatRule: { type: 'weekly', weekdays: [true] as unknown as number[], days: [2, 4] } as PlanItem['repeatRule'],
+    };
+    const omittedWeekdaysWithLegacyDays: PlanItem = {
+      ...allInvalidWeekly,
+      id: 140,
+      repeatRule: { type: 'weekly', days: [2, 4] } as unknown as PlanItem['repeatRule'],
     };
 
     const sat0050 = new Date(2026, 10, 28, 0, 50); // Saturday
     expect(isPlanScheduledOnDate(allInvalidWeekly, '2026-11-28', '2026-11-28')).toBe(false);
     expect(isPlanScheduledOnDate(emptyWeekly, '2026-11-28', '2026-11-28')).toBe(false);
     expect(isPlanScheduledOnDate(nonArrayWeekly, '2026-11-28', '2026-11-28')).toBe(false);
+    expect(isPlanScheduledOnDate(explicitInvalidWithLegacyDays, '2026-11-26', '2026-11-26')).toBe(false);
     expect(formatRepeatRule(allInvalidWeekly.repeatRule)).toBe('每周');
+    expect(formatRepeatRule(explicitInvalidWithLegacyDays.repeatRule)).toBe('每周');
     expect(formatRepeatRule(allInvalidWeekly.repeatRule)).not.toContain('undefined');
-    expect(evaluateTodayPlans([allInvalidWeekly, emptyWeekly, nonArrayWeekly], new Set(), sat0050, '2026-11-28')).toHaveLength(0);
+    expect(
+      evaluateTodayPlans([allInvalidWeekly, emptyWeekly, nonArrayWeekly, explicitInvalidWithLegacyDays], new Set(), sat0050, '2026-11-28'),
+    ).toHaveLength(0);
 
-    // Valid legacy days [2,4] takes over when weekdays holds only invalid tokens
-    expect(formatRepeatRule(legacyFallbackWeekly.repeatRule)).toBe('每周 周二、周四');
-    expect(isPlanScheduledOnDate(legacyFallbackWeekly, '2026-11-26', '2026-11-26')).toBe(true); // Thu
-    expect(isPlanScheduledOnDate(legacyFallbackWeekly, '2026-11-28', '2026-11-28')).toBe(false); // Sat
+    // Valid legacy days [2,4] takes over ONLY when canonical weekdays is omitted
+    expect(formatRepeatRule(omittedWeekdaysWithLegacyDays.repeatRule)).toBe('每周 周二、周四');
+    expect(isPlanScheduledOnDate(omittedWeekdaysWithLegacyDays, '2026-11-26', '2026-11-26')).toBe(true); // Thu
+    expect(isPlanScheduledOnDate(omittedWeekdaysWithLegacyDays, '2026-11-28', '2026-11-28')).toBe(false); // Sat
 
     // 2) Early-ended cross-midnight occurrence parity
     const dailySleep: PlanItem = {
@@ -1777,5 +1786,65 @@ describe('BUG-147 & CHANGE-068: cross-midnight plan status, official BrandMark S
     expect(container.textContent).toContain('0/1');
     expect(container.textContent).not.toContain('今日已达成');
     expect(container.textContent).not.toContain('提前解锁');
+
+    // 4) Missing-date summary must also be rejected, and an out-of-order older loadAll response must NOT overwrite newer data
+    const missingDateStub = baseClientStub({
+      getToday: vi.fn().mockResolvedValue({
+        date: undefined as unknown as string,
+        executions: [{ id: 100, planId: 18, status: 1 }],
+        unlockCount: 5,
+        violationCount: 3,
+      }),
+      listPlans: vi.fn().mockResolvedValue([fridayCrossMidnightPlan]),
+      listSchedules: vi.fn().mockResolvedValue([]),
+      pullSyncMetadata: vi.fn(async () => ({ planTypes: [] })),
+    });
+    render(<TodayPage api={missingDateStub} me={null} now={sat0050} />, container);
+    await flushUi();
+    expect(container.textContent).toContain('0/1');
+    expect(container.textContent).not.toContain('提前解锁');
+    expect(container.textContent).not.toContain('违规结束');
+
+    let resolveFirstToday!: (val: TodaySummary) => void;
+    let todayCall = 0;
+    const raceStub = baseClientStub({
+      getToday: vi.fn().mockImplementation(() => {
+        todayCall += 1;
+        if (todayCall === 1) {
+          return new Promise<TodaySummary>((resolve) => {
+            resolveFirstToday = resolve;
+          });
+        }
+        return Promise.resolve({
+          date: '2026-11-28',
+          executions: [],
+          unlockCount: 4,
+          violationCount: 0,
+        });
+      }),
+      listPlans: vi.fn().mockResolvedValue([fridayCrossMidnightPlan]),
+      listSchedules: vi.fn().mockResolvedValue([]),
+      pullSyncMetadata: vi.fn(async () => ({ planTypes: [] })),
+    });
+
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2026, 10, 27, 23, 59, 50));
+      render(<TodayPage api={raceStub} me={null} />, container);
+      await vi.advanceTimersByTimeAsync(20); // flush mount effect -> fires 1st loadAll & arms tick timer
+      await vi.advanceTimersByTimeAsync(12_000); // crosses midnight -> fires 2nd loadAll -> unlockCount=4
+      await vi.advanceTimersByTimeAsync(20);
+      expect(todayCall).toBe(2);
+      expect(container.textContent).toContain('提前解锁4');
+
+      // Late 1st response arrives with missing/stale date and bogus stats -> must be discarded!
+      resolveFirstToday({ date: '2026-11-27', executions: [{ id: 1, planId: 18, status: 1 }], unlockCount: 0, violationCount: 9 });
+      await vi.advanceTimersByTimeAsync(20);
+      expect(container.textContent).toContain('提前解锁4');
+      expect(container.textContent).not.toContain('违规结束');
+      expect(container.textContent).not.toContain('今日已达成');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

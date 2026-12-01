@@ -94,8 +94,10 @@ export function resolveStrictWeeklyDays(rule?: {
     }
     return Array.from(unique).sort((a, b) => a - b);
   };
-  const primary = parseList(rule.weekdays);
-  return primary.length > 0 ? primary : parseList(rule.days);
+  if (rule.weekdays !== undefined && rule.weekdays !== null) {
+    return parseList(rule.weekdays);
+  }
+  return parseList(rule.days);
 }
 
 export function formatRepeatRule(rule?: PlanRepeatRule | null): string {

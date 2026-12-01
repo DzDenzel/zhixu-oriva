@@ -34,11 +34,13 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
   const [errorText, setErrorText] = useState<string | null>(null);
   const [clockNow, setClockNow] = useState<Date>(() => fixedNow ?? new Date());
   const loadedDateRef = useRef<string>(todayIsoDate(fixedNow ?? new Date()));
+  const loadSeqRef = useRef(0);
 
   const currentNow = fixedNow ?? clockNow;
   const todayDate = todayIsoDate(currentNow);
 
   async function loadAll() {
+    const seq = ++loadSeqRef.current;
     const gen = api.getSessionGeneration();
     setLoading(true);
     setErrorText(null);
@@ -54,7 +56,7 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
         api.listSchedules(),
         api.pullSyncMetadata().catch(() => null),
       ]);
-      if (!api.isGenerationCurrent(gen)) return;
+      if (!api.isGenerationCurrent(gen) || loadSeqRef.current !== seq) return;
       setTodaySummary(todayData);
       setPlans(planList);
       setSchedules(scheduleList);
@@ -62,12 +64,12 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
         setPlanTypes(mergePlanTypes(syncMeta.planTypes));
       }
     } catch (err) {
-      if (err instanceof StaleSessionError) return;
+      if (loadSeqRef.current !== seq || err instanceof StaleSessionError) return;
       if (err instanceof ApiError && !err.isUnauthorized) {
         setErrorText(err.message);
       }
     } finally {
-      if (api.isGenerationCurrent(gen)) {
+      if (api.isGenerationCurrent(gen) && loadSeqRef.current === seq) {
         setLoading(false);
       }
     }
@@ -103,7 +105,7 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
     };
   }, [fixedNow]);
 
-  const summaryMatchesToday = !todaySummary?.date || todaySummary.date === todayDate;
+  const summaryMatchesToday = Boolean(todaySummary?.date && todaySummary.date === todayDate);
   const executions = summaryMatchesToday ? (todaySummary?.executions ?? []) : [];
   const completedIds = new Set(executions.filter((e) => e.status === 1).map((e) => e.planId));
 
