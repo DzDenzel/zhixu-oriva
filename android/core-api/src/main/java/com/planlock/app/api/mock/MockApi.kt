@@ -107,7 +107,7 @@ class MockApi : PlanLockApi {
     override suspend fun upsertStrategy(planId: Long, baseVersion: Long?, req: StrategyUpsertRequest): ApiResponse<StrategyDto> =
         ApiResponse(0, "ok", StrategyDto(planId = planId, blacklistApps = req.blacklistApps, whitelistApps = req.whitelistApps))
 
-    override suspend fun today(): ApiResponse<TodaySummary> =
+    override suspend fun today(tz: String): ApiResponse<TodaySummary> =
         ApiResponse(0, "ok", TodaySummary())
 
     override suspend fun stats(period: String): ApiResponse<StatsResponse> =

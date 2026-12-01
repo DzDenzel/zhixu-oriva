@@ -456,6 +456,7 @@ private fun TodayOverviewContent(
     val isToday = model.selectedKey == model.todayKey
     val entries = model.timeline
     val listEntries = remember(entries) { todayListEntries(entries) }
+    val rowEntries = remember(listEntries, model.active?.id) { todayTimelineRows(listEntries, model.active?.id) }
     val typeOf: (TimelineEntry) -> String? = { e ->
         if (e.kind == TimelineKind.PLAN) model.plans.firstOrNull { it.id == e.id }?.type else null
     }
@@ -526,28 +527,28 @@ private fun TodayOverviewContent(
                         Text("回到今天", color = InkTone.vermilion, style = MaterialTheme.typography.labelLarge)
                     }
                 }
-                model.active?.let { plan -> NowStrip(plan, model.nowMinutes) { actions.onPause(plan) } }
+                model.active?.let { plan ->
+                    NowStrip(
+                        plan = plan,
+                        nowMinutes = model.nowMinutes,
+                        onOpen = { actions.onOpenPlan(plan.id) },
+                        onPause = { actions.onPause(plan) },
+                    )
+                }
             }
         }
-        if (listEntries.isNotEmpty()) {
+        if (rowEntries.isNotEmpty()) {
             item { Spacer(Modifier.height(12.dp)) }
-            itemsIndexed(listEntries, key = { _, entry -> "entry-${entry.kind}-${entry.id}-${entry.startMin}" }) { index, entry ->
+            itemsIndexed(rowEntries, key = { _, entry -> "entry-${entry.kind}-${entry.id}-${entry.startMin}" }) { index, entry ->
                 TimelineRow(entry, entryHue(entry, typeOf(entry), model.customTypes), todayRowKind(entry, typeOf(entry), model.customTypes), Modifier.inkReveal(3 + index, introKey = TODAY_INTRO, introLeadMs = com.planlock.design.TODAY_INTRO_LEAD_MS)) {
                     if (entry.kind == TimelineKind.PLAN) actions.onOpenPlan(entry.id) else actions.onOpenSchedule(entry.id)
                 }
             }
         }
-        if (model.streak > 0 || model.violations > 0 || model.unlocks > 0) {
-            item {
-                Text(
-                    listOfNotNull(
-                        "连续 ${model.streak} 天".takeIf { model.streak > 0 },
-                        "违规 ${model.violations}".takeIf { model.violations > 0 },
-                        "解锁 ${model.unlocks}".takeIf { model.unlocks > 0 },
-                    ).joinToString("　"),
-                    style = InkText.caption, color = InkTone.soft,
-                    modifier = Modifier.fillMaxWidth().padding(top = 22.dp),
-                )
+        val statItems = todayStatsSummaryItems(model.streak, model.violations, model.unlocks)
+        if (statItems.isNotEmpty()) {
+            item(key = "today-stats-strip") {
+                TodayStatsStrip(statItems, Modifier.padding(top = 18.dp))
             }
         }
         item(key = "today-journal-entry") {
@@ -723,14 +724,18 @@ private fun WeatherInfoDialog(snapshot: WeatherSnapshot, fromCache: Boolean, onD
  * 起止时间移到名称同一行右端，右下角只留倒计时与进度线，悬浮按钮压上去也不挡操作。
  */
 @Composable
-private fun NowStrip(plan: PlanSnapshotEntity, nowMinutes: Int, onPause: () -> Unit) {
+private fun NowStrip(plan: PlanSnapshotEntity, nowMinutes: Int, onOpen: () -> Unit, onPause: () -> Unit) {
     val remaining = PlanTime.remainingMinutes(plan, nowMinutes)
     val progress = PlanTime.progress(plan, nowMinutes).coerceIn(0f, 1f)
     val reduced = LocalReducedMotion.current
     val grow by androidx.compose.animation.core.animateFloatAsState(progress,
         if (reduced) androidx.compose.animation.core.snap() else tween(800, easing = Ink.Easing), label = "now-progress")
-    Column(Modifier.fillMaxWidth().padding(top = 16.dp).clip(RoundedCornerShape(20.dp)).background(InkTone.vermilion.inkTint())
-        .padding(start = 18.dp, end = 6.dp, top = 4.dp, bottom = 14.dp)) {
+    Column(
+        Modifier.fillMaxWidth().padding(top = 16.dp).clip(RoundedCornerShape(20.dp))
+            .background(InkTone.vermilion.inkTint())
+            .clickable(onClick = onOpen)
+            .padding(start = 18.dp, end = 6.dp, top = 4.dp, bottom = 14.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             InkPulseDot(InkTone.vermilion, dotSize = 6.dp)
             Text(" 正在进行", style = InkText.caption.copy(fontWeight = FontWeight.SemiBold), color = InkTone.vermilion)
@@ -744,17 +749,74 @@ private fun NowStrip(plan: PlanSnapshotEntity, nowMinutes: Int, onPause: () -> U
             Text("${PlanTime.format(plan.startTime)} — ${PlanTime.format(plan.endTime)}", style = InkText.meta, color = InkTone.soft,
                 modifier = Modifier.padding(start = 8.dp), maxLines = 1)
         }
-        com.planlock.design.FitText(
-            "剩余 %02d:%02d".format(remaining / 60, remaining % 60),
-            V2Tokens.numeralHero.themed().copy(fontSize = 48.sp, lineHeight = 54.sp),
-            InkTone.text,
-            minSize = 28.sp,
-        )
+        Row(
+            modifier = Modifier.padding(top = 4.dp, end = 12.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                "剩余",
+                style = InkText.caption.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                color = InkTone.soft,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+            com.planlock.design.FitText(
+                "%02d:%02d".format(Locale.US, remaining / 60, remaining % 60),
+                V2Tokens.numeralHero.themed().copy(fontSize = 42.sp, lineHeight = 46.sp),
+                InkTone.text,
+                minSize = 28.sp,
+            )
+        }
         Box(Modifier.fillMaxWidth().padding(top = 6.dp, end = 12.dp).height(2.dp).background(InkTone.hairline)) {
             Box(Modifier.fillMaxWidth(grow).height(2.dp).background(InkTone.vermilion))
         }
     }
 }
+
+@Composable
+private fun TodayStatsStrip(items: List<String>, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = InkTone.raised,
+        border = BorderStroke(0.5.dp, InkTone.hairline),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            items.forEachIndexed { index, label ->
+                if (index > 0) {
+                    Box(Modifier.width(1.dp).height(14.dp).background(InkTone.hairline))
+                }
+                Text(
+                    text = label,
+                    style = InkText.caption.copy(fontWeight = FontWeight.Medium),
+                    color = InkTone.soft,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+                )
+            }
+        }
+    }
+}
+
+internal fun todayTimelineRows(
+    listEntries: List<TimelineEntry>,
+    activeRunningPlanId: Long?,
+): List<TimelineEntry> = if (activeRunningPlanId == null) {
+    listEntries
+} else {
+    listEntries.filterNot { it.kind == TimelineKind.PLAN && it.id == activeRunningPlanId && it.isRunningNow }
+}
+
+internal fun todayStatsSummaryItems(streak: Int, violations: Int, unlocks: Int): List<String> = listOfNotNull(
+    "连续 $streak 天".takeIf { streak > 0 },
+    "分心 $violations 次".takeIf { violations > 0 },
+    "提前解锁 $unlocks".takeIf { unlocks > 0 },
+)
 
 /** 一项安排的颜色：进行中（仅定时安排）= 朱；日程 = 琥珀；计划 = 按类型。 */
 private fun entryHue(entry: TimelineEntry, type: String?, customTypes: List<PlanTypeDefinition> = emptyList()): InkHue.Hue = when {

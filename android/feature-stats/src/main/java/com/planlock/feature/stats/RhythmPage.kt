@@ -328,15 +328,88 @@ internal fun RhythmPlansCard(plans: List<PlanPerformance>, custom: List<PlanType
 /** F5：分心（无行为证据时整块不出现）。 */
 @Composable
 internal fun RhythmDistractionCard(distraction: Distraction) {
-    val max = distraction.topSources.maxOfOrNull { it.minutes }?.coerceAtLeast(1) ?: 1
+    val totalSeconds = effectiveDistractionSeconds(distraction)
+    val maxSeconds = distraction.topSources.maxOfOrNull { effectiveSourceSeconds(it) }?.coerceAtLeast(1) ?: 1
+    var showDetails by rememberSaveable { mutableStateOf(false) }
+    val subtitle = buildString {
+        append("近 7 天共 ")
+        append(secondsOrMinutesLabel(totalSeconds))
+        if (distraction.eventCount7d > 0) append(" · ${distraction.eventCount7d} 次")
+    }
     RhythmCard {
-        CardTitle("分心", "近 7 天共 ${minutesLabel(distraction.minutes7d)}")
+        CardTitle("分心", subtitle)
+        Text(
+            "专注期间切出至其他应用，不采集屏幕或聊天内容",
+            style = InkText.caption,
+            color = InkTone.soft,
+        )
         distraction.topSources.take(3).forEach { source ->
+            val srcSeconds = effectiveSourceSeconds(source)
             Row(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(source.appName, style = MaterialTheme.typography.bodyLarge, color = InkTone.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.width(112.dp))
-                ProgressTrack(source.minutes.toFloat() / max, InkTone.accent, Modifier.weight(1f))
-                Text(minutesLabel(source.minutes), style = InkText.caption, color = InkTone.soft, textAlign = TextAlign.End, modifier = Modifier.widthIn(min = 52.dp))
+                Text(
+                    distractionSourceLabel(source),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = InkTone.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.width(124.dp),
+                )
+                ProgressTrack(srcSeconds.toFloat() / maxSeconds, InkTone.accent, Modifier.weight(1f))
+                Text(
+                    secondsOrMinutesLabel(srcSeconds),
+                    style = InkText.caption,
+                    color = InkTone.soft,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.widthIn(min = 56.dp),
+                )
+            }
+        }
+        if (distraction.recentEvents.isNotEmpty()) {
+            TextButton(
+                onClick = { showDetails = !showDetails },
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+            ) {
+                Text(
+                    if (showDetails) "收起明细" else "查看最近明细（${distraction.recentEvents.size}）",
+                    style = InkText.caption.copy(fontWeight = FontWeight.SemiBold),
+                )
+            }
+            if (showDetails) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(InkTone.sunk.copy(alpha = 0.55f)).padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    distraction.recentEvents.forEachIndexed { index, event ->
+                        if (index > 0) {
+                            Box(Modifier.fillMaxWidth().height(0.5.dp).background(InkTone.hairline))
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    event.appName,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = InkTone.text,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    secondsOrMinutesLabel(event.durationSec),
+                                    style = InkText.caption.copy(fontWeight = FontWeight.SemiBold),
+                                    color = InkTone.text,
+                                )
+                            }
+                            val planDisplay = event.planName.ifBlank { if (event.planId > 0L) "已删除计划" else "未关联计划" }
+                            Text(
+                                "${distractionEventTimeLabel(event.startedAt, event.endedAt)} · 「$planDisplay」期间 · ${distractionObservationLabel(event.sourceLevel)}",
+                                style = InkText.caption,
+                                color = InkTone.soft,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

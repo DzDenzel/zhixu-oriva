@@ -1,6 +1,8 @@
 package com.planlock.feature.stats
 
 import com.planlock.app.api.dto.DayCell
+import com.planlock.app.api.dto.Distraction
+import com.planlock.app.api.dto.DistractionSource
 import com.planlock.app.api.dto.Ratio
 import com.planlock.app.record.OccurrenceDate
 import java.util.Locale
@@ -134,6 +136,50 @@ internal fun minutesLabel(minutes: Int): String {
         else -> "${"%.1f".format(Locale.ROOT, m / 60.0).removeSuffix(".0")} 小时"
     }
 }
+
+/** 分心秒级可读标签：不足 1 分钟显示「XX 秒」，1~9 分钟带余秒显示「X 分 YY 秒」，避免「0 分钟」。 */
+internal fun secondsOrMinutesLabel(seconds: Int): String {
+    val s = seconds.coerceAtLeast(0)
+    return when {
+        s < 60 -> "$s 秒"
+        s < 600 -> {
+            val mins = s / 60
+            val rem = s % 60
+            if (rem == 0) "$mins 分钟" else "$mins 分 $rem 秒"
+        }
+        else -> minutesLabel(s / 60)
+    }
+}
+
+internal fun effectiveDistractionSeconds(distraction: Distraction): Int =
+    if (distraction.seconds7d > 0) distraction.seconds7d else distraction.minutes7d.coerceAtLeast(0) * 60
+
+internal fun effectiveSourceSeconds(source: DistractionSource): Int =
+    if (source.seconds > 0) source.seconds else source.minutes.coerceAtLeast(0) * 60
+
+internal fun distractionSourceLabel(source: DistractionSource): String =
+    if (source.count > 0) "${source.appName} · ${source.count} 次" else source.appName
+
+internal fun distractionObservationLabel(sourceLevel: String?): String = when (sourceLevel?.trim()?.uppercase(Locale.ROOT)) {
+    "ACCESSIBILITY" -> "无障碍观测"
+    "USAGE_STATS_APPROXIMATE", "USAGE_STATS" -> "系统使用统计"
+    else -> "系统行为记录"
+}
+
+internal fun distractionEventTimeLabel(startedAt: String, endedAt: String): String {
+    val startMatch = EVENT_TS_REGEX.matchEntire(startedAt.trim()) ?: return startedAt
+    val startDate = startMatch.groupValues[1]
+    val startHm = startMatch.groupValues[2]
+    val dateShort = startDate.substring(5)
+    val endMatch = EVENT_TS_REGEX.matchEntire(endedAt.trim())
+    return if (endMatch != null && endMatch.groupValues[1] == startDate && endMatch.groupValues[2] != startHm) {
+        "$dateShort $startHm–${endMatch.groupValues[2]}"
+    } else {
+        "$dateShort $startHm"
+    }
+}
+
+private val EVENT_TS_REGEX = Regex("^(\\d{4}-\\d{2}-\\d{2})[T ](\\d{2}:\\d{2})(?::\\d{2})?(?:\\.\\d+)?$")
 
 /** 与上一周期比较。[lowerIsBetter]：提前结束少才是好事。返回文字与是否「变好」（null = 持平或无可比）。 */
 internal data class Delta(val text: String, val better: Boolean?, val short: String = text)

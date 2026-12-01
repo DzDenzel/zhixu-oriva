@@ -102,14 +102,19 @@ object RhythmStats {
         return RhythmSummary(headline, streak, week, prevWeek,
             minutes(values(currentStart, tomorrow).sumOf { it.micros }), minutes(values(previousStart, currentStart).sumOf { it.micros }),
             values(currentStart, tomorrow).sumOf { it.early }, values(previousStart, currentStart).sumOf { it.early },
-            calendar, performance, distraction(behavior, recentStart, tomorrow), source)
+            calendar, performance, distraction(behavior, recentStart, tomorrow, byId.mapValues { it.value.name }), source)
     }
 
     private data class Counts(val completed: Int, val early: Int, val missed: Int, val micros: Long) {
         val total get() = completed + early + missed
     }
 
-    private fun distraction(rows: List<RhythmBehavior>, start: String, end: String): Distraction? {
+    private fun distraction(
+        rows: List<RhythmBehavior>,
+        start: String,
+        end: String,
+        planNames: Map<Long, String> = emptyMap(),
+    ): Distraction? {
         val closed = rows.withIndex().distinctBy { (i, r) -> identity(r.clientId, r.id, i) }.map { it.value }
             .filter {
                 val from = it.startedAt
@@ -123,10 +128,54 @@ object RhythmStats {
         val groups = closed.groupBy { it.packageName?.takeIf(String::isNotBlank) ?: "unknown" }
         val sources = groups.map { (pkg, values) ->
             val latest = values.sortedWith(compareByDescending<RhythmBehavior> { it.startedAt }.thenByDescending { it.id }).first()
-            Triple(pkg, latest.appName?.takeIf(String::isNotBlank) ?: pkg, values.sumOf { it.durationMs ?: 0 })
-        }.sortedWith(compareByDescending<Triple<String, String, Long>> { it.third }.thenBy { it.first })
-        return Distraction((closed.sumOf { it.durationMs ?: 0 } / 60_000).toInt(),
-            sources.take(3).map { DistractionSource(it.second, (it.third / 60_000).toInt()) })
+            val totalMs = values.sumOf { it.durationMs ?: 0L }
+            val appName = latest.appName?.takeIf(String::isNotBlank) ?: pkg
+            DistractionSource(
+                appName = appName,
+                minutes = (totalMs / 60_000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                seconds = msToSeconds(totalMs),
+                count = values.size,
+            ) to (totalMs to pkg)
+        }.sortedWith(compareByDescending<Pair<DistractionSource, Pair<Long, String>>> { it.second.first }.thenBy { it.second.second })
+            .map { it.first }
+        val totalMs = closed.sumOf { it.durationMs ?: 0L }
+        val recentEvents = closed
+            .sortedWith(
+                compareByDescending<RhythmBehavior> { it.startedAt }
+                    .thenByDescending { it.endedAt }
+                    .thenByDescending { it.id },
+            )
+            .take(20)
+            .map { row ->
+                val app = row.appName?.takeIf(String::isNotBlank)
+                    ?: row.packageName?.takeIf(String::isNotBlank)
+                    ?: "未知应用"
+                val planName = planNames[row.planId]
+                    ?: if (row.planId > 0L) "已删除计划" else "未关联计划"
+                DistractionEvent(
+                    appName = app,
+                    packageName = row.packageName.orEmpty(),
+                    planId = row.planId,
+                    planName = planName,
+                    startedAt = row.startedAt.orEmpty(),
+                    endedAt = row.endedAt.orEmpty(),
+                    durationSec = msToSeconds(row.durationMs ?: 0L),
+                    sourceLevel = row.sourceLevel,
+                )
+            }
+        return Distraction(
+            minutes7d = (totalMs / 60_000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            topSources = sources.take(3),
+            seconds7d = msToSeconds(totalMs),
+            eventCount7d = closed.size,
+            recentEvents = recentEvents,
+        )
+    }
+
+    private fun msToSeconds(durationMs: Long): Int = when {
+        durationMs <= 0L -> 0
+        durationMs < 1_000L -> 1
+        else -> (durationMs / 1_000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
 
     private fun statusChanges(raw: String?): List<Pair<String, Int>> = runCatching {

@@ -248,7 +248,9 @@ fun StatsScreen(onOpenPlan: (Long) -> Unit = {}) {
                         item(key = "completion") { RhythmCompletionCard(summary) }
                         item(key = "chart") { RhythmChartCard(summary, today) }
                         if (summary.plans.isNotEmpty()) item(key = "plans") { RhythmPlansCard(summary.plans, rhythmState.customPlanTypes, onOpenPlan) }
-                        summary.distraction?.takeIf { it.topSources.isNotEmpty() || it.minutes7d > 0 }?.let { d -> item(key = "distraction") { RhythmDistractionCard(d) } }
+                        summary.distraction?.takeIf {
+                            it.topSources.isNotEmpty() || it.seconds7d > 0 || it.minutes7d > 0 || it.recentEvents.isNotEmpty()
+                        }?.let { d -> item(key = "distraction") { RhythmDistractionCard(d) } }
                         if (visibleInsights(insights).isNotEmpty()) item(key = "insights") {
                             InsightBlock(insights) { insight, feedback -> scope.launch { insightRepository.setFeedback(insight.id, feedback) } }
                         }

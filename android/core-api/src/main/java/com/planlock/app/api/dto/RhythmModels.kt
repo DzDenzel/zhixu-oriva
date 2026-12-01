@@ -53,10 +53,33 @@ data class PlanPerformance(
 )
 
 @Serializable
-data class Distraction(val minutes7d: Int, val topSources: List<DistractionSource>)
+data class Distraction(
+    val minutes7d: Int,
+    val topSources: List<DistractionSource>,
+    val seconds7d: Int = 0,
+    val eventCount7d: Int = 0,
+    val recentEvents: List<DistractionEvent> = emptyList(),
+)
 
 @Serializable
-data class DistractionSource(val appName: String, val minutes: Int)
+data class DistractionSource(
+    val appName: String,
+    val minutes: Int,
+    val seconds: Int = 0,
+    val count: Int = 0,
+)
+
+@Serializable
+data class DistractionEvent(
+    val appName: String,
+    val packageName: String = "",
+    val planId: Long = 0,
+    val planName: String = "",
+    val startedAt: String = "",
+    val endedAt: String = "",
+    val durationSec: Int = 0,
+    val sourceLevel: String? = null,
+)
 
 /** Closed behavior evidence, independently synchronized from the removable upload queue. */
 @Serializable

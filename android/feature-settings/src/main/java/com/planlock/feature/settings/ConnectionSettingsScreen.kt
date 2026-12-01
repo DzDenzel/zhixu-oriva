@@ -51,12 +51,42 @@ fun ConnectionSettingsScreen(
     var previewProbing by remember { mutableStateOf(false) }
     var previewHealth by remember { mutableStateOf<ConnectionHealthResult?>(null) }
     var previewKey by remember { mutableStateOf<String?>(null) }
+    var previewProbeNonce by remember { mutableIntStateOf(0) }
+    var probingCurrent by remember { mutableStateOf(false) }
     var confirmLocal by remember { mutableStateOf(false) }
     var showConfig by remember { mutableStateOf(false) }
     var showScanner by remember { mutableStateOf(false) }
     var connectedPrompt by remember { mutableStateOf<Pair<ConnectionConfig, Boolean>?>(null) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    val reachability by ConnectionStore.reachability.collectAsState()
+    val currentUrl = connection.config?.apiBaseUrl
+    val currentReachable = reachability.takeIf { it.apiBaseUrl == currentUrl }?.reachable
+
+    fun probeCurrentServer(force: Boolean = false) {
+        val cfg = connection.config ?: return
+        if (probingCurrent) return
+        val existing = ConnectionStore.reachability.value
+        val isFresh = existing.apiBaseUrl == cfg.apiBaseUrl &&
+            existing.reachable != null &&
+            (System.currentTimeMillis() - existing.checkedAtMs) < CONNECTION_PROBE_FRESHNESS_MS
+        if (!force && isFresh) return
+        probingCurrent = true
+        scope.launch {
+            try {
+                val health = withContext(Dispatchers.IO) { ConnectionProbe.probeHealth(cfg) }
+                ConnectionStore.publishReachability(cfg.apiBaseUrl, health.reachable)
+            } finally {
+                probingCurrent = false
+            }
+        }
+    }
+
+    LaunchedEffect(firstRun, currentUrl) {
+        if (!firstRun && currentUrl != null) {
+            probeCurrentServer(force = false)
+        }
+    }
 
     fun parse(text: String) {
         preview = null
@@ -66,6 +96,7 @@ fun ConnectionSettingsScreen(
             val parsed = ConnectionConfig.parseUserInput(text)
             preview = parsed
             previewKey = parsed.apiBaseUrl
+            previewProbeNonce++
             message = null
         } catch (_: IllegalArgumentException) {
             // 校验失败时保留用户输入，方便直接修改，不清空文本框
@@ -73,10 +104,11 @@ fun ConnectionSettingsScreen(
         }
     }
 
-    LaunchedEffect(previewKey) {
+    LaunchedEffect(previewKey, previewProbeNonce) {
         val current = preview ?: return@LaunchedEffect
         val key = previewKey ?: return@LaunchedEffect
         previewProbing = true
+        previewHealth = null
         val health = withContext(Dispatchers.IO) { ConnectionProbe.probeHealth(current) }
         if (previewKey == key) {
             previewHealth = health
@@ -103,6 +135,9 @@ fun ConnectionSettingsScreen(
                 val sameInstance = connection.instanceId == resolvedConfig?.instanceId
                 AppSync.get(context).withSessionChange {
                     TokenStore.changeConnection(context.planLockPreferences, resolvedConfig)
+                }
+                if (resolvedConfig != null) {
+                    ConnectionStore.publishReachability(resolvedConfig.apiBaseUrl, reachable)
                 }
                 preview = null
                 previewKey = null
@@ -230,18 +265,26 @@ fun ConnectionSettingsScreen(
     }
 
     preview?.let { config ->
+        val previewState = connectionPreviewDialogState(
+            reachable = previewHealth?.reachable,
+            healthy = previewHealth?.healthy == true,
+            probing = previewProbing,
+        )
         AlertDialog(
-            onDismissRequest = { if (!busy) { preview = null; previewKey = null } },
-            title = { Text("确认连接后端") },
+            onDismissRequest = { if (!busy) { preview = null; previewKey = null; previewHealth = null } },
+            title = { Text(previewState.title) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(config.instanceLabel, style = MaterialTheme.typography.titleMedium)
-                    when {
-                        previewProbing -> Text("正在获取空间信息…", style = InkText.caption, color = InkTone.soft)
-                        previewHealth?.healthy == true -> Text("服务在线 · 连接正常", style = InkText.caption, color = InkTone.jade)
-                        previewHealth?.reachable == true -> Text("已连上服务器（服务正在启动或未就绪）", style = InkText.caption, color = InkTone.soft)
-                        previewHealth?.reachable == false -> Text("暂未连上服务器，仍可先保存此连接", style = InkText.caption, color = InkTone.soft)
-                    }
+                    Text(
+                        previewState.statusText,
+                        style = InkText.caption,
+                        color = when {
+                            previewState.statusIsError -> MaterialTheme.colorScheme.error
+                            previewState.statusIsPositive -> InkTone.jade
+                            else -> InkTone.soft
+                        },
+                    )
                     Text("服务器地址：${config.apiBaseUrl}", style = MaterialTheme.typography.bodySmall)
                     Text(
                         if (config.lanAllowed) "局域网 / 本机连接" else "HTTPS 加密连接",
@@ -258,8 +301,39 @@ fun ConnectionSettingsScreen(
                     )
                 }
             },
-            confirmButton = { TextButton(onClick = { apply(config) }, enabled = !busy) { Text(if (busy) "正在保存…" else "确认连接") } },
-            dismissButton = { TextButton(onClick = { preview = null; previewKey = null }, enabled = !busy) { Text("取消") } },
+            confirmButton = {
+                when (previewState.actionMode) {
+                    ConnectionPreviewActionMode.CONFIRM_CONNECT -> {
+                        Button(onClick = { apply(config) }, enabled = !busy) {
+                            Text(if (busy) "正在保存…" else "确认连接")
+                        }
+                    }
+                    ConnectionPreviewActionMode.RETRY_OR_SAVE_OFFLINE -> {
+                        Button(onClick = { previewProbeNonce++ }, enabled = !busy && !previewProbing) {
+                            Text("重新测试")
+                        }
+                    }
+                    ConnectionPreviewActionMode.PROBING -> {
+                        TextButton(onClick = {}, enabled = false) {
+                            Text("正在检测…")
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (previewState.actionMode == ConnectionPreviewActionMode.RETRY_OR_SAVE_OFFLINE) {
+                        TextButton(onClick = { apply(config) }, enabled = !busy) {
+                            Text("先保留地址（暂不连线）")
+                        }
+                    }
+                    TextButton(
+                        onClick = { preview = null; previewKey = null; previewHealth = null },
+                        enabled = !busy,
+                    ) { Text("取消") }
+                }
+            },
         )
     }
     if (confirmLocal) AlertDialog(
@@ -292,15 +366,47 @@ fun ConnectionSettingsScreen(
             if (!firstRun) {
                 Text(connection.config?.instanceLabel ?: "仅本地使用", style = MaterialTheme.typography.titleLarge)
                 Text(connection.config?.apiBaseUrl ?: "无需连接后端，也可使用本地日程与计划")
+                if (connection.config != null) {
+                    val statusLine = when {
+                        probingCurrent -> "连接状态：正在检测服务器…"
+                        currentReachable == true -> "连接状态：服务器在线"
+                        currentReachable == false -> "连接状态：服务器当前不可达"
+                        else -> "连接状态：尚未检测"
+                    }
+                    Text(
+                        statusLine,
+                        style = InkText.caption,
+                        color = when {
+                            currentReachable == true -> InkTone.jade
+                            currentReachable == false -> MaterialTheme.colorScheme.error
+                            else -> InkTone.soft
+                        },
+                    )
+                }
                 Text("连接用于账号与同步；网络不可用时，本地功能继续可用。", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (!firstRun && connection.config != null && !auth.session.usable && !auth.ownershipMismatch) {
+                val cardUi = connectionCardPresentation(
+                    instanceLabel = connection.config?.instanceLabel.orEmpty(),
+                    reachable = currentReachable,
+                    probing = probingCurrent,
+                )
                 PresentationCard {
-                    Text("已连接「${connection.config?.instanceLabel}」", style = MaterialTheme.typography.titleMedium)
-                    Text("登录你的知序账号后即可开始同步，或继续仅在本地使用。", style = MaterialTheme.typography.bodySmall, color = InkTone.soft)
+                    Text(cardUi.title, style = MaterialTheme.typography.titleMedium)
+                    Text(cardUi.body, style = MaterialTheme.typography.bodySmall, color = InkTone.soft)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(onClick = onLogin, enabled = !busy) { Text("立即登录账号") }
-                        TextButton(onClick = onBack, enabled = !busy) { Text("暂不登录") }
+                        Button(
+                            onClick = {
+                                if (cardUi.primaryIsLogin) onLogin() else probeCurrentServer(force = true)
+                            },
+                            enabled = !busy && (cardUi.primaryIsLogin || !probingCurrent),
+                        ) { Text(cardUi.primaryLabel) }
+                        TextButton(
+                            onClick = {
+                                if (cardUi.secondaryIsLogin) onLogin() else onBack()
+                            },
+                            enabled = !busy,
+                        ) { Text(cardUi.secondaryLabel) }
                     }
                 }
             }
@@ -345,13 +451,102 @@ fun ConnectionSettingsScreen(
             }
             if (!firstRun && connection.config != null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { probeCurrentServer(force = true) }, enabled = !busy && !probingCurrent) {
+                        Text(if (probingCurrent) "检测中…" else "重新检测连接")
+                    }
                     TextButton(onClick = { showConfig = true }, enabled = !busy) { Text("查看公开连接配置") }
                     TextButton(onClick = { confirmLocal = true }, enabled = !busy) { Text("仅本地使用") }
                 }
             }
-            message?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = if (it.contains("无效") || it.contains("失败") || it.contains("未获得")) MaterialTheme.colorScheme.error else InkTone.text) }
+            message?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (it.contains("无效") || it.contains("失败") || it.contains("未获得")) MaterialTheme.colorScheme.error else InkTone.text,
+                )
+            }
         }
     }
+}
+
+private const val CONNECTION_PROBE_FRESHNESS_MS = 30_000L
+
+internal enum class ConnectionPreviewActionMode { PROBING, CONFIRM_CONNECT, RETRY_OR_SAVE_OFFLINE }
+
+internal data class ConnectionPreviewDialogUi(
+    val title: String,
+    val statusText: String,
+    val statusIsPositive: Boolean,
+    val statusIsError: Boolean,
+    val actionMode: ConnectionPreviewActionMode,
+)
+
+internal fun connectionPreviewDialogState(
+    reachable: Boolean?,
+    healthy: Boolean,
+    probing: Boolean,
+): ConnectionPreviewDialogUi = when {
+    probing || reachable == null -> ConnectionPreviewDialogUi(
+        title = "正在检查后端连接",
+        statusText = "正在检测服务器连接…",
+        statusIsPositive = false,
+        statusIsError = false,
+        actionMode = ConnectionPreviewActionMode.PROBING,
+    )
+    reachable -> ConnectionPreviewDialogUi(
+        title = "确认连接后端",
+        statusText = if (healthy) "服务在线 · 连接正常" else "已连上服务器（服务正在启动或未就绪）",
+        statusIsPositive = healthy,
+        statusIsError = false,
+        actionMode = ConnectionPreviewActionMode.CONFIRM_CONNECT,
+    )
+    else -> ConnectionPreviewDialogUi(
+        title = "暂未连上后端",
+        statusText = "当前无法连接到服务器（请检查是否与电脑处于同一局域网，或服务器是否已启动）",
+        statusIsPositive = false,
+        statusIsError = true,
+        actionMode = ConnectionPreviewActionMode.RETRY_OR_SAVE_OFFLINE,
+    )
+}
+
+internal data class ConnectionCardUi(
+    val title: String,
+    val body: String,
+    val primaryLabel: String,
+    val primaryIsLogin: Boolean,
+    val secondaryLabel: String,
+    val secondaryIsLogin: Boolean,
+)
+
+internal fun connectionCardPresentation(
+    instanceLabel: String,
+    reachable: Boolean?,
+    probing: Boolean,
+): ConnectionCardUi = when (reachable) {
+    true -> ConnectionCardUi(
+        title = "已连接「$instanceLabel」",
+        body = "登录你的知序账号后即可开始同步，或继续仅在本地使用。",
+        primaryLabel = "立即登录账号",
+        primaryIsLogin = true,
+        secondaryLabel = "暂不登录",
+        secondaryIsLogin = false,
+    )
+    false -> ConnectionCardUi(
+        title = "服务器当前不可达「$instanceLabel」",
+        body = "当前无法连接到服务器，请检查是否与电脑处于同一局域网，或服务器是否已启动。",
+        primaryLabel = if (probing) "正在检测…" else "重新检测连接",
+        primaryIsLogin = false,
+        secondaryLabel = "尝试登录",
+        secondaryIsLogin = true,
+    )
+    null -> ConnectionCardUi(
+        title = "已配置「$instanceLabel」（等待连线）",
+        body = if (probing) "正在检测服务器连接状态…" else "尚未确认服务器是否在线，可重新检测连接或尝试登录。",
+        primaryLabel = if (probing) "正在检测…" else "重新检测连接",
+        primaryIsLogin = false,
+        secondaryLabel = "尝试登录",
+        secondaryIsLogin = true,
+    )
 }
 
 internal fun resolveConnectionLabelFromHealth(
