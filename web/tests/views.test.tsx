@@ -1804,6 +1804,7 @@ describe('BUG-147 & CHANGE-068: cross-midnight plan status, official BrandMark S
     expect(container.textContent).toContain('0/1');
     expect(container.textContent).not.toContain('提前解锁');
     expect(container.textContent).not.toContain('违规结束');
+    render(null, container);
 
     let resolveFirstToday!: (val: TodaySummary) => void;
     let todayCall = 0;
@@ -1837,8 +1838,13 @@ describe('BUG-147 & CHANGE-068: cross-midnight plan status, official BrandMark S
       expect(todayCall).toBe(2);
       expect(container.textContent).toContain('提前解锁4');
 
-      // Late 1st response arrives with missing/stale date and bogus stats -> must be discarded!
-      resolveFirstToday({ date: '2026-11-27', executions: [{ id: 1, planId: 18, status: 1 }], unlockCount: 0, violationCount: 9 });
+      // Late 1st response arrives with stale date and bogus stats -> must be discarded!
+      resolveFirstToday({
+        date: '2026-11-27',
+        executions: [{ id: 1, planId: 18, deviceId: 1, planDate: '2026-11-27', status: 1 }],
+        unlockCount: 0,
+        violationCount: 9,
+      });
       await vi.advanceTimersByTimeAsync(20);
       expect(container.textContent).toContain('提前解锁4');
       expect(container.textContent).not.toContain('违规结束');
