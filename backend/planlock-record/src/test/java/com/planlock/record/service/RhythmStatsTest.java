@@ -145,6 +145,22 @@ class RhythmStatsTest {
         assertThat(subSecond.durationSec()).isEqualTo(1);
     }
 
+    @Test void recentEventsTieBreaksSameStartedAtByIdDescendingIgnoringEndedAt() {
+        var today = LocalDate.of(2026, 10, 4);
+        var plan = new RhythmInputs.Plan(10L, "专注", "学习", "{\"type\":\"daily\"}", 1, null);
+        var lowerIdLongerEnd = new RhythmInputs.Behavior(5L, "c-5", "应用A", "app.a",
+                today.atTime(10, 0, 0), today.atTime(10, 5, 0), 300_000L, 10L, "专注", "ACCESSIBILITY");
+        var higherIdShorterEnd = new RhythmInputs.Behavior(9L, "c-9", "应用B", "app.b",
+                today.atTime(10, 0, 0), today.atTime(10, 0, 10), 10_000L, 10L, "专注", "ACCESSIBILITY");
+
+        var summary = RhythmStats.aggregate(List.of(plan), List.of(), List.of(lowerIdLongerEnd, higherIdShorterEnd),
+                today, 30, "Synced", json);
+
+        assertThat(summary.distraction().recentEvents())
+                .extracting(RhythmSummary.DistractionEvent::appName)
+                .containsExactly("应用B", "应用A");
+    }
+
     @Test void legacyTwoArgDistractionConstructorsPreserveBackwardCompatibility() {
         var source = new RhythmSummary.DistractionSource("微信", 3);
         var distraction = new RhythmSummary.Distraction(3, List.of(source));

@@ -56,7 +56,8 @@ public class AuthInterceptor implements HandlerInterceptor {
             try {
                 deviceActivityRecorder.recordActivity(uid, did);
             } catch (RuntimeException ex) {
-                log.warn("Failed to record device activity: uid={}, did={}", uid, did, ex);
+                log.warn("Failed to record device activity: uid={}, did={}, exception={}",
+                        uid, did, ex.getClass().getSimpleName());
             }
         }
         return true;

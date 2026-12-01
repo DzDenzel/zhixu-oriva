@@ -34,7 +34,7 @@ public interface ViolationRecordMapper {
     int insert(ViolationRecord record);
 
     @Select("SELECT v.* FROM violation_records v JOIN plans p ON v.plan_id = p.id "
-            + "WHERE p.user_id = #{userId} AND v.record_at BETWEEN #{start} AND #{end} "
+            + "WHERE p.user_id = #{userId} AND v.record_at >= #{start} AND v.record_at < #{end} "
             + "AND " + NOT_OWN_PACKAGE + " ORDER BY v.record_at DESC")
     List<ViolationRecord> findByUserBetween(@Param("userId") Long userId,
                                             @Param("start") LocalDateTime start,

@@ -33,6 +33,8 @@ import java.time.ZoneId;
 @RequiredArgsConstructor
 public class RecordController {
 
+    private static final int MAX_TIMEZONE_LENGTH = 64;
+
     private final RecordService recordService;
 
     /** Called by the existing sync cycle, never by statistics pages. */
@@ -66,13 +68,21 @@ public class RecordController {
     @GetMapping("/today")
     public ApiResponse<TodaySummary> today(@RequestParam(required = false) String tz) {
         ZoneId zone;
-        if (tz == null || tz.isBlank()) {
+        if (tz == null) {
             zone = ZoneId.systemDefault();
         } else {
-            try {
-                zone = ZoneId.of(tz.trim());
-            } catch (DateTimeException ex) {
+            if (tz.length() > MAX_TIMEZONE_LENGTH) {
                 throw new BusinessException(ErrorCode.INVALID_PARAM, "无效时区参数");
+            }
+            String trimmed = tz.trim();
+            if (trimmed.isEmpty()) {
+                zone = ZoneId.systemDefault();
+            } else {
+                try {
+                    zone = ZoneId.of(trimmed);
+                } catch (DateTimeException ex) {
+                    throw new BusinessException(ErrorCode.INVALID_PARAM, "无效时区参数");
+                }
             }
         }
         return ApiResponse.ok(recordService.today(UserContext.userId(), zone));

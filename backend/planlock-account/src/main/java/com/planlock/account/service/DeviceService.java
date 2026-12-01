@@ -79,7 +79,7 @@ public class DeviceService {
             throw new BusinessException(ErrorCode.NOT_FOUND, "设备不存在");
         }
         if (activityRecorder != null) {
-            activityRecorder.evict(deviceId);
+            activityRecorder.evict(userId, deviceId);
         }
     }
 }

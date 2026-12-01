@@ -167,7 +167,6 @@ public final class RhythmStats {
                 .toList();
         var recentEvents = closed.stream()
                 .sorted(Comparator.comparing(Behavior::startedAt, Comparator.reverseOrder())
-                        .thenComparing(Behavior::endedAt, Comparator.reverseOrder())
                         .thenComparing(b -> b.id() == null ? 0L : b.id(), Comparator.reverseOrder()))
                 .limit(20)
                 .map(b -> {

@@ -119,11 +119,12 @@ class DeviceServiceTest {
         when(deviceMapper.findByIdForUpdate(3L)).thenReturn(device(3L, 10L, LocalDateTime.now()));
         when(deviceMapper.deleteOwned(3L, 10L)).thenReturn(1);
         serviceWithRecorder.unbind(10L, 3L);
-        verify(recorder).evict(3L);
+        verify(recorder).evict(10L, 3L);
 
         when(deviceMapper.findByIdForUpdate(4L)).thenReturn(device(4L, 77L, LocalDateTime.now()));
         assertNotFound(() -> serviceWithRecorder.unbind(10L, 4L));
-        verify(recorder, never()).evict(4L);
+        verify(recorder, never()).evict(10L, 4L);
+        verify(recorder, never()).evict(77L, 4L);
     }
 
     @Test

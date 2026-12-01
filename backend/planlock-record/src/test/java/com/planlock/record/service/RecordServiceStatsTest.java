@@ -21,10 +21,12 @@ import java.time.ZoneId;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class RecordServiceStatsTest {
@@ -216,5 +218,26 @@ class RecordServiceStatsTest {
         assertEquals(zoneToday, summary.getDate());
         assertEquals(2, summary.getViolationCount());
         assertEquals(0, summary.getUnlockCount());
+        verify(violations).findByUserBetween(15L, start, end);
+        verify(unlocks).findByUserBetween(15L, start, end);
+    }
+
+    @Test
+    void betweenQueriesUseHalfOpenIntervalExcludingNextMidnight() throws Exception {
+        String violationSql = String.join(" ",
+                ViolationRecordMapper.class
+                        .getMethod("findByUserBetween", Long.class, LocalDateTime.class, LocalDateTime.class)
+                        .getAnnotation(org.apache.ibatis.annotations.Select.class)
+                        .value());
+        String unlockSql = String.join(" ",
+                UnlockRecordMapper.class
+                        .getMethod("findByUserBetween", Long.class, LocalDateTime.class, LocalDateTime.class)
+                        .getAnnotation(org.apache.ibatis.annotations.Select.class)
+                        .value());
+
+        assertTrue(violationSql.contains("v.record_at >= #{start} AND v.record_at < #{end}"), violationSql);
+        assertFalse(violationSql.contains("BETWEEN"), violationSql);
+        assertTrue(unlockSql.contains("u.unlock_at >= #{start} AND u.unlock_at < #{end}"), unlockSql);
+        assertFalse(unlockSql.contains("BETWEEN"), unlockSql);
     }
 }

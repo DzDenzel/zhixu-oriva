@@ -25,7 +25,7 @@ public interface UnlockRecordMapper {
     int insert(UnlockRecord record);
 
     @Select("SELECT u.* FROM unlock_records u JOIN plans p ON u.plan_id = p.id "
-            + "WHERE p.user_id = #{userId} AND u.unlock_at BETWEEN #{start} AND #{end} ORDER BY u.unlock_at DESC")
+            + "WHERE p.user_id = #{userId} AND u.unlock_at >= #{start} AND u.unlock_at < #{end} ORDER BY u.unlock_at DESC")
     List<UnlockRecord> findByUserBetween(@Param("userId") Long userId,
                                          @Param("start") LocalDateTime start,
                                          @Param("end") LocalDateTime end);
