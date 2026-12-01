@@ -158,10 +158,10 @@ data class ConnectionConfig(
 
 /** Never resolve arbitrary hostnames during document parsing. DNS is checked again by LAN transport. */
 internal fun isLanHost(host: String): Boolean {
-    if (host == "localhost" || host.endsWith(".local") || host.endsWith(".lan") || (!host.contains('.') && !host.contains(':'))) return true
     if (host.contains(':') || host.matches(Regex("[0-9.]+"))) return try {
         isLanAddress(InetAddress.getByName(host))
     } catch (_: Exception) { false }
+    if (host == "localhost" || host.endsWith(".local") || host.endsWith(".lan") || !host.contains('.')) return true
     return false
 }
 

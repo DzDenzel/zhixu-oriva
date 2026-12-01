@@ -80,4 +80,31 @@ class ReminderGuideModelTest {
         listOf("OPPO", "OnePlus", " realme ").forEach { assertTrue(isColorOsManufacturer(it)) }
         listOf("Google", "Xiaomi", "samsung").forEach { assertFalse(isColorOsManufacturer(it)) }
     }
+
+    @Test fun permissionScreenReminderSummaryCollapsesStatesCorrectly() {
+        assertEquals("去查看", summarizeReminderReadiness(emptyMap()).tag)
+        assertFalse(summarizeReminderReadiness(emptyMap()).ready)
+
+        val ready = summarizeReminderReadiness(
+            mapOf(ReadinessKey.FULL_SCREEN to ON, ReadinessKey.PROMOTED to ON, ReadinessKey.BACKGROUND to ON),
+        )
+        assertEquals("已就绪", ready.tag)
+        assertTrue(ready.ready)
+
+        val missing = summarizeReminderReadiness(
+            mapOf(ReadinessKey.FULL_SCREEN to OFF, ReadinessKey.PROMOTED to ON, ReadinessKey.BACKGROUND to UNKNOWN),
+        )
+        assertEquals("待处理（1 项）", missing.tag)
+        assertFalse(missing.ready)
+
+        val unknown = summarizeReminderReadiness(
+            mapOf(ReadinessKey.FULL_SCREEN to ON, ReadinessKey.PROMOTED to ON, ReadinessKey.BACKGROUND to UNKNOWN),
+        )
+        assertEquals("待确认（1 项）", unknown.tag)
+        assertFalse(unknown.ready)
+
+        val partial = summarizeReminderReadiness(mapOf(ReadinessKey.FULL_SCREEN to ON))
+        assertEquals("待确认（2 项）", partial.tag)
+        assertFalse(partial.ready)
+    }
 }

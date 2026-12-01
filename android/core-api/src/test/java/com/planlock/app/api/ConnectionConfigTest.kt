@@ -82,6 +82,7 @@ class ConnectionConfigTest {
 
         listOf(
             "http://oriva.example.com",
+            "http://8.8.8.8",
             "https://user:DO_NOT_ECHO@oriva.example.com",
             "https://oriva.example.com/?token=DO_NOT_ECHO",
             "oriva://connect?url=http%3A%2F%2Foriva.example.com",
@@ -97,5 +98,7 @@ class ConnectionConfigTest {
                 assertFalse(e.message.orEmpty().contains("DO_NOT_ECHO"))
             }
         }
+        assertFalse(isLanHost("8.8.8.8"))
+        assertTrue(isLanHost("2130706433"))
     }
 }

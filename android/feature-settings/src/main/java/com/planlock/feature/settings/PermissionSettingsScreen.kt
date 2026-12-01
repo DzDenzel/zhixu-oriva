@@ -90,7 +90,7 @@ fun PermissionSettingsScreen(onBack: () -> Unit, onOpenReminderGuide: () -> Unit
     LaunchedEffect(context) {
         com.planlock.app.api.PlanTimingPreferences.enabled(context.planLockPreferences).collect { punctualStart = it }
     }
-    // REQ-044 U-R6：全屏 / 实时通知 / 后台运行三项短状态，口径同提醒引导页（U-R5）。
+    // REQ-044 U-R6：权限页用单行入口汇总全屏 / 实时通知 / 后台运行三项状态，细项统一收拢到 ReminderGuideScreen。
     var reminderItems by remember { mutableStateOf<Map<com.planlock.app.api.ReadinessKey, com.planlock.app.api.ReadinessState>>(emptyMap()) }
     suspend fun readReminderItems() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         com.planlock.app.security.probeReminderReadiness(context, calendarFallbackOn = false, lastDeferral = null)
@@ -120,6 +120,7 @@ fun PermissionSettingsScreen(onBack: () -> Unit, onOpenReminderGuide: () -> Unit
         locationRequested = hasRequestedLocation() || persistedLocationRequested
         states = readStates()
         locationRationale = activity?.shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_COARSE_LOCATION) == true
+        reminderItems = readReminderItems()
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -241,6 +242,7 @@ fun PermissionSettingsScreen(onBack: () -> Unit, onOpenReminderGuide: () -> Unit
                 }
             }
             item {
+                val reminderSummary = summarizeReminderReadiness(reminderItems)
                 SettingsGroup {
                     SettingsSwitchItem("准时开始",
                         if (punctualStart != false) "用系统闹钟通道让计划准点开始；部分手机还需在系统里允许后台运行"
@@ -251,41 +253,51 @@ fun PermissionSettingsScreen(onBack: () -> Unit, onOpenReminderGuide: () -> Unit
                         else updateTiming(false)
                     }
                     timingError?.let { Text(it, Modifier.padding(horizontal = 14.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.error) }
-                }
-            }
-            item {
-                SettingsGroup {
-                    reminderRows.forEachIndexed { index, key ->
-                        if (index > 0) SettingsDivider()
-                        val state = reminderItems[key] ?: com.planlock.app.api.ReadinessState.UNKNOWN
-                        val mark = reminderMark(key)
-                        SettingsItem(
-                            title = readinessTitle(key), detail = readinessHint(key), glyph = mark.glyph, hue = mark.hue,
-                            onClick = onOpenReminderGuide,
-                            trailing = {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    SettingsStateTag(readinessStateLabel(state), state == com.planlock.app.api.ReadinessState.ON)
-                                    SettingsChevron()
-                                }
-                            },
-                        )
-                    }
                     SettingsDivider()
-                    SettingsItem("提醒检查", "一屏看齐让提醒准时响起所需的设置", glyph = "检", hue = com.planlock.design.InkHue.amber,
-                        onClick = onOpenReminderGuide)
+                    SettingsItem(
+                        title = "提醒运行检查",
+                        detail = reminderSummary.detail,
+                        glyph = "检",
+                        hue = com.planlock.design.InkHue.amber,
+                        onClick = onOpenReminderGuide,
+                        trailing = {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                SettingsStateTag(reminderSummary.tag, reminderSummary.ready)
+                                SettingsChevron()
+                            }
+                        },
+                    )
                 }
             }
         }
     }
 }
 
-private val reminderRows = listOf(com.planlock.app.api.ReadinessKey.FULL_SCREEN, com.planlock.app.api.ReadinessKey.PROMOTED,
-    com.planlock.app.api.ReadinessKey.BACKGROUND)
+internal data class ReminderReadinessSummary(val tag: String, val ready: Boolean, val detail: String)
 
-private fun reminderMark(key: com.planlock.app.api.ReadinessKey): SettingsMark = when (key) {
-    com.planlock.app.api.ReadinessKey.FULL_SCREEN -> SettingsMark("屏", com.planlock.design.InkHue.amber)
-    com.planlock.app.api.ReadinessKey.PROMOTED -> SettingsMark("囊", com.planlock.design.InkHue.amber)
-    else -> SettingsMark("后", com.planlock.design.InkHue.work)
+private val reminderCheckKeys = listOf(
+    com.planlock.app.api.ReadinessKey.FULL_SCREEN,
+    com.planlock.app.api.ReadinessKey.PROMOTED,
+    com.planlock.app.api.ReadinessKey.BACKGROUND,
+)
+
+internal fun summarizeReminderReadiness(
+    items: Map<com.planlock.app.api.ReadinessKey, com.planlock.app.api.ReadinessState>,
+): ReminderReadinessSummary {
+    if (items.isEmpty()) {
+        return ReminderReadinessSummary("去查看", false, "点按核对全屏提醒、实时通知与后台运行状态")
+    }
+    val offCount = reminderCheckKeys.count { items[it] == com.planlock.app.api.ReadinessState.OFF }
+    if (offCount > 0) {
+        return ReminderReadinessSummary("待处理（$offCount 项）", false, "有 $offCount 项提醒保障未开启，点按逐项处理")
+    }
+    val unknownCount = reminderCheckKeys.count {
+        (items[it] ?: com.planlock.app.api.ReadinessState.UNKNOWN) == com.planlock.app.api.ReadinessState.UNKNOWN
+    }
+    if (unknownCount > 0) {
+        return ReminderReadinessSummary("待确认（$unknownCount 项）", false, "有 $unknownCount 项需在系统设置中核对，点按查看细节")
+    }
+    return ReminderReadinessSummary("已就绪", true, "全屏提醒、实时通知与后台运行均已就绪，点按可查看细节")
 }
 
 private fun permissionMark(kind: PermissionKind): SettingsMark = when (kind) {
