@@ -1,4 +1,6 @@
 import type { ComponentChildren } from 'preact';
+import { useEffect, useState } from 'preact/hooks';
+import type { SyncStatus } from '../api/client';
 import type { MeResponse, ToastMessage } from '../types';
 import type { InkThemeMode } from '../utils/session';
 import { navigateTo, type PortalRoute } from '../utils/router';
@@ -17,7 +19,7 @@ const NAV_ENTRIES: NavEntry[] = [
   { path: '/rhythm', icon: 'rhythm', label: '我的节奏' },
   { path: '/journal', icon: 'journal', label: '日常记录' },
   { path: '/devices', icon: 'devices', label: '设备管理' },
-  { path: '/plugins', icon: 'plugins', label: '插件站' },
+  { path: '/plugins', icon: 'plugins', label: '插件商店' },
 ];
 
 export interface ShellProps {
@@ -25,6 +27,7 @@ export interface ShellProps {
   me: MeResponse | null;
   theme: InkThemeMode;
   toast: ToastMessage | null;
+  syncStatus?: SyncStatus;
   onDismissToast: () => void;
   onToggleTheme: () => void;
   onLogout: () => void;
@@ -36,11 +39,29 @@ export function Shell({
   me,
   theme,
   toast,
+  syncStatus = 'idle',
   onDismissToast,
   onToggleTheme,
   onLogout,
   children,
 }: ShellProps) {
+  const [online, setOnline] = useState(() => navigator.onLine);
+  useEffect(() => {
+    const update = () => setOnline(navigator.onLine);
+    window.addEventListener('online', update);
+    window.addEventListener('offline', update);
+    return () => {
+      window.removeEventListener('online', update);
+      window.removeEventListener('offline', update);
+    };
+  }, []);
+  const syncLabel = !online ? '当前离线' : {
+    idle: '尚未同步',
+    loading: '正在同步…',
+    ready: '上次同步成功',
+    failed: '同步未完成',
+  }[syncStatus];
+
   return (
     <div class="app-shell">
       <aside class="sidebar" aria-label="主导航">
@@ -82,7 +103,7 @@ export function Shell({
             <div class="profile-summary">
               <div class="profile-name">{me.accountMasked}</div>
               <div class="profile-meta">
-                {me.deviceName || '当前浏览器'} · {me.deploymentEnabled ? '私有实例' : '个人空间'} · 已同步
+                {me.deviceName || '当前浏览器'} · <span role="status">{syncLabel}</span>
               </div>
             </div>
           )}

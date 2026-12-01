@@ -1,0 +1,104 @@
+import { describe, expect, it, vi } from 'vitest';
+import { copyToClipboard } from '../src/utils/clipboard';
+import { isLoopback, phoneConnectionLink, phoneConnectionOrigin } from '../src/utils/connection';
+import { formatLocalDeviceTime } from '../src/utils/format';
+import { encodeQr, qrPath } from '../src/utils/qr';
+import { buildWebDeviceName } from '../src/utils/session';
+
+describe('phone connection and devices', () => {
+  it('accepts a bare LAN address and encodes a Unicode space name without credentials', () => {
+    const origin = phoneConnectionOrigin('192.168.1.5:18080');
+    expect(origin).toBe('http://192.168.1.5:18080');
+    const deepLink = new URL(phoneConnectionLink(origin!, '雨声 & 书房'));
+    expect(deepLink.protocol).toBe('oriva:');
+    expect(deepLink.hostname).toBe('connect');
+    expect([...deepLink.searchParams]).toEqual([['url', origin], ['name', '雨声 & 书房']]);
+    expect(phoneConnectionOrigin('https://oriva.example:8443/')).toBe('https://oriva.example:8443');
+    expect(phoneConnectionOrigin('[fd12::5]:18080')).toBe('http://[fd12::5]:18080');
+  });
+
+  it('refuses loopback, public HTTP, credentials, paths and query strings', () => {
+    for (const host of ['localhost', '127.0.0.1', '[::1]']) {
+      expect(isLoopback(host)).toBe(true);
+      expect(phoneConnectionOrigin('http://' + host + ':18080')).toBeNull();
+    }
+    const credentialUrl = new URL('https://oriva.example');
+    credentialUrl.username = 'test-user';
+    credentialUrl.password = 'test-value';
+    for (const url of [
+      'http://8.8.8.8', 'http://oriva.example', credentialUrl.href,
+      'https://@oriva.example', 'https://oriva.example/api/v1',
+      'https://oriva.example?token=test', 'https://oriva.example#secret',
+    ]) {
+      expect(phoneConnectionOrigin(url)).toBeNull();
+    }
+  });
+
+  it('names common browsers with their OS and formats timezone-less UTC locally', () => {
+    expect(buildWebDeviceName('Windows NT 10.0; Chrome/142.0 Safari/537.36')).toBe('Chrome · Windows');
+    expect(buildWebDeviceName('Macintosh; Chrome/142.0 Safari/537.36 Edg/142.0')).toBe('Edge · macOS');
+    expect(buildWebDeviceName('iPhone; CPU iPhone OS 18; Version/18.0 Mobile/1 Safari/604.1')).toBe('Safari · iOS');
+    const instant = new Date('2026-12-01T08:18:00Z');
+    const localTime = [instant.getHours(), instant.getMinutes()]
+      .map((part) => String(part).padStart(2, '0')).join(':');
+    expect(formatLocalDeviceTime('2026-12-01T08:18:00', instant)).toBe('今天 ' + localTime);
+    expect(formatLocalDeviceTime('2026-12-01T16:18:00+08:00', instant)).toBe('今天 ' + localTime);
+    expect(formatLocalDeviceTime('invalid', instant)).toBe('未知');
+  });
+});
+
+describe('offline QR', () => {
+  it('matches an independent ZXing Model 2 byte-mode matrix', () => {
+    const matrix = encodeQr('x')!;
+    expect(matrix.map((row) => row.map(Number).join(''))).toEqual([
+      '111111100101101111111', '100000100111001000001', '101110101101101011101',
+      '101110100101001011101', '101110100010101011101', '100000100000101000001',
+      '111111101010101111111', '000000001101100000000', '111011111111011000100',
+      '111011010100001000110', '011101111000100010001', '000011011000001000110',
+      '111111101100101010100', '000000001101010101001', '111111101101011101111',
+      '100000101001110111000', '101110101101011101101', '101110100000001000110',
+      '101110101010100010001', '100000101000001000110', '111111101010101010111',
+    ]);
+    expect(qrPath(matrix).startsWith('M4 4h7v1h-7z')).toBe(true);
+  });
+
+  it('handles a long encoded space name and stops at the supported payload limit', () => {
+    const origin = 'https://' + Array(4).fill('a'.repeat(61)).join('.') + ':18080';
+    expect(encodeQr(phoneConnectionLink(origin, '知'.repeat(80)))?.length).toBeGreaterThan(93);
+    expect(encodeQr('x'.repeat(1171))).not.toBeNull();
+    expect(encodeQr('x'.repeat(1172))).toBeNull();
+  });
+});
+
+describe('clipboard fallback', () => {
+  it('uses legacy copy inside an open dialog and restores focus after rejection', async () => {
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const execCommand = Object.getOwnPropertyDescriptor(document, 'execCommand');
+    const dialog = document.createElement('dialog');
+    dialog.open = true;
+    const button = document.createElement('button');
+    dialog.append(button);
+    document.body.append(dialog);
+    button.focus();
+    const writeText = vi.fn().mockRejectedValue(new Error('Unavailable'));
+    const legacy = vi.fn(() => {
+      expect(dialog.querySelector('textarea')?.value).toBe('http://192.168.1.5:18080');
+      return true;
+    });
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    Object.defineProperty(document, 'execCommand', { value: legacy, configurable: true });
+    try {
+      expect(await copyToClipboard('http://192.168.1.5:18080')).toBe(true);
+      expect(writeText).toHaveBeenCalledOnce();
+      expect(legacy).toHaveBeenCalledWith('copy');
+      expect(document.activeElement).toBe(button);
+      expect(dialog.querySelector('textarea')).toBeNull();
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+      if (execCommand) Object.defineProperty(document, 'execCommand', execCommand);
+      else Reflect.deleteProperty(document, 'execCommand');
+      dialog.remove();
+    }
+  });
+});

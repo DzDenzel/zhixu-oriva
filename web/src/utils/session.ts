@@ -324,14 +324,21 @@ export function getOrCreateDeviceUid(): string {
   }
 }
 
-export function buildWebDeviceName(): string {
-  if (typeof navigator === 'undefined') return '知序 Web 数字站';
-  const ua = navigator.userAgent || '';
-  if (ua.includes('Edg/')) return '知序 Web（Edge）';
-  if (ua.includes('Firefox/')) return '知序 Web（Firefox）';
-  if (ua.includes('Chrome/')) return '知序 Web（Chrome）';
-  if (ua.includes('Safari/')) return '知序 Web（Safari）';
-  return '知序 Web 数字站';
+export function buildWebDeviceName(ua = globalThis.navigator?.userAgent ?? ''): string {
+  const browser = /\b(?:Edg|EdgA|EdgiOS|Edge)\//.test(ua) ? 'Edge'
+    : /\b(?:OPR|Opera|OPT)\//.test(ua) ? 'Opera'
+    : /\bSamsungBrowser\//.test(ua) ? 'Samsung Internet'
+    : /\b(?:Firefox|FxiOS)\//.test(ua) ? 'Firefox'
+    : /\b(?:Chrome|CriOS)\//.test(ua) ? 'Chrome'
+    : /\bSafari\//.test(ua) ? 'Safari' : '浏览器';
+  const system = /iPhone|iPad|iPod/.test(ua) ||
+    (ua === globalThis.navigator?.userAgent && /Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'iOS'
+    : /Android/.test(ua) ? 'Android'
+    : /Windows/.test(ua) ? 'Windows'
+    : /CrOS/.test(ua) ? 'ChromeOS'
+    : /Macintosh|Mac OS X/.test(ua) ? 'macOS'
+    : /Linux/.test(ua) ? 'Linux' : '';
+  return system ? `${browser} · ${system}` : browser;
 }
 
 /**

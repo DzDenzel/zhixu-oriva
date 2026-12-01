@@ -597,11 +597,11 @@ describe('Core views: XSS neutralization, 1409 conflict reload/merge, and B5 tru
     saveBtn?.click();
     await flushUi();
 
-    expect(container.textContent).toContain('检测到策略版本冲突（1409）');
+    expect(container.textContent).toContain('策略已在其他设备上更新');
     expect(container.textContent).toContain('黑名单：2 项');
 
     const retryBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('保留最新名单并基于 v4'),
+      b.textContent?.includes('保留最新名单并保存开关'),
     );
     retryBtn?.click();
     await flushUi();
@@ -725,12 +725,25 @@ describe('Core views: XSS neutralization, 1409 conflict reload/merge, and B5 tru
     render(<PluginsPage api={api} onNotify={() => {}} />, container);
     await flushUi();
 
-    const links = Array.from(container.querySelectorAll('a'));
+    expect(container.querySelector('a')).toBeNull();
+    const detailsButton = Array.from(container.querySelectorAll('button')).find((button) =>
+      button.textContent?.trim() === '查看安全校验与详情',
+    );
+    expect(detailsButton).toBeDefined();
+    detailsButton?.click();
+    await flushUi();
+    const dialog = container.querySelector('dialog[open]');
+    expect(dialog?.textContent).toContain('未下载也未对插件包字节验签');
+    expect(dialog?.querySelector('script')).toBeNull();
+    const links = Array.from(dialog?.querySelectorAll('a') ?? []);
     expect(links.some((a) => a.getAttribute('href')?.startsWith('javascript:'))).toBe(false);
     expect(links.some((a) => a.getAttribute('href') === 'https://github.com/DzDenzel/PlanLock')).toBe(
       true,
     );
 
+    Array.from(dialog?.querySelectorAll('button') ?? []).find((b) => b.textContent === '关闭')?.click();
+    await flushUi();
+    container.querySelector('details')!.open = true;
     const loadSampleBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('载入示例'),
     );
@@ -944,7 +957,7 @@ describe('Core views: XSS neutralization, 1409 conflict reload/merge, and B5 tru
 
     // 4) Click overwrite button in ConflictModal -> triggers second PUT with baseVersion=6
     const overwriteBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('以我的草稿覆盖最新版本'),
+      b.textContent?.includes('继续保存我的草稿'),
     );
     expect(overwriteBtn).toBeDefined();
     overwriteBtn?.click();
@@ -1079,7 +1092,7 @@ describe('Core views: XSS neutralization, 1409 conflict reload/merge, and B5 tru
     expect('days' in firstRule).toBe(false);
 
     const overwriteBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('以我的草稿覆盖最新版本'),
+      b.textContent?.includes('继续保存我的草稿'),
     );
     expect(overwriteBtn).toBeDefined();
     overwriteBtn?.click();
@@ -1196,17 +1209,17 @@ describe('Core views: XSS neutralization, 1409 conflict reload/merge, and B5 tru
 
     // Click third-party tab -> MUST immediately clear previous official items & show loading state on first frame!
     const officialTab = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('official'),
+      b.textContent?.includes('本空间官方'),
     );
     const thirdPartyTab = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('third-party'),
+      b.textContent?.includes('社区精选'),
     );
     expect(thirdPartyTab).toBeDefined();
     thirdPartyTab?.click();
     await flushUi();
 
     expect(container.textContent).not.toContain('已加载官方插件');
-    expect(container.textContent).toContain('正在拉取同源公开插件目录…');
+    expect(container.textContent).toContain('正在加载插件…');
 
     // Now switch back to official (creates pending request #2) and immediately switch to third-party again
     officialTab?.click();

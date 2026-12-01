@@ -66,7 +66,10 @@ export class StaleSessionError extends Error {
   }
 }
 
+export type SyncStatus = 'idle' | 'loading' | 'ready' | 'failed';
+
 export interface ApiClientOptions {
+  onSyncStatus?: (status: SyncStatus) => void;
   fetchImpl?: typeof fetch;
   onUnauthorized?: (reason: string) => void;
 }
@@ -74,6 +77,7 @@ export interface ApiClientOptions {
 export function createApiClient(options: ApiClientOptions = {}) {
   const fetchFn = options.fetchImpl ?? ((...args: Parameters<typeof fetch>) => window.fetch(...args));
   let memoryToken: string | null = readSessionToken();
+  let syncSequence = 0;
   let sessionGeneration = 0;
 
   function getSessionGeneration(): number {
@@ -283,8 +287,19 @@ export function createApiClient(options: ApiClientOptions = {}) {
       return requestJson<TodaySummary>('/api/v1/records/today');
     },
 
-    pullSyncMetadata(): Promise<SyncPullResponse> {
-      return requestJson<SyncPullResponse>('/api/v1/sync/pull');
+    async pullSyncMetadata(): Promise<SyncPullResponse> {
+      const generation = sessionGeneration;
+      const sequence = ++syncSequence;
+      const isCurrent = () => generation === sessionGeneration && sequence === syncSequence;
+      options.onSyncStatus?.('loading');
+      try {
+        const metadata = await requestJson<SyncPullResponse>('/api/v1/sync/pull');
+        if (isCurrent()) options.onSyncStatus?.('ready');
+        return metadata;
+      } catch (error) {
+        if (isCurrent()) options.onSyncStatus?.('failed');
+        throw error;
+      }
     },
 
     // Plans

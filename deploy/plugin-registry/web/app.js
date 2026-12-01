@@ -24,7 +24,7 @@
       var parsed = new URL(trimmed);
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
       if (!parsed.hostname || parsed.username || parsed.password) return null;
-      if (parsed.host.indexOf("@") !== -1) return null;
+      if (trimmed.slice(trimmed.indexOf("://") + 3).split(/[/?#]/)[0].includes("@")) return null;
       return parsed.href;
     } catch (_err) {
       return null;
@@ -35,7 +35,7 @@
   var SAFE_ARTIFACT_FILENAME_PATTERN = /^[A-Za-z0-9._-]+$/;
 
   function isSafeArtifactFilename(name) {
-    if (!name || name === "." || name === "..") return false;
+    if (!name || name.includes("..") || name.length > 180 || name === ".") return false;
     if (!SAFE_ARTIFACT_FILENAME_PATTERN.test(name)) return false;
     return name.endsWith(".plp") || name.endsWith(".pljs");
   }
@@ -82,13 +82,32 @@
     }
   }
 
+  var capabilityLabels = new Map([
+    ["QUERY_TODAY", "读取今日安排"],
+    ["FEEDBACK", "显示提示反馈"],
+    ["OVERLAY", "在其他应用上方显示内容"],
+    ["ACCESSIBILITY", "使用系统无障碍功能"],
+    ["HOME", "返回手机主屏幕"],
+    ["HAPTIC", "触发振动反馈"]
+  ]);
+
+  function capabilityLabel(value) {
+    return capabilityLabels.get(value) || "其他权限，请在手机上查看";
+  }
+
+  function pluginCategory(plugin) {
+    var caps = Array.isArray(plugin.requiredCapabilities) ? plugin.requiredCapabilities : [];
+    if (caps.some(function (cap) { return ["FEEDBACK", "OVERLAY", "ACCESSIBILITY", "HOME"].includes(cap); })) return "focus";
+    if (caps.includes("QUERY_TODAY")) return "rhythm";
+    return "tools";
+  }
+
   function filterPlugins(plugins, query, typeFilter) {
     var list = Array.isArray(plugins) ? plugins : [];
     var needle = typeof query === "string" ? query.trim().toLowerCase() : "";
-    var wantType = typeFilter === "js" || typeFilter === "dex" ? typeFilter : "all";
+    var category = ["focus", "rhythm", "tools"].includes(typeFilter) ? typeFilter : "all";
     return list.filter(function (plugin) {
-      var pType = (plugin && plugin.type ? String(plugin.type) : "dex").toLowerCase();
-      if (wantType !== "all" && pType !== wantType) return false;
+      if (!plugin || (category !== "all" && pluginCategory(plugin) !== category)) return false;
       if (!needle) return true;
       var haystack = [
         plugin.name,
@@ -96,7 +115,7 @@
         plugin.description,
         plugin.author,
         plugin.license,
-        Array.isArray(plugin.requiredCapabilities) ? plugin.requiredCapabilities.join(" ") : ""
+        Array.isArray(plugin.requiredCapabilities) ? plugin.requiredCapabilities.map(capabilityLabel).join(" ") : ""
       ]
         .filter(Boolean)
         .join(" ")
@@ -140,7 +159,7 @@
     dl.appendChild(dd);
   }
 
-  function createPluginCard(doc, plugin, baseHref, onCopy) {
+  function createPluginCard(doc, plugin, baseHref, onCopy, fingerprints = []) {
     var article = doc.createElement("article");
     article.className = "plugin-card";
 
@@ -153,14 +172,17 @@
     title.textContent = String(plugin.name || plugin.id || "");
     var subtitle = doc.createElement("p");
     subtitle.className = "card-subtitle";
-    subtitle.textContent = String(plugin.id || "") + " · v" + String(plugin.version || "");
+    subtitle.textContent = "社区精选" + (plugin.version ? " · " + plugin.version : "") + (plugin.author ? " · " + plugin.author : "");
     titleWrap.appendChild(title);
     titleWrap.appendChild(subtitle);
 
-    var pType = (plugin.type ? String(plugin.type) : "dex").toLowerCase();
-    var typeClass = pType === "js" ? "badge-jade" : "badge-indigo";
+    var category = pluginCategory(plugin);
+    var icon = doc.createElement("span");
+    icon.className = "store-icon store-icon-" + category;
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = { focus: "◉", rhythm: "◷", tools: "◇" }[category];
+    head.appendChild(icon);
     head.appendChild(titleWrap);
-    appendBadge(doc, head, pType.toUpperCase() + " · 协议 v" + String(plugin.contractVersion || 1), typeClass);
     article.appendChild(head);
 
     var desc = doc.createElement("p");
@@ -172,22 +194,41 @@
     var capList = doc.createElement("div");
     capList.className = "cap-list";
     if (caps.length === 0) {
-      appendBadge(doc, capList, "无额外能力申请");
+      appendBadge(doc, capList, "无需额外权限");
     } else {
-      for (var i = 0; i < caps.length; i += 1) {
-        appendBadge(doc, capList, String(caps[i]));
+      for (var label of new Set(caps.map(capabilityLabel))) {
+        appendBadge(doc, capList, label);
       }
     }
     article.appendChild(capList);
 
+    var details = doc.createElement("dialog");
+    details.className = "detail-dialog";
+    details.setAttribute("aria-label", title.textContent + " · 安全校验与详情");
+    var detailTitle = doc.createElement("h2");
+    detailTitle.textContent = title.textContent + " · 安全校验与详情";
+    details.appendChild(detailTitle);
+    var fullDescription = doc.createElement("p");
+    fullDescription.textContent = desc.textContent;
+    details.appendChild(fullDescription);
+    var safety = doc.createElement("p");
+    safety.className = "safety-note";
+    safety.textContent = "请在手机知序「设置 › 插件」中安装。客户端会核验文件 SHA-256 与签名证书指纹，请通过独立可信渠道核对这些信息。";
+    details.appendChild(safety);
+
     var dl = doc.createElement("dl");
     dl.className = "meta-table";
+    appendMetaRow(doc, dl, "插件标识", plugin.id, false);
+    appendMetaRow(doc, dl, "产物路径", plugin.downloadUrl, false);
     appendMetaRow(doc, dl, "入口", plugin.entryPoint, false);
     appendMetaRow(doc, dl, "作者", plugin.author, false);
     appendMetaRow(doc, dl, "许可证", plugin.license, false);
     appendMetaRow(doc, dl, "主页", plugin.homepage, true);
     appendMetaRow(doc, dl, "仓库", plugin.repository, true);
-    article.appendChild(dl);
+    for (var fingerprint of fingerprints) {
+      appendMetaRow(doc, dl, "证书指纹", fingerprint, false);
+    }
+    details.appendChild(dl);
 
     var shaValue = String(plugin.sha256 || "");
     var hashRow = doc.createElement("div");
@@ -201,11 +242,11 @@
     copyHashBtn.className = "outline-btn";
     copyHashBtn.textContent = "复制校验和";
     copyHashBtn.addEventListener("click", function () {
-      if (onCopy) onCopy(shaValue, "已复制包 SHA-256");
+      copyDetail(shaValue, "已复制包 SHA-256");
     });
     hashRow.appendChild(hashCode);
     hashRow.appendChild(copyHashBtn);
-    article.appendChild(hashRow);
+    if (shaValue) details.appendChild(hashRow);
 
     var actions = doc.createElement("div");
     actions.className = "card-actions";
@@ -224,10 +265,45 @@
     copyIdBtn.className = "ghost-btn";
     copyIdBtn.textContent = "复制插件 ID";
     copyIdBtn.addEventListener("click", function () {
-      if (onCopy) onCopy(String(plugin.id || ""), "已复制插件 ID");
+      copyDetail(String(plugin.id || ""), "已复制插件标识");
     });
     actions.appendChild(copyIdBtn);
-    article.appendChild(actions);
+    var close = doc.createElement("button");
+    close.type = "button";
+    close.className = "outline-btn";
+    close.textContent = "关闭";
+    close.addEventListener("click", function () { details.close(); });
+    actions.appendChild(close);
+    details.appendChild(actions);
+    var copyStatus = doc.createElement("p");
+    copyStatus.className = "detail-status";
+    copyStatus.setAttribute("role", "status");
+    details.appendChild(copyStatus);
+    function copyDetail(text, label) {
+      if (onCopy) onCopy(text, label, function (status) { copyStatus.textContent = status; });
+    }
+    article.appendChild(details);
+
+    var cardActions = doc.createElement("div");
+    cardActions.className = "card-actions";
+    var copyAddress = doc.createElement("button");
+    copyAddress.type = "button";
+    copyAddress.className = "seal-btn";
+    copyAddress.textContent = "复制目录地址";
+    copyAddress.addEventListener("click", function () {
+      if (onCopy) onCopy(resolveCatalogHref(baseHref), "已复制目录地址");
+    });
+    var open = doc.createElement("button");
+    open.type = "button";
+    open.className = "outline-btn";
+    open.textContent = "查看安全校验与详情";
+    open.addEventListener("click", function () {
+      copyStatus.textContent = "";
+      details.showModal();
+    });
+    cardActions.appendChild(copyAddress);
+    cardActions.appendChild(open);
+    article.appendChild(cardActions);
 
     return article;
   }
@@ -240,21 +316,15 @@
     var onCopy = opts.onCopy || null;
 
     var sourceId = String((catalog && catalog.sourceId) || (siteMeta && siteMeta.sourceId) || "—");
-    var sourceType = String((catalog && catalog.sourceType) || (siteMeta && siteMeta.sourceType) || "THIRD_PARTY");
-    var formatVersion = Number((catalog && catalog.catalogFormatVersion) || 1);
     var plugins = Array.isArray(catalog && catalog.plugins) ? catalog.plugins : [];
 
-    elements.siteTitle.textContent = String((siteMeta && siteMeta.sourceName) || sourceId);
-    elements.siteDescription.textContent = String(
-      (siteMeta && siteMeta.sourceDescription) ||
-        "纯静态插件目录（Morphology B），可在知序 Android 客户端中通过自定义第三方来源接入。"
-    );
+    elements.siteTitle.textContent = String((siteMeta && siteMeta.sourceName) || "开源插件商店");
+    elements.siteDescription.textContent = "发现社区插件，复制目录地址后在手机知序「设置 › 插件」中添加。";
+    if (elements.sourceDescription) {
+      elements.sourceDescription.textContent = siteMeta?.sourceDescription || "";
+      elements.sourceDescription.hidden = !elements.sourceDescription.textContent;
+    }
 
-    elements.sourceBadges.replaceChildren();
-    appendBadge(doc, elements.sourceBadges, "来源 ID：" + sourceId);
-    appendBadge(doc, elements.sourceBadges, "类型：" + sourceType, "badge-brass");
-    appendBadge(doc, elements.sourceBadges, "目录协议 v" + String(formatVersion));
-    appendBadge(doc, elements.sourceBadges, "共 " + String(plugins.length) + " 个插件", "badge-jade");
 
     elements.sourceIdText.textContent = sourceId;
     var catalogHref = baseHref ? resolveCatalogHref(baseHref) : "./catalog.json";
@@ -265,7 +335,7 @@
     if (fps.length === 0) {
       var noFp = doc.createElement("p");
       noFp.className = "safety-note";
-      noFp.textContent = "当前未随页提供 site-meta.json 信任锚指纹；客户端在未绑定指纹前仅允许浏览目录。";
+      noFp.textContent = "此目录尚未提供证书指纹，在手机上只能浏览。";
       elements.fingerprintList.appendChild(noFp);
     } else {
       for (var i = 0; i < fps.length; i += 1) {
@@ -291,25 +361,25 @@
 
     var filtered = filterPlugins(plugins, query, typeFilter);
     elements.resultSummary.textContent =
-      "显示 " + String(filtered.length) + " / " + String(plugins.length) + " 个已校验插件";
+      "显示 " + String(filtered.length) + " / " + String(plugins.length) + " 个收录插件";
 
     elements.pluginGrid.replaceChildren();
     if (plugins.length === 0) {
       elements.statusPanel.hidden = false;
       elements.statusPanel.className = "status-panel";
-      elements.statusPanel.textContent = "当前源目录暂未收录插件。请通过 PR 提交已签名的 .pljs / .plp 插件包。";
+      elements.statusPanel.textContent = "这里暂时没有收录插件。";
       return;
     }
     if (filtered.length === 0) {
       elements.statusPanel.hidden = false;
       elements.statusPanel.className = "status-panel";
-      elements.statusPanel.textContent = "没有匹配当前检索条件或类型筛选的插件。";
+      elements.statusPanel.textContent = "没有匹配的插件。试试其他关键词或分类。";
       return;
     }
 
     elements.statusPanel.hidden = true;
     for (var j = 0; j < filtered.length; j += 1) {
-      elements.pluginGrid.appendChild(createPluginCard(doc, filtered[j], baseHref, onCopy));
+      elements.pluginGrid.appendChild(createPluginCard(doc, filtered[j], baseHref, onCopy, fps));
     }
   }
 
@@ -337,17 +407,21 @@
     var area = document.createElement("textarea");
     area.value = text;
     area.setAttribute("readonly", "");
-    area.style.position = "fixed";
-    area.style.opacity = "0";
-    document.body.appendChild(area);
-    area.select();
+    area.className = "clipboard-buffer";
+    area.tabIndex = -1;
+    area.setAttribute("aria-label", "复制内容");
+    var focused = document.activeElement;
+    (focused && focused.closest("dialog[open]") || document.body).appendChild(area);
     try {
+      area.focus({ preventScroll: true });
+      area.select();
       var copied = Boolean(document.execCommand("copy"));
       showToast(copied ? label : "复制失败，请手动选中复制");
     } catch (_err) {
       showToast("复制失败，请手动选中复制");
     } finally {
-      document.body.removeChild(area);
+      area.remove();
+      if (focused) focused.focus({ preventScroll: true });
     }
   }
 
@@ -356,7 +430,7 @@
     var elements = {
       siteTitle: document.getElementById("site-title"),
       siteDescription: document.getElementById("site-description"),
-      sourceBadges: document.getElementById("source-badges"),
+      sourceDescription: document.getElementById("source-description"),
       catalogUrlText: document.getElementById("catalog-url-text"),
       sourceIdText: document.getElementById("source-id-text"),
       fingerprintList: document.getElementById("fingerprint-list"),
@@ -394,7 +468,7 @@
         query: state.query,
         typeFilter: state.typeFilter,
         baseHref: window.location.href,
-        onCopy: function (value, msg) { copyText(value, msg, showToast); }
+        onCopy: function (value, msg, announce) { copyText(value, msg, announce || showToast); }
       });
     }
 
@@ -452,15 +526,14 @@
         state.siteMeta = results[1];
         rerender();
       })
-      .catch(function (err) {
+      .catch(function () {
         elements.siteTitle.textContent = "目录加载失败";
         elements.siteDescription.textContent = "无法读取静态目录数据。";
         elements.statusPanel.hidden = false;
         elements.statusPanel.className = "status-panel is-error";
-        var hint = window.location.protocol === "file:"
-          ? "检测到 file:// 直接打开，浏览器安全策略会拦截 fetch；请运行 python -m http.server 后通过 http://localhost 访问。"
-          : "请确认已执行 registry_tool.py build 生成 catalog.json。";
-        elements.statusPanel.textContent = "加载目录失败（" + String(err && err.message ? err.message : err) + "）。" + hint;
+        elements.statusPanel.textContent = window.location.protocol === "file:"
+          ? "请通过站点地址访问开源插件商店。"
+          : "暂时无法读取目录，请稍后重试。";
       });
   }
 

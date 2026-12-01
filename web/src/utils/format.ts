@@ -487,3 +487,14 @@ export function buildZhixingBrief(
 
   return '今日纸面清静，按自己的节奏安排即可。';
 }
+export function formatLocalDeviceTime(value: string | null, now = new Date()): string {
+  if (!value) return '未知';
+  // The server can send a UTC LocalDateTime without its zone suffix.
+  const iso = value.trim().replace(' ', 'T');
+  const date = new Date(/T.*(?:z|[+-]\d{2}:?\d{2})$/i.test(iso) ? iso : `${iso}Z`);
+  if (Number.isNaN(date.getTime())) return '未知';
+  const pad = (part: number) => String(part).padStart(2, '0');
+  const day = date.toDateString() === now.toDateString() ? '今天'
+    : `${date.getFullYear() === now.getFullYear() ? '' : `${date.getFullYear()}-`}${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  return `${day} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}

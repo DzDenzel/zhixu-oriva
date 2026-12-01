@@ -702,7 +702,7 @@ textarea {
   right: 24px;
   bottom: 24px;
   z-index: 60;
-  max-width: 380px;
+  width: min(380px, calc(100% - 48px));
 }
 
 .toast-card {
@@ -751,6 +751,8 @@ textarea {
 /* 分段切换 */
 .segmented {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   background: var(--ink-paper-sunk);
   border: 1px solid var(--ink-hairline);
   border-radius: var(--ink-radius-md);
@@ -767,6 +769,7 @@ textarea {
   font-size: 13px;
   color: var(--ink-text-soft);
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .segmented-btn.is-active {
@@ -1440,13 +1443,6 @@ textarea {
   line-height: 1.55;
 }
 
-.login-footnote-code {
-  margin: 0;
-  font-size: 11px;
-  color: var(--ink-text-faint);
-  word-break: break-all;
-}
-
 /* 冲突对比表 */
 .diff-table {
   width: 100%;
@@ -1542,5 +1538,260 @@ textarea {
 
   .ledger-row-time {
     min-width: auto;
+  }
+}
+
+/* Store cards, connection and settings dialogs */
+.store-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.store-search {
+  flex: 1 1 230px;
+  min-width: 0;
+}
+
+.store-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
+  gap: 16px;
+}
+
+.store-card {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.store-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.store-card-name {
+  min-width: 0;
+}
+
+.store-card p,
+.connect-card p,
+.ink-dialog p {
+  margin: 0;
+}
+
+.store-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--ink-radius-md);
+  color: var(--ink-jade);
+  background: var(--ink-jade-soft);
+}
+
+.store-icon-today {
+  color: var(--ink-vermilion);
+  background: var(--ink-vermilion-soft);
+}
+
+.store-icon-rhythm {
+  color: var(--ink-indigo);
+  background: var(--ink-indigo-soft);
+}
+
+.store-icon svg,
+.store-category svg {
+  width: 20px;
+  height: 20px;
+}
+
+.store-category.is-active {
+  color: var(--ink-indigo);
+  background: var(--ink-indigo-soft);
+}
+
+.store-description {
+  color: var(--ink-text-soft);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.store-actions {
+  margin-top: auto;
+}
+
+.store-advanced > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.store-advanced[open] > summary {
+  margin-bottom: 16px;
+}
+
+.ink-dialog {
+  color: var(--ink-text);
+  max-width: calc(100% - 32px);
+  max-height: calc(100dvh - 32px);
+}
+
+.ink-dialog::backdrop {
+  background: rgba(14, 18, 16, 0.56);
+}
+
+.dialog-status:empty {
+  display: none;
+}
+
+.detail-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.detail-list dt {
+  font-weight: 600;
+}
+
+.detail-list dd {
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
+
+.connect-card {
+  gap: 16px;
+}
+
+.connection-qr {
+  display: block;
+  width: min(260px, 100%);
+  height: auto;
+  align-self: center;
+}
+
+.password-field {
+  position: relative;
+}
+
+.password-field input {
+  padding-inline-end: 48px;
+}
+
+.password-field input::-ms-reveal {
+  display: none;
+}
+
+.password-toggle {
+  position: absolute;
+  inset-inline-end: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 40px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--ink-radius-sm);
+  background: transparent;
+  color: var(--ink-text-soft);
+  cursor: pointer;
+}
+
+.password-toggle svg {
+  width: 20px;
+  height: 20px;
+}
+
+.clipboard-buffer {
+  position: fixed;
+  inset: 0 auto auto 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.today-row-link,
+a.now-strip {
+  color: inherit;
+  text-decoration: none;
+}
+
+.today-row-link:hover .ledger-row-title,
+a.now-strip:hover .now-strip-title {
+  text-decoration: underline;
+}
+
+.chart-day:focus-visible .chart-bar-hit {
+  stroke: var(--ink-vermilion);
+  stroke-width: 3px;
+}
+
+@media (max-width: 520px) {
+  .sidebar {
+    gap: 8px;
+    padding: 10px 12px;
+  }
+
+  .nav-list {
+    gap: 3px;
+  }
+
+  .nav-link {
+    gap: 5px;
+    padding: 5px 7px;
+    font-size: 12px;
+  }
+
+  .sidebar-footer {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .toast-host {
+    right: 12px;
+    bottom: 12px;
+    width: calc(100% - 24px);
+  }
+
+  .segmented-btn {
+    padding-inline: 9px;
+  }
+
+  .ink-dialog {
+    padding: 16px;
+  }
+
+  .login-sheet {
+    padding-inline: 20px;
+  }
+
+  .login-top {
+    gap: 6px;
+  }
+
+  .login-top .brand-lockup {
+    padding-inline: 0;
+    gap: 8px;
+  }
+
+  .login-brand-title {
+    font-size: 19px;
+  }
+
+  .login-top .btn {
+    flex-shrink: 0;
+    white-space: nowrap;
   }
 }

@@ -4,7 +4,7 @@ import { ApiError, StaleSessionError } from '../api/client';
 import { CompletionRing, RhythmBarChart } from '../components/RhythmCharts';
 import type { RhythmSummary } from '../types';
 import { triggerTextDownload } from '../utils/export';
-import { formatMinutes, formatPercent, todayIsoDate } from '../utils/format';
+import { formatMinutes, formatPercent, mergePlanTypes, resolvePlanTypeMeta, todayIsoDate } from '../utils/format';
 
 export interface RhythmPageProps {
   api: ApiClient;
@@ -12,6 +12,7 @@ export interface RhythmPageProps {
 }
 
 export function RhythmPage({ api, onNotify }: RhythmPageProps) {
+  const [planTypes, setPlanTypes] = useState(mergePlanTypes);
   const [data, setData] = useState<RhythmSummary | null>(null);
   const [scale, setScale] = useState<'week' | 'month'>('week');
   const [pageOffset, setPageOffset] = useState(0); // 0 = 最新窗口，1 = 上一窗口
@@ -26,9 +27,13 @@ export function RhythmPage({ api, onNotify }: RhythmPageProps) {
     setLoading(true);
     setErrorText(null);
     try {
-      const summary = await api.getRhythm(62, tz);
+      const [summary, metadata] = await Promise.all([
+        api.getRhythm(62, tz),
+        api.pullSyncMetadata().catch(() => null),
+      ]);
       if (!api.isGenerationCurrent(gen)) return;
       setData(summary);
+      if (metadata) setPlanTypes(mergePlanTypes(metadata.planTypes));
       const todayCell = summary.days.find((d) => d.isToday) ?? summary.days[summary.days.length - 1];
       setSelectedDate(todayCell?.date ?? null);
     } catch (err) {
@@ -88,7 +93,7 @@ export function RhythmPage({ api, onNotify }: RhythmPageProps) {
     <div class="stack-lg">
       <header class="page-header">
         <div>
-          <p class="eyebrow">近 62 天 · {tz}</p>
+          <p class="eyebrow">近 62 天 · 按此设备的当地时间统计</p>
           <h1 class="page-title">我的节奏</h1>
           <p class="page-subtitle">
             {data?.headline || '汇总近 7 天完成率、30 天专注时长与周月趋势。'}
@@ -113,9 +118,9 @@ export function RhythmPage({ api, onNotify }: RhythmPageProps) {
         </div>
       )}
 
-      {loading || !data ? (
+      {loading ? (
         <div class="paper-card muted">正在汇总节奏统计…</div>
-      ) : (
+      ) : data && (
         <div class="stack-lg">
           <section class="paper-card stack-md">
             <div class="row-wrap">
@@ -125,7 +130,7 @@ export function RhythmPage({ api, onNotify }: RhythmPageProps) {
                 <div class="numeral numeral-lg">
                   {data.completionRate7d.completed}/{data.completionRate7d.total} 次
                 </div>
-                <div>
+                {data.completionRate7d.total > 0 && data.completionRatePrev7d.total > 0 && <div>
                   <span
                     class={`tag ${rateDelta > 0 ? 'tag-jade' : rateDelta < 0 ? 'tag-brass' : 'tag-stone'}`}
                   >
@@ -135,7 +140,7 @@ export function RhythmPage({ api, onNotify }: RhythmPageProps) {
                         ? `比前 7 天低 ${Math.abs(rateDelta)} 个百分点`
                         : '与前 7 天持平'}
                   </span>
-                </div>
+                </div>}
               </div>
             </div>
 
@@ -253,7 +258,7 @@ export function RhythmPage({ api, onNotify }: RhythmPageProps) {
                       <div key={p.planId} class="stack-sm">
                         <div class="row-between">
                           <span>
-                            <strong>{p.name}</strong> <span class="muted">· {p.type}</span>
+                            <strong>{p.name}</strong> <span class="muted">· {resolvePlanTypeMeta(p.type, planTypes).label}</span>
                           </span>
                           <span class="numeral">
                             {p.completed}/{p.total}（{pct}%）

@@ -1108,7 +1108,7 @@ class RegistryToolTests(unittest.TestCase):
             text = (web_dir / filename).read_text(encoding="utf-8")
             self.assertNotRegex(text, r"https?://(?!localhost\b)[A-Za-z0-9.-]+", f"External URL found in {filename}")
         app_js = (web_dir / "app.js").read_text(encoding="utf-8")
-        for forbidden_sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
+        for forbidden_sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", ".style."):
             self.assertNotIn(forbidden_sink, app_js, f"Unsafe DOM sink {forbidden_sink} found in app.js")
 
     def test_web_app_js_escapes_xss_and_blocks_unsafe_urls_and_off_origin_downloads(self) -> None:
@@ -1213,6 +1213,13 @@ assert.strictEqual(repoAnchor.rel, 'noopener noreferrer');
 assert.strictEqual(repoAnchor.target, '_blank');
 assert.ok(elements.pluginGrid.textContent.includes('<script>alert(1)</script>测试'));
 assert.ok(elements.pluginGrid.textContent.includes('已拦截不安全链接'));
+const card = elements.pluginGrid.children[0];
+const detailDialog = card.children.find(n => n.tagName === 'DIALOG');
+assert.ok(detailDialog);
+assert.ok(detailDialog.textContent.includes('A'.repeat(64)));
+assert.strictEqual(card.children.filter(n => n !== detailDialog).some(n => n.textContent.includes('A'.repeat(64))), false);
+assert.ok(card.textContent.includes('读取今日安排'));
+assert.strictEqual(card.textContent.includes('QUERY_TODAY'), false);
 assert.strictEqual(elements.siteTitle.textContent, '<b>站名</b>');
 """
         proc = subprocess.run([node, "-e", script], capture_output=True, text=True, encoding="utf-8")

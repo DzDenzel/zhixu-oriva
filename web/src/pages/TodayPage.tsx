@@ -199,7 +199,8 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
 
         <div class="today-ledger-column stack-lg">
           {activeEvaluations.length > 0 && (
-            <section class="now-strip" aria-label="正在进行">
+            <a href="/plans" onClick={(event) => { event.preventDefault(); navigateTo('/plans'); }}
+              class="now-strip" aria-label={`管理正在进行的计划：${activeEvaluations[0].plan.name}`}>
               <div class="now-strip-head">
                 <span class="now-strip-badge">
                   <span class="pulse-dot" aria-hidden="true" />
@@ -214,7 +215,7 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
                   {formatRepeatRule(activeEvaluations[0].plan.repeatRule)}
                 </span>
               </div>
-            </section>
+            </a>
           )}
 
           {todaySchedules.length > 0 && (
@@ -234,7 +235,8 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
               </div>
               <div class="ledger-rows">
                 {todaySchedules.map((item) => (
-                  <div key={item.id} class="ledger-row">
+                  <a key={item.id} class="ledger-row today-row-link" href="/schedules"
+                    onClick={(event) => { event.preventDefault(); navigateTo('/schedules'); }}>
                     <div class="ledger-row-time hue-amber">
                       {item.allDay
                         ? '全天'
@@ -245,7 +247,7 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
                       {item.location && <div class="ledger-row-meta">{item.location}</div>}
                     </div>
                     <span class="tag tag-brass">日程</span>
-                  </div>
+                  </a>
                 ))}
               </div>
             </section>
@@ -280,9 +282,10 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
                   const isRunning = ev.status === 'active';
                   const isEnded = ev.status === 'ended';
                   return (
-                    <div
+                    <a href="/plans"
+                      onClick={(event) => { event.preventDefault(); navigateTo('/plans'); }}
                       key={ev.plan.id}
-                      class={`ledger-row${isRunning ? ' is-running' : isEnded ? ' is-ended' : ''}`}
+                      class={`ledger-row today-row-link${isRunning ? ' is-running' : isEnded ? ' is-ended' : ''}`}
                     >
                       <div class={`ledger-row-time ${meta.hueClass}`}>
                         {formatPlanTodayRange(ev)}
@@ -300,7 +303,7 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
                         {isRunning && <span class="pulse-dot-inline" aria-hidden="true" />}
                         <span>{ev.label}</span>
                       </span>
-                    </div>
+                    </a>
                   );
                 })}
               </div>

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { DeleteDialog } from '../components/Dialog';
 import type { ApiClient } from '../api/client';
 import { ApiError, StaleSessionError } from '../api/client';
 import { ConflictModal, type ConflictFieldRow } from '../components/ConflictModal';
@@ -38,6 +39,7 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
   const [errorText, setErrorText] = useState<string | null>(null);
 
   const [editing, setEditing] = useState<ScheduleFormState | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<ScheduleItem | null>(null);
   const [saving, setSaving] = useState(false);
   const [conflictServer, setConflictServer] = useState<ScheduleItem | null>(null);
 
@@ -77,6 +79,10 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
       return;
     }
     const payload = buildScheduleUpsertPayload(editing, mergeServerSnapshot ?? null);
+    if (!payload.allDay && (!payload.startTime || !payload.endTime)) {
+      onNotify('请填写日程的开始和结束时间', 'warn');
+      return;
+    }
     if (payload.endDate < payload.startDate) {
       onNotify('结束日期不能早于开始日期', 'warn');
       return;
@@ -126,7 +132,7 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
           }
         } catch (reloadErr) {
           if (reloadErr instanceof StaleSessionError) return;
-          onNotify('检测到 1409 版本冲突，请刷新后重试', 'warn');
+          onNotify('内容已在其他设备上更新，请刷新后重试', 'warn');
         }
       } else if (err instanceof ApiError && !err.isUnauthorized) {
         onNotify(err.message, 'error');
@@ -148,7 +154,7 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
     } catch (err) {
       if (err instanceof StaleSessionError) return;
       if (err instanceof ApiError && err.isConflict) {
-        onNotify('该日程版本已变化（1409），已刷新最新列表', 'warn');
+        onNotify('日程已在其他设备上更新，已刷新列表', 'warn');
         await loadAll();
       } else if (err instanceof ApiError && !err.isUnauthorized) {
         onNotify(err.message, 'error');
@@ -198,7 +204,7 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
             label: '地图坐标',
             draftValue: editing.coordsCleared
               ? '（草稿已主动清除坐标）'
-              : '（未修改，合并时保留服务端最新坐标）',
+              : '（未修改，将保留最新地点）',
             serverValue:
               conflictServer.locationLat !== null &&
               conflictServer.locationLat !== undefined &&
@@ -206,11 +212,6 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
               conflictServer.locationLon !== undefined
                 ? `${conflictServer.locationLat}, ${conflictServer.locationLon}`
                 : '（无）',
-          },
-          {
-            label: '版本',
-            draftValue: `v${editing.version ?? 0}`,
-            serverValue: `v${conflictServer.version}`,
           },
         ]
       : [];
@@ -263,7 +264,11 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
           <section class="stack-sm">
             <h2 class="section-title">进行中与即将到来（{upcoming.length}）</h2>
             {upcoming.length === 0 ? (
-              <div class="paper-card muted">暂无未结束的日程。</div>
+              <div class="paper-card empty-state stack-sm">
+                <p>暂无未结束的日程。</p>
+                {schedules.length === 0 && <button type="button" class="btn btn-sm"
+                  onClick={() => setEditing(emptyScheduleForm())}>新建第一条日程</button>}
+              </div>
             ) : (
               <div class="ledger-list">
                 {upcoming.map((item) => (
@@ -294,7 +299,6 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
                       <div class="ledger-meta">
                         {item.location ? `地点：${item.location} · ` : ''}
                         {item.note ? `${item.note} · ` : ''}
-                        版本 v{item.version}
                       </div>
                     </div>
                     <div class="row-wrap">
@@ -308,7 +312,7 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
                       <button
                         type="button"
                         class="btn btn-sm btn-danger"
-                        onClick={() => void handleDelete(item)}
+                        onClick={() => setPendingDelete(item)}
                       >
                         删除
                       </button>
@@ -340,7 +344,7 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
                       <div class="ledger-body">
                         <h3 class="ledger-title">{item.title}</h3>
                         <div class="ledger-meta">
-                          {item.location || '无地点'} · 版本 v{item.version}
+                          {item.location || '无地点'}
                         </div>
                       </div>
                       <div class="row-wrap">
@@ -354,7 +358,7 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
                         <button
                           type="button"
                           class="btn btn-sm btn-danger"
-                          onClick={() => void handleDelete(item)}
+                          onClick={() => setPendingDelete(item)}
                         >
                           删除
                         </button>
@@ -378,7 +382,7 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
           <div class="modal-panel stack-md">
             <div class="row-between">
               <h2 id="schedule-form-title" class="section-title">
-                {editing.id === null ? '新建日程' : `编辑日程（v${editing.version ?? 0}）`}
+                {editing.id === null ? '新建日程' : '编辑日程'}
               </h2>
               <button type="button" class="btn btn-sm btn-ghost" onClick={() => setEditing(null)}>
                 关闭
@@ -698,19 +702,25 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
       {editing && conflictServer && (
         <ConflictModal
           title={`日程「${conflictServer.title}」已在其他设备修改`}
-          description="检测到 1409 版本冲突。覆盖保存将以服务端最新快照为基底，仅合并您明确修改的字段，并完整保留移动端并发更新的经纬度与重复规则。"
+          description="这项日程已在其他设备上更新。继续保存草稿时，只更新你在这里改动的内容。"
           rows={conflictRows}
           busy={saving}
           onReloadServer={() => {
             setEditing(scheduleFormFromItem(conflictServer));
             setConflictServer(null);
-            onNotify('已重载服务端最新日程');
+            onNotify('已载入最新日程');
           }}
           onOverwriteWithLatest={() => {
             void handleSave(undefined, conflictServer);
           }}
           onCancel={() => setConflictServer(null)}
         />
+      )}
+      {pendingDelete && (
+        <DeleteDialog title={pendingDelete.title} onClose={() => setPendingDelete(null)} onDelete={() => {
+          setPendingDelete(null);
+          void handleDelete(pendingDelete);
+        }} />
       )}
     </div>
   );

@@ -1,3 +1,4 @@
+import type { SyncStatus } from './api/client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { createApiClient, type ApiClient } from './api/client';
 import { Shell } from './components/Shell';
@@ -27,6 +28,7 @@ export function App({ apiClient, initialPath }: AppProps) {
   const [pathname, setPathname] = useState<string>(
     () => initialPath ?? (typeof window !== 'undefined' ? window.location.pathname : '/'),
   );
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
   const [theme, setTheme] = useState<InkThemeMode>(() => readInitialTheme());
   const [me, setMe] = useState<MeResponse | null>(null);
   const [bootstrapping, setBootstrapping] = useState<boolean>(true);
@@ -48,13 +50,14 @@ export function App({ apiClient, initialPath }: AppProps) {
 
   const handleUnauthorized = useCallback((reason: string) => {
     setMe(null);
+    setSyncStatus('idle');
     setBootstrapping(false);
     setLoginNotice(reason || '登录会话已过期，请重新登录');
     navigateTo('/login', true);
   }, []);
 
   const api = useMemo(
-    () => apiClient ?? createApiClient({ onUnauthorized: handleUnauthorized }),
+    () => apiClient ?? createApiClient({ onUnauthorized: handleUnauthorized, onSyncStatus: setSyncStatus }),
     [apiClient, handleUnauthorized],
   );
 
@@ -120,15 +123,16 @@ export function App({ apiClient, initialPath }: AppProps) {
 
   function handleLogout() {
     const result = api.clearSession();
+    setSyncStatus('idle');
     setMe(null);
     setLoginNotice(
       result.storageCleared
         ? '您已安全退出当前浏览器会话。'
         : result.durableRevocationPersisted
-          ? '已退出当前页面会话并撤销本地会话租约；浏览器会话存储清理受限，建议随后关闭本标签页。'
+          ? '已退出登录。浏览器限制了清理操作，请关闭本标签页。'
           : result.revocationPersisted
-            ? '已清除当前页面内存会话并写入当前标签页临时退出标记；受限于浏览器存储权限，跨导航可能重置该标记，请立即关闭当前标签页或浏览器窗口以确保退出生效。'
-            : '已清除当前页面内存会话；浏览器存储与窗口标记均写入受限，请立即关闭当前标签页或浏览器窗口以确保退出生效。',
+            ? '当前页面已退出登录。请立即关闭本标签页，确保退出生效。'
+            : '浏览器限制了退出操作，请立即关闭当前标签页或浏览器窗口。',
     );
     navigateTo('/login', true);
   }
@@ -188,6 +192,7 @@ export function App({ apiClient, initialPath }: AppProps) {
       me={me}
       theme={theme}
       toast={toast}
+      syncStatus={syncStatus}
       onDismissToast={() => setToast(null)}
       onToggleTheme={handleToggleTheme}
       onLogout={handleLogout}
