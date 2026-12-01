@@ -27,6 +27,8 @@ const versions = [
   [[117, 117, 117, 117, 117, 117, 118, 118, 118, 118], 30, [6, 28, 54, 80, 106]],
 ] as const;
 
+export const MAX_QR_BYTES = 1171;
+
 function gfMultiply(left: number, right: number): number {
   let result = 0;
   for (; right !== 0; right >>>= 1) {
@@ -73,6 +75,8 @@ function bit(value: number, index: number): number {
 }
 
 export function encodeQr(text: string): boolean[][] | null {
+  // UTF-8 uses at least one byte per UTF-16 code unit.
+  if (text.length > MAX_QR_BYTES) return null;
   const data = new TextEncoder().encode(text);
   const index = versions.findIndex(([lengths], i) =>
     data.length + (i < 9 ? 2 : 3) <= lengths.reduce<number>((sum, length) => sum + length, 0));

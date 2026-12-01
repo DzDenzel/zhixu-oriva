@@ -5,9 +5,11 @@ import type { DeviceItem, MeResponse } from '../types';
 import { Dialog } from '../components/Dialog';
 import { NavIcon } from '../components/Icons';
 import { copyToClipboard } from '../utils/clipboard';
-import { isLoopback, phoneConnectionLink, phoneConnectionOrigin } from '../utils/connection';
+import {
+  isLoopback, MAX_PHONE_ADDRESS_LENGTH, phoneConnectionLink, phoneConnectionOrigin, phoneInstanceLabel,
+} from '../utils/connection';
 import { formatLocalDeviceTime } from '../utils/format';
-import { encodeQr, qrPath } from '../utils/qr';
+import { encodeQr, MAX_QR_BYTES, qrPath } from '../utils/qr';
 
 export interface DevicesPageProps {
   api: ApiClient;
@@ -28,9 +30,13 @@ export function DevicesPage({ api, me, onNotify, onLogout }: DevicesPageProps) {
   const initialOrigin = phoneConnectionOrigin(window.location.origin);
   const [address, setAddress] = useState(initialOrigin ?? '');
   const origin = phoneConnectionOrigin(address, window.location.protocol);
+  const instanceLabel = me?.instanceLabel ? phoneInstanceLabel(me.instanceLabel) : null;
   const qr = useMemo(() => {
     if (!connectOpen || !origin) return null;
-    const matrix = encodeQr(phoneConnectionLink(origin, me?.instanceLabel));
+    const link = phoneConnectionLink(origin, me?.instanceLabel);
+    // URLSearchParams serializes the whole link as ASCII.
+    if (!link || link.length > MAX_QR_BYTES) return null;
+    const matrix = encodeQr(link);
     return matrix && { size: matrix.length + 8, path: qrPath(matrix) };
   }, [connectOpen, origin, me?.instanceLabel]);
   const deviceName = (device: DeviceItem) => device.deviceName ||
@@ -126,7 +132,7 @@ export function DevicesPage({ api, me, onNotify, onLogout }: DevicesPageProps) {
           <span class="store-icon" aria-hidden="true"><NavIcon name="devices" /></span>
           <div class="stack-sm">
             <h2 class="section-title">连接手机</h2>
-            <p class="muted">用手机知序连接{me?.instanceLabel ? `「${me.instanceLabel}」` : '当前空间'}。</p>
+            <p class="muted">用手机知序连接{instanceLabel ? `「${instanceLabel}」` : '当前空间'}。</p>
           </div>
         </div>
         <button type="button" class="btn btn-primary" onClick={() => {
@@ -148,7 +154,7 @@ export function DevicesPage({ api, me, onNotify, onLogout }: DevicesPageProps) {
           <label class="field">
             <span class="field-label">服务器地址</span>
             <input class="input" type="text" value={address} placeholder="192.168.1.5:18080"
-              autoComplete="off" spellcheck={false}
+              maxLength={MAX_PHONE_ADDRESS_LENGTH} autoComplete="off" spellcheck={false}
               onInput={(event) => {
                 setAddress(event.currentTarget.value);
                 setCopyStatus('');
@@ -164,7 +170,7 @@ export function DevicesPage({ api, me, onNotify, onLogout }: DevicesPageProps) {
               <path d={qr.path} fill="black" />
             </svg>
           )}
-          {origin && !qr && <p role="status">地址或空间名过长，请在手机上输入服务器地址。</p>}
+          {origin && !qr && <p role="status">地址或空间名无法生成二维码，请在手机上输入服务器地址。</p>}
           <div class="row-wrap">
             <button type="button" class="btn btn-primary" disabled={!origin} onClick={async () => {
               if (!origin) return;

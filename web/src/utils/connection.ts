@@ -1,31 +1,73 @@
 import { safeHttpUrl } from './security';
 
+export const MAX_PHONE_ADDRESS_LENGTH = 2048;
+const MAX_INSTANCE_LABEL_LENGTH = 80;
+
+// URL canonicalizes IPv6 and legacy IPv4 spellings. Classify a mapped IPv6
+// literal by its embedded IPv4 address, as the phone's address parser does.
+function classifyHost(host: string): string {
+  const mapped = /^\[::ffff:([\da-f]{1,4}):([\da-f]{1,4})\]$/.exec(host);
+  if (!mapped) return host;
+  const high = parseInt(mapped[1], 16);
+  const low = parseInt(mapped[2], 16);
+  return [high >>> 8, high & 255, low >>> 8, low & 255].join('.');
+}
+
 export function isLoopback(host: string): boolean {
-  const normalized = host.replace(/\.$/, '').toLowerCase();
-  return normalized === 'localhost' || /^127(?:\.\d+){3}$/.test(normalized) || normalized === '[::1]';
+  if (!host || /[\s/?#@\\]/.test(host)) return false;
+  const literal = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+  try {
+    const url = new URL(`http://${literal}`);
+    const normalized = classifyHost(url.hostname.replace(/\.$/, ''));
+    return normalized === 'localhost' || /^127(?:\.\d+){3}$/.test(normalized) || normalized === '[::1]';
+  } catch {
+    return false;
+  }
 }
 
 function isPrivateHost(host: string): boolean {
+  host = classifyHost(host);
   const [first, second] = host.split('.').map(Number);
   return /^\d+(?:\.\d+){3}$/.test(host)
     ? first === 10 || (first === 172 && second >= 16 && second <= 31) ||
       (first === 192 && second === 168) || (first === 169 && second === 254)
     : /^\[(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):/i.test(host) ||
-      /\.(?:local|lan)\.?$/i.test(host) || /^[a-z0-9][a-z0-9-]*$/i.test(host);
+      /\.(?:local|lan)$/.test(host) ||
+      /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host);
 }
 
 export function phoneConnectionOrigin(value: string, defaultProtocol = 'http:'): string | null {
+  if (value.length > MAX_PHONE_ADDRESS_LENGTH) return null;
   const trimmed = value.trim();
   if (!trimmed || /[?#]/.test(trimmed)) return null;
   const input = trimmed.includes('://') ? trimmed : `${defaultProtocol}//${trimmed}`;
   const safe = safeHttpUrl(input);
   if (!safe) return null;
+  // Check the original path before URL normalizes dot segments.
+  const authorityAndPath = input.slice(input.indexOf('://') + 3);
+  const pathStart = authorityAndPath.indexOf('/');
+  if (pathStart === 0 || (pathStart > 0 && !['/', '/api/v1', '/api/v1/'].includes(authorityAndPath.slice(pathStart)))) {
+    return null;
+  }
   const url = new URL(safe);
-  if (url.pathname !== '/' || isLoopback(url.hostname)) return null;
-  if (url.protocol === 'http:' && !isPrivateHost(url.hostname)) return null;
+  if (url.port === '0' || isLoopback(url.hostname)) return null;
+  if (url.protocol === 'http:') {
+    // A decimal single label can be interpreted as a packed IPv4 address by URL.
+    const authority = pathStart === -1 ? authorityAndPath : authorityAndPath.slice(0, pathStart);
+    if (/^\d+\.?(?::\d*)?$/.test(authority) || !isPrivateHost(url.hostname)) return null;
+  }
   return url.origin;
 }
 
-export function phoneConnectionLink(origin: string, name: string | null | undefined): string {
-  return `oriva://connect?${new URLSearchParams({ url: origin, name: name || '我的知序' })}`;
+export function phoneInstanceLabel(name: string | null | undefined): string | null {
+  if (name == null || name === '') return '我的知序';
+  if (typeof name !== 'string' || name.length > MAX_INSTANCE_LABEL_LENGTH) return null;
+  const label = name.trim();
+  return label && !/[\x00-\x1f\x7f-\x9f]/.test(label) ? label : null;
+}
+
+export function phoneConnectionLink(origin: string, name: string | null | undefined): string | null {
+  const label = phoneInstanceLabel(name);
+  if (!label || origin.length > MAX_PHONE_ADDRESS_LENGTH) return null;
+  return `oriva://connect?${new URLSearchParams({ url: origin, name: label })}`;
 }

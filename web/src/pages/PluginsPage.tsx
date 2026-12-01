@@ -57,11 +57,14 @@ export function PluginsPage({ api, onNotify }: PluginsPageProps) {
   const [pending, setPending] = useState<Source[]>([...SOURCES]);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<Category>('all');
-  const [detail, setDetail] = useState<{ plugin: PluginCatalogEntry; catalog: PluginCatalogDocument } | null>(null);
+  const [detail, setDetail] = useState<{ plugin: PluginCatalogEntry; catalog: PluginCatalogDocument; local: boolean } | null>(null);
   const [detailCopyStatus, setDetailCopyStatus] = useState('');
   const [formBInput, setFormBInput] = useState('');
   const [formBSizeWarning, setFormBSizeWarning] = useState<string | null>(null);
   const [formBResult, setFormBResult] = useState<CatalogValidationResult | null>(null);
+  const [localCopyStatus, setLocalCopyStatus] = useState('');
+  const localReadSeqRef = useRef(0);
+  const detailCopySeqRef = useRef(0);
 
   // R2: drop responses synchronously when the view changes or the session ends.
   const catalogReqSeq = useRef(0);
@@ -103,27 +106,50 @@ export function PluginsPage({ api, onNotify }: PluginsPageProps) {
 
   useEffect(() => {
     loadTab('all');
-    return () => { catalogReqSeq.current += 1; };
+    return () => {
+      catalogReqSeq.current += 1;
+      localReadSeqRef.current += 1;
+      detailCopySeqRef.current += 1;
+    };
   }, []);
 
-  async function copyText(value: string, label: string) {
-    if (await copyToClipboard(value)) onNotify('已复制' + label);
-    else onNotify('无法自动写入剪贴板，请手动选中复制' + label, 'warn');
+  async function copyLocalFingerprint(value: string) {
+    const seq = localReadSeqRef.current;
+    const copied = await copyToClipboard(value);
+    if (seq !== localReadSeqRef.current) return;
+    setLocalCopyStatus(copied
+      ? '已复制目录声明的指纹，请通过独立渠道核对' : '复制失败，请选中文字手动复制');
   }
 
   async function copyDetail(value: string, label: string) {
-    setDetailCopyStatus(await copyToClipboard(value)
-      ? '已复制' + label : '复制失败，请选中文字手动复制');
+    const seq = ++detailCopySeqRef.current;
+    const copied = await copyToClipboard(value);
+    if (seq !== detailCopySeqRef.current) return;
+    setDetailCopyStatus(copied ? '已复制' + label : '复制失败，请选中文字手动复制');
+  }
+
+  function closeDetail() {
+    detailCopySeqRef.current += 1;
+    setDetailCopyStatus('');
+    setDetail(null);
+  }
+
+  function invalidateLocalPreview() {
+    const seq = ++localReadSeqRef.current;
+    setFormBResult(null);
+    setLocalCopyStatus('');
+    if (detail?.local) closeDetail();
+    return seq;
   }
 
   function handleDraftChange(raw: string) {
+    invalidateLocalPreview();
     const bytes = utf8ByteLength(raw);
     if (bytes > MAX_CATALOG_BYTES) {
       setFormBSizeWarning(
         `输入文本超过 ${MAX_CATALOG_BYTES / (1024 * 1024)} MiB 安全上限，已阻止自动解析，请精简后再校验。`,
       );
       setFormBInput(raw.slice(0, 65536));
-      setFormBResult(null);
       return;
     }
     setFormBSizeWarning(null);
@@ -131,38 +157,40 @@ export function PluginsPage({ api, onNotify }: PluginsPageProps) {
   }
 
   function runFormBValidation(rawOverride?: string) {
+    invalidateLocalPreview();
     const text = rawOverride ?? formBInput;
     if (rawOverride !== undefined) {
       setFormBInput(rawOverride);
       setFormBSizeWarning(null);
     }
-    if (!text.trim()) {
-      setFormBResult(null);
-      return;
-    }
-    setFormBResult(validateFormBCatalog(text));
+    if (text.trim()) setFormBResult(validateFormBCatalog(text));
   }
 
   function handleLocalFileChange(evt: Event) {
     const input = evt.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     if (!file) return;
+    const seq = invalidateLocalPreview();
+    setFormBInput('');
+    setFormBSizeWarning(null);
     if (file.size > MAX_CATALOG_BYTES) {
       onNotify('catalog.json 文件超过 2 MiB 上限，已拒绝解析', 'error');
       return;
     }
     const reader = new FileReader();
     reader.onload = () => {
+      if (seq !== localReadSeqRef.current) return;
       const text = typeof reader.result === 'string' ? reader.result : '';
       runFormBValidation(text);
     };
     reader.onerror = () => {
+      if (seq !== localReadSeqRef.current) return;
       onNotify('读取本地 catalog.json 失败', 'error');
     };
     reader.readAsText(file, 'utf-8');
   }
 
-  function renderPluginCard(plugin: PluginCatalogEntry, catalog: PluginCatalogDocument, sourceLabel: string) {
+  function renderPluginCard(plugin: PluginCatalogEntry, catalog: PluginCatalogDocument, sourceLabel: string, local = false) {
     const category = CATEGORIES[pluginCategory(plugin)];
     const capabilities = [...new Set(plugin.requiredCapabilities.map(capabilityLabel))];
     return (
@@ -184,8 +212,9 @@ export function PluginsPage({ api, onNotify }: PluginsPageProps) {
         </div>
         <div class="store-actions">
           <button type="button" class="btn btn-sm btn-primary" onClick={() => {
+            detailCopySeqRef.current += 1;
             setDetailCopyStatus('');
-            setDetail({ plugin, catalog });
+            setDetail({ plugin, catalog, local });
           }}>
             查看安全校验与详情
           </button>
@@ -344,17 +373,13 @@ export function PluginsPage({ api, onNotify }: PluginsPageProps) {
                             <button
                               type="button"
                               class="btn btn-sm"
-                              onClick={() =>
-                                void copyText(
-                                  fp,
-                                  '目录声明的指纹文本（请务必通过独立可信渠道核对）',
-                                )
-                              }
+                              onClick={() => void copyLocalFingerprint(fp)}
                             >
                               复制指纹（须独立渠道核对）
                             </button>
                           </div>
                         ))}
+                        <p class="muted" role="status">{localCopyStatus}</p>
                       </div>
                     ) : (
                       <p class="muted">
@@ -365,7 +390,7 @@ export function PluginsPage({ api, onNotify }: PluginsPageProps) {
 
                   {formBResult.catalog.plugins.length > 0 && (
                     <div class="store-grid">
-                      {formBResult.catalog.plugins.map((plugin) => renderPluginCard(plugin, formBResult.catalog!, '本地预览'))}
+                      {formBResult.catalog.plugins.map((plugin) => renderPluginCard(plugin, formBResult.catalog!, '本地预览', true))}
                     </div>
                   )}
                 </div>
@@ -375,7 +400,7 @@ export function PluginsPage({ api, onNotify }: PluginsPageProps) {
         </div>
       </details>
       {detail && (
-        <Dialog title={detail.plugin.name + ' · 安全校验与详情'} titleId="plugin-detail-title" onClose={() => setDetail(null)}>
+        <Dialog title={detail.plugin.name + ' · 安全校验与详情'} titleId="plugin-detail-title" onClose={closeDetail}>
           <p>{detail.plugin.description}</p>
           <p class="notice notice-brass">网页仅预览目录，未下载也未对插件包字节验签。请在手机知序「设置 › 插件」中安装并校验签名。</p>
           {detail.catalog.sourceType.toUpperCase() !== 'OFFICIAL' && <p class="muted">{IMPORT_GUIDE}</p>}
@@ -406,6 +431,7 @@ export function PluginsPage({ api, onNotify }: PluginsPageProps) {
               </div>
             ))}
           </dl>
+          <p class="muted">项目未背书外部来源。请先核对指纹再在手机端安装，插件与知序在同一进程运行。</p>
           <div class="row-wrap">
             {([
               ['项目主页', safeHttpUrl(detail.plugin.homepage)],
@@ -413,7 +439,7 @@ export function PluginsPage({ api, onNotify }: PluginsPageProps) {
             ] as const).map(([label, href]) => href && (
               <a key={label} href={href} target="_blank" rel="noopener noreferrer" class="btn btn-sm">{label}</a>
             ))}
-            <button type="button" class="btn btn-sm" onClick={() => setDetail(null)}>关闭</button>
+            <button type="button" class="btn btn-sm" onClick={closeDetail}>关闭</button>
           </div>
           <p class="dialog-status" role="status">{detailCopyStatus}</p>
         </Dialog>

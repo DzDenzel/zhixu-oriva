@@ -10,6 +10,7 @@ import { PluginsPage } from '../src/pages/PluginsPage';
 import { SchedulesPage } from '../src/pages/SchedulesPage';
 import { TodayPage } from '../src/pages/TodayPage';
 import type { JournalItem, MeResponse, PlanItem, PluginCatalogDocument, ScheduleItem, StrategyItem, TodaySummary } from '../src/types';
+import { SAMPLE_FORM_B_CATALOG } from '../src/utils/catalog';
 import {
   buildZhixingBrief,
   evaluatePlanTodayStatus,
@@ -496,9 +497,14 @@ describe('Core views: XSS neutralization, 1409 conflict reload/merge, and B5 tru
     container.remove();
   });
 
-  it('displays deployment rate-limit guidance on LoginPage', async () => {
+  it.each([
+    [new ApiError(1002, '登录尝试过多，请 15 分钟后重试'), '15 分钟内最多 5 次'],
+    [new ApiError(1001, '账号或密码错误'), '账号或密码错误'],
+    [new Error('Offline'), '登录失败，请稍后重试'],
+  ])('masks the password while submitting and after a failed login', async (error, message) => {
+    let rejectLogin!: (reason: Error) => void;
     const api = baseClientStub({
-      login: vi.fn().mockRejectedValue(new ApiError(1002, '登录尝试过多，请 15 分钟后重试')),
+      login: vi.fn(() => new Promise<never>((_, reject) => { rejectLogin = reject; })),
     });
 
     render(
@@ -518,12 +524,64 @@ describe('Core views: XSS neutralization, 1409 conflict reload/merge, and B5 tru
     accountInput.dispatchEvent(new Event('input', { bubbles: true }));
     pwdInput.value = 'wrong';
     pwdInput.dispatchEvent(new Event('input', { bubbles: true }));
+    const toggle = container.querySelector<HTMLButtonElement>('[aria-controls="login-password"]')!;
+    toggle.click();
     await flushUi();
+    expect(pwdInput.type).toBe('text');
 
     container.querySelector('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await flushUi();
+    expect(pwdInput.type).toBe('password');
+    expect(toggle.disabled).toBe(true);
+    rejectLogin(error);
+    await flushUi();
 
-    expect(container.textContent).toContain('15 分钟内最多 5 次');
+    expect(container.textContent).toContain(message);
+    expect(pwdInput.type).toBe('password');
+    expect(pwdInput.value).toBe('wrong');
+    expect(toggle.disabled).toBe(false);
+  });
+
+  it('returns to an empty masked password field after a successful login and logout', async () => {
+    window.history.replaceState(null, '', '/login');
+    let token: string | null = null;
+    const jwt = makeValidTestJwt('login-mask');
+    const api = baseClientStub({
+      getToken: () => token,
+      login: vi.fn().mockImplementation(async () => { token = jwt; }),
+      clearSession: vi.fn(() => {
+        token = null;
+        return { storageCleared: true, revocationPersisted: true, durableRevocationPersisted: true };
+      }),
+      getMe: vi.fn().mockResolvedValue({ userId: 1, accountMasked: 'ow***@example.com', instanceLabel: '书房' }),
+      getToday: vi.fn().mockResolvedValue({ date: '2026-12-01', executions: [], violationCount: 0, unlockCount: 0 }),
+      listPlans: vi.fn().mockResolvedValue([]),
+      listSchedules: vi.fn().mockResolvedValue([]),
+      pullSyncMetadata: vi.fn().mockResolvedValue({ planTypes: [] }),
+    });
+
+    render(<App apiClient={api} initialPath="/login" />, container);
+    await flushUi();
+    const account = container.querySelector<HTMLInputElement>('[name="account"]')!;
+    const password = container.querySelector<HTMLInputElement>('#login-password')!;
+    account.value = 'owner@example.com';
+    account.dispatchEvent(new Event('input', { bubbles: true }));
+    password.value = 'example-password';
+    password.dispatchEvent(new Event('input', { bubbles: true }));
+    container.querySelector<HTMLButtonElement>('[aria-label="显示密码"]')!.click();
+    await flushUi();
+    expect(password.type).toBe('text');
+
+    container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flushUi();
+    expect(api.login).toHaveBeenCalledWith('owner@example.com', 'example-password');
+    expect(container.querySelector('#login-password')).toBeNull();
+    Array.from(container.querySelectorAll('button')).find((button) => button.textContent === '退出登录')!.click();
+    await flushUi();
+    const returnedPassword = container.querySelector<HTMLInputElement>('#login-password')!;
+    expect(returnedPassword.type).toBe('password');
+    expect(returnedPassword.value).toBe('');
+    expect(container.textContent).toContain('您已安全退出当前浏览器会话');
   });
 
   it('preserves latest mobile blacklistApps when retrying strategy after 1409 conflict on PlansPage (B6)', async () => {
@@ -734,12 +792,12 @@ describe('Core views: XSS neutralization, 1409 conflict reload/merge, and B5 tru
     await flushUi();
     const dialog = container.querySelector('dialog[open]');
     expect(dialog?.textContent).toContain('未下载也未对插件包字节验签');
+    expect(dialog?.textContent).toContain('插件与知序在同一进程运行');
     expect(dialog?.querySelector('script')).toBeNull();
     const links = Array.from(dialog?.querySelectorAll('a') ?? []);
     expect(links.some((a) => a.getAttribute('href')?.startsWith('javascript:'))).toBe(false);
-    expect(links.some((a) => a.getAttribute('href') === 'https://github.com/DzDenzel/PlanLock')).toBe(
-      true,
-    );
+    const repoLink = links.find((a) => a.getAttribute('href') === 'https://github.com/DzDenzel/PlanLock');
+    expect(repoLink?.rel).toBe('noopener noreferrer');
 
     Array.from(dialog?.querySelectorAll('button') ?? []).find((b) => b.textContent === '关闭')?.click();
     await flushUi();
@@ -753,6 +811,80 @@ describe('Core views: XSS neutralization, 1409 conflict reload/merge, and B5 tru
     expect(container.textContent).toContain('未验签插件包字节');
     expect(container.textContent).toContain('独立可信渠道核对');
     expect(container.textContent).toContain('92:70:60:2B');
+  });
+
+  it('invalidates local preview and copy feedback when drafts change or file reads arrive out of order', async () => {
+    const api = baseClientStub({ getPluginCatalog: vi.fn().mockResolvedValue({ plugins: [] }) });
+    const onNotify = vi.fn();
+    const reads: FileReader[] = [];
+    const read = vi.spyOn(FileReader.prototype, 'readAsText').mockImplementation(function (this: FileReader) {
+      reads.push(this);
+    });
+    let finishCopy!: () => void;
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn(() => new Promise<void>((resolve) => { finishCopy = resolve; })) },
+    });
+    try {
+      render(<PluginsPage api={api} onNotify={onNotify} />, container);
+      await flushUi();
+      const advanced = container.querySelector('details')!;
+      advanced.open = true;
+      const button = (text: string) =>
+        Array.from(advanced.querySelectorAll('button')).find((item) => item.textContent?.trim() === text)!;
+      const fileInput = advanced.querySelector<HTMLInputElement>('input[type="file"]')!;
+      const draft = advanced.querySelector('textarea')!;
+      const chooseFile = (name: string) => {
+        Object.defineProperty(fileInput, 'files', { value: [new File(['{}'], name)], configurable: true });
+        fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      const completeRead = (reader: FileReader, result: string) => {
+        Object.defineProperty(reader, 'result', { value: result });
+        reader.dispatchEvent(new ProgressEvent('load'));
+      };
+
+      button('载入示例').click();
+      await flushUi();
+      button('复制指纹（须独立渠道核对）').click();
+      finishCopy();
+      await flushUi();
+      expect(advanced.textContent).toContain('已复制目录声明的指纹');
+      button('复制指纹（须独立渠道核对）').click();
+      chooseFile('old.json');
+      await flushUi();
+      expect(advanced.textContent).not.toContain('92:70:60:2B');
+      expect(advanced.textContent).not.toContain('已复制目录声明的指纹');
+
+      chooseFile('new.json');
+      const newCatalog = SAMPLE_FORM_B_CATALOG.replace('92:70:60:2B', 'AA:70:60:2B');
+      completeRead(reads[1], newCatalog);
+      completeRead(reads[0], SAMPLE_FORM_B_CATALOG);
+      reads[0].dispatchEvent(new ProgressEvent('error'));
+      finishCopy();
+      await flushUi();
+      expect(draft.value).toBe(newCatalog);
+      expect(advanced.textContent).toContain('AA:70:60:2B');
+      expect(advanced.textContent).not.toContain('92:70:60:2B');
+      expect(advanced.textContent).not.toContain('已复制目录声明的指纹');
+      expect(onNotify).not.toHaveBeenCalled();
+
+      draft.value = '{}';
+      draft.dispatchEvent(new Event('input', { bubbles: true }));
+      await flushUi();
+      expect(advanced.textContent).not.toContain('AA:70:60:2B');
+      chooseFile('stale.json');
+      draft.value = '';
+      draft.dispatchEvent(new Event('input', { bubbles: true }));
+      completeRead(reads[2], SAMPLE_FORM_B_CATALOG);
+      await flushUi();
+      expect(draft.value).toBe('');
+      expect(advanced.textContent).not.toContain('92:70:60:2B');
+    } finally {
+      read.mockRestore();
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
   });
 
   it('exits bootstrapping to LoginPage when cold-start token receives 1001 or HTTP 401 on App mount (R1)', async () => {

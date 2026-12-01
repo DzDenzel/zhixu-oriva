@@ -27,6 +27,8 @@ export function LoginPage({
 
   async function handleSubmit(evt: Event) {
     evt.preventDefault();
+    setShowPassword(false);
+    if (submitting) return;
     const trimmedAccount = account.trim();
     if (!trimmedAccount) {
       setErrorText('请输入手机号或邮箱账号');
@@ -125,6 +127,7 @@ export function LoginPage({
               />
               <button type="button" class="password-toggle" aria-controls="login-password"
                 aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                disabled={submitting}
                 onClick={() => setShowPassword(!showPassword)}>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
                   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

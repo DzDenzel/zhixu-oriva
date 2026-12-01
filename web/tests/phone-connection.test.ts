@@ -9,7 +9,7 @@ describe('phone connection and devices', () => {
   it('accepts a bare LAN address and encodes a Unicode space name without credentials', () => {
     const origin = phoneConnectionOrigin('192.168.1.5:18080');
     expect(origin).toBe('http://192.168.1.5:18080');
-    const deepLink = new URL(phoneConnectionLink(origin!, '雨声 & 书房'));
+    const deepLink = new URL(phoneConnectionLink(origin!, '  雨声 & 书房  ')!);
     expect(deepLink.protocol).toBe('oriva:');
     expect(deepLink.hostname).toBe('connect');
     expect([...deepLink.searchParams]).toEqual([['url', origin], ['name', '雨声 & 书房']]);
@@ -17,17 +17,37 @@ describe('phone connection and devices', () => {
     expect(phoneConnectionOrigin('[fd12::5]:18080')).toBe('http://[fd12::5]:18080');
   });
 
-  it('refuses loopback, public HTTP, credentials, paths and query strings', () => {
-    for (const host of ['localhost', '127.0.0.1', '[::1]']) {
+  it('recognizes canonical and alternate loopback literals for both schemes', () => {
+    for (const host of [
+      'LOCALHOST.', '127.0.0.1', '127.255.254.253', '127.1', '[::1]',
+      '[0:0:0:0:0:0:0:1]', '[::ffff:127.0.0.1]', '[::ffff:7f00:1]', '[::FFFF:7FFF:FFFF]',
+    ]) {
       expect(isLoopback(host)).toBe(true);
       expect(phoneConnectionOrigin('http://' + host + ':18080')).toBeNull();
+      expect(phoneConnectionOrigin('https://' + host + ':18080/api/v1/')).toBeNull();
+    }
+    expect(isLoopback('::1')).toBe(true);
+    expect(isLoopback('[::ffff:128.0.0.1]')).toBe(false);
+  });
+
+  it('matches setup path suffixes and limits HTTP to LAN literals and names', () => {
+    for (const path of ['', '/', '/api/v1', '/api/v1/']) {
+      expect(phoneConnectionOrigin('https://oriva.example' + path)).toBe('https://oriva.example');
+      expect(phoneConnectionOrigin('book-room:18080' + path)).toBe('http://book-room:18080');
+    }
+    for (const host of ['room.local', 'room.lan', '1room', '[::ffff:192.168.1.2]']) {
+      expect(phoneConnectionOrigin('http://' + host)).not.toBeNull();
     }
     const credentialUrl = new URL('https://oriva.example');
     credentialUrl.username = 'test-user';
     credentialUrl.password = 'test-value';
     for (const url of [
-      'http://8.8.8.8', 'http://oriva.example', credentialUrl.href,
-      'https://@oriva.example', 'https://oriva.example/api/v1',
+      'http://8.8.8.8', 'http://oriva.example', 'http://123', 'http://99999999999',
+      'http://167772161:18080/api/v1/',
+      'http://room.local.', 'http://book-room-', 'http://[::ffff:8.8.8.8]', credentialUrl.href,
+      'https://@oriva.example', 'https://oriva.example:0', 'https:///oriva.example',
+      'https://oriva.example/api/v1/users', 'https://oriva.example/a/../api/v1',
+      'https://oriva.example/%2e', 'https://oriva.example/api/v1/?', 'https://oriva.example/api/v1/#',
       'https://oriva.example?token=test', 'https://oriva.example#secret',
     ]) {
       expect(phoneConnectionOrigin(url)).toBeNull();
@@ -64,9 +84,20 @@ describe('offline QR', () => {
 
   it('handles a long encoded space name and stops at the supported payload limit', () => {
     const origin = 'https://' + Array(4).fill('a'.repeat(61)).join('.') + ':18080';
-    expect(encodeQr(phoneConnectionLink(origin, '知'.repeat(80)))?.length).toBeGreaterThan(93);
+    expect(encodeQr(phoneConnectionLink(origin, '知'.repeat(80))!)?.length).toBeGreaterThan(93);
+    expect(phoneConnectionLink(origin, '知'.repeat(81))).toBeNull();
+    expect(phoneConnectionLink(origin, '甲\u0085乙')).toBeNull();
+    expect(phoneConnectionLink(origin, '甲'.repeat(100_000))).toBeNull();
     expect(encodeQr('x'.repeat(1171))).not.toBeNull();
     expect(encodeQr('x'.repeat(1172))).toBeNull();
+    expect(encodeQr('知'.repeat(391))).toBeNull();
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    try {
+      expect(encodeQr('知'.repeat(100_000))).toBeNull();
+      expect(encode).not.toHaveBeenCalled();
+    } finally {
+      encode.mockRestore();
+    }
   });
 });
 
