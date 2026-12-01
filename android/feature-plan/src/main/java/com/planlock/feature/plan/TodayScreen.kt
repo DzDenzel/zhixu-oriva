@@ -14,6 +14,7 @@ import com.planlock.design.InkFab
 import com.planlock.design.inkTint
 import com.planlock.design.tint
 import com.planlock.design.color
+import com.planlock.design.forColorKey
 import com.planlock.design.InkHue
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -91,6 +92,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.sp
 import com.planlock.app.api.ApiClient
+import com.planlock.app.api.PlanTypeDefinition
+import com.planlock.app.api.PlanTypes
 import com.planlock.app.api.planLockPreferences
 import com.planlock.app.api.WeatherSnapshot
 import androidx.datastore.preferences.core.edit
@@ -172,7 +175,7 @@ fun TodayScreen(
     val weatherFromCache = weather != null
     var showWeatherInfo by remember { mutableStateOf(false) }
     var pendingAction by remember { mutableStateOf<PendingPlanAction?>(null) }
-    var actionMessage by remember { mutableStateOf<String?>(null) }
+    val snackbar = remember { androidx.compose.material3.SnackbarHostState() }
     var showCreateActions by remember { mutableStateOf(false) }
     var showScheduleEditor by remember { mutableStateOf(false) }
     var savingSchedule by remember { mutableStateOf(false) }
@@ -266,6 +269,7 @@ fun TodayScreen(
     Scaffold(
         modifier = Modifier.planLockAtmosphere(PageAtmosphere.TODAY),
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
+        snackbarHost = { com.planlock.design.InkSnackbarHost(snackbar) },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         floatingActionButton = { if (!loading) InkFab({ showCreateActions = true }, "新建安排") },
     ) { padding ->
@@ -299,12 +303,11 @@ fun TodayScreen(
                         selectedNowMinutes = selectedNowMinutes,
                         timeline = timeline,
                         timelineExpanded = timelineExpanded,
-                        actionMessage = actionMessage,
                         journals = journals,
+                        customTypes = localData?.customTypes.orEmpty(),
                     ),
                     actions = TodayOverviewActions(
                         onWeatherInfo = { showWeatherInfo = true },
-                        onCreate = { showCreateActions = true },
                         onSelectDate = { key ->
                             selectedDate = key.takeUnless { it == todayKey }
                             timelineExpanded = false
@@ -318,7 +321,10 @@ fun TodayScreen(
                                     plan,
                                     ProtectedPlanAction.PAUSE,
                                     onPrompt = { pendingAction = it },
-                                    onCompleted = { warning -> actionMessage = warning },
+                                    onCompleted = { warning ->
+                                        executionHaptic(context)
+                                        scope.launch { snackbar.showSnackbar(warning ?: "已结束本次计划") }
+                                    },
                                 )
                             }
                         },
@@ -394,7 +400,7 @@ fun TodayFirstFrame(read: TodayLocalRead, modifier: Modifier = Modifier) {
                         selectedNowMinutes = nowMinutes,
                         timeline = timeline,
                         timelineExpanded = false,
-                        actionMessage = null,
+                        customTypes = data.customTypes,
                     ),
                     actions = TodayOverviewActions.EMPTY,
                 )
@@ -419,13 +425,12 @@ private data class TodayOverviewModel(
     val selectedNowMinutes: Int,
     val timeline: List<TimelineEntry>,
     val timelineExpanded: Boolean,
-    val actionMessage: String?,
     val journals: List<JournalSnapshotEntity> = emptyList(),
+    val customTypes: List<PlanTypeDefinition> = emptyList(),
 )
 
 private data class TodayOverviewActions(
     val onWeatherInfo: () -> Unit,
-    val onCreate: () -> Unit,
     val onSelectDate: (String) -> Unit,
     val onBackToday: () -> Unit,
     val onPause: (PlanSnapshotEntity) -> Unit,
@@ -437,7 +442,7 @@ private data class TodayOverviewActions(
     val onOpenJournal: () -> Unit = {},
 ) {
     companion object {
-        val EMPTY = TodayOverviewActions({}, {}, {}, {}, {}, {}, {}, {}, {})
+        val EMPTY = TodayOverviewActions({}, {}, {}, {}, {}, {}, {}, {})
     }
 }
 
@@ -460,7 +465,7 @@ private fun TodayOverviewContent(
         contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 20.dp, bottom = 96.dp),
     ) {
         item {
-            TodayHeader(model.clock, syncStatus, actions.onCreate)
+            TodayHeader(model.clock, syncStatus)
         }
         item {
             AssistantBrief(listEntries, isToday, model.weather, actions.onAsk, actions.onWeatherInfo)
@@ -481,10 +486,10 @@ private fun TodayOverviewContent(
                 SundialDial(
                     introKey = TODAY_INTRO, introLeadMs = com.planlock.design.TODAY_INTRO_LEAD_MS,
                     arcs = layers.arcs.map { entry ->
-                        DialArc(entry.startMin.coerceAtLeast(0), entry.endMin.coerceAtMost(1440), entryHue(entry, typeOf(entry)).color(),
+                        DialArc(entry.startMin.coerceAtLeast(0), entry.endMin.coerceAtMost(1440), entryHue(entry, typeOf(entry), model.customTypes).color(),
                             emphasized = entry.isRunningNow)
                     },
-                    allDayRing = layers.allDayRing?.let { entryHue(it, typeOf(it)).color() },
+                    allDayRing = layers.allDayRing?.let { entryHue(it, typeOf(it), model.customTypes).color() },
                     nowMinute = if (isToday) model.nowMinutes else model.selectedNowMinutes,
                     modifier = Modifier.size(dial),
                 ) {
@@ -527,7 +532,7 @@ private fun TodayOverviewContent(
         if (listEntries.isNotEmpty()) {
             item { Spacer(Modifier.height(12.dp)) }
             itemsIndexed(listEntries, key = { _, entry -> "entry-${entry.kind}-${entry.id}-${entry.startMin}" }) { index, entry ->
-                TimelineRow(entry, entryHue(entry, typeOf(entry)), todayRowKind(entry, typeOf(entry)), Modifier.inkReveal(3 + index, introKey = TODAY_INTRO, introLeadMs = com.planlock.design.TODAY_INTRO_LEAD_MS)) {
+                TimelineRow(entry, entryHue(entry, typeOf(entry), model.customTypes), todayRowKind(entry, typeOf(entry), model.customTypes), Modifier.inkReveal(3 + index, introKey = TODAY_INTRO, introLeadMs = com.planlock.design.TODAY_INTRO_LEAD_MS)) {
                     if (entry.kind == TimelineKind.PLAN) actions.onOpenPlan(entry.id) else actions.onOpenSchedule(entry.id)
                 }
             }
@@ -553,9 +558,6 @@ private fun TodayOverviewContent(
                 modifier = Modifier.padding(top = 18.dp),
             )
         }
-        model.actionMessage?.let { message ->
-            item { Text(message, Modifier.padding(top = 12.dp), color = InkTone.jade, style = MaterialTheme.typography.bodyMedium) }
-        }
     }
 }
 
@@ -568,7 +570,7 @@ private fun greeting(clock: Calendar): String = when (clock.get(Calendar.HOUR_OF
 }
 
 @Composable
-private fun TodayHeader(clock: Calendar, syncStatus: @Composable () -> Unit, onCreate: () -> Unit) {
+private fun TodayHeader(clock: Calendar, syncStatus: @Composable () -> Unit) {
     Row(Modifier.fillMaxWidth().inkReveal(0, introKey = TODAY_INTRO, introLeadMs = com.planlock.design.TODAY_INTRO_LEAD_MS), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             com.planlock.design.FitText(formatCurrentDate(clock), InkText.caption, InkTone.soft)
@@ -742,7 +744,12 @@ private fun NowStrip(plan: PlanSnapshotEntity, nowMinutes: Int, onPause: () -> U
             Text("${PlanTime.format(plan.startTime)} — ${PlanTime.format(plan.endTime)}", style = InkText.meta, color = InkTone.soft,
                 modifier = Modifier.padding(start = 8.dp), maxLines = 1)
         }
-        Text("%02d:%02d".format(remaining / 60, remaining % 60), style = V2Tokens.numeralHero.themed().copy(fontSize = 48.sp, lineHeight = 54.sp), color = InkTone.text)
+        com.planlock.design.FitText(
+            "剩余 %02d:%02d".format(remaining / 60, remaining % 60),
+            V2Tokens.numeralHero.themed().copy(fontSize = 48.sp, lineHeight = 54.sp),
+            InkTone.text,
+            minSize = 28.sp,
+        )
         Box(Modifier.fillMaxWidth().padding(top = 6.dp, end = 12.dp).height(2.dp).background(InkTone.hairline)) {
             Box(Modifier.fillMaxWidth(grow).height(2.dp).background(InkTone.vermilion))
         }
@@ -750,10 +757,10 @@ private fun NowStrip(plan: PlanSnapshotEntity, nowMinutes: Int, onPause: () -> U
 }
 
 /** 一项安排的颜色：进行中（仅定时安排）= 朱；日程 = 琥珀；计划 = 按类型。 */
-private fun entryHue(entry: TimelineEntry, type: String?): InkHue.Hue = when {
+private fun entryHue(entry: TimelineEntry, type: String?, customTypes: List<PlanTypeDefinition> = emptyList()): InkHue.Hue = when {
     entry.isRunningNow -> InkHue.seal
     entry.kind == TimelineKind.SCHEDULE -> InkHue.amber
-    else -> InkHue.forType(type)
+    else -> InkHue.forColorKey(PlanTypes.definition(type, customTypes).color, type)
 }
 
 /** 时间卡：类别色淡底 + 左侧色条；已结束的一项退成淡纸色。 */
@@ -806,13 +813,17 @@ private fun TimelineRow(entry: TimelineEntry, hue: InkHue.Hue, kind: String, mod
 internal fun compactTimelineBottomSpacing(index: Int, itemCount: Int): Int =
     if (index >= 0 && index < itemCount - 1) 8 else 0
 
-internal fun PlanSnapshotEntity.toCardData(state: PlanVisualState? = null) = PlanCardData(
+internal fun PlanSnapshotEntity.toCardData(
+    state: PlanVisualState? = null,
+    customTypes: List<PlanTypeDefinition> = emptyList(),
+) = PlanCardData(
     id = id,
     name = name,
-    type = type,
+    type = PlanTypes.label(type, customTypes),
     timeText = "${PlanTime.format(startTime)} 至 ${PlanTime.format(endTime)}",
     repeatText = repeatLabel(repeatRule),
     state = state ?: visualState(Calendar.getInstance()),
+    colorKey = PlanTypes.definition(type, customTypes).color,
 )
 
 internal fun repeatLabel(raw: String?): String = when {

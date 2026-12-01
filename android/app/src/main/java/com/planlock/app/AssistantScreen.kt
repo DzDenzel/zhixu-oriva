@@ -38,6 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import com.planlock.design.InkHue
 import com.planlock.design.color
 import com.planlock.design.inkTint
+import com.planlock.design.tint
 import com.planlock.design.InkRule
 import com.planlock.design.InkSeal
 import com.planlock.design.AssistantMark
@@ -86,8 +87,9 @@ fun AssistantScreen(onOpenPage: (AssistantDestination) -> Unit = {}, onBack: () 
     var mode by rememberSaveable { mutableStateOf(AssistantMode.LOCAL) }
     val connection by ConnectionStore.state.collectAsState()
     val backendConnection by sync.backendConnectionState.collectAsState()
-    // AI 组件随 v3.0 内核提供；在那之前 AI 模式一律如实回落到本地规则（PRD §5.2 A5）。
+    // AI 组件随 v3.0 内核提供；在未就绪前固定本地规则作答，不展示误导用户的假切换开关（PRD §5.2 A5）。
     val aiReady = false
+    if (!aiReady && mode != AssistantMode.LOCAL) mode = AssistantMode.LOCAL
     fun post(reply: AssistantReply, question: String? = null, attachments: List<AssistantAttachment> = emptyList()) {
         thread.add(AssistantTurn(thread.size.toLong(), question, reply, attachments))
     }
@@ -285,8 +287,14 @@ internal enum class AssistantMode(val label: String, val note: String) {
 }
 
 @Composable
-private fun AssistantMasthead(mode: AssistantMode, aiReady: Boolean, backend: com.planlock.app.sync.BackendConnectionState,
-    showBack: Boolean, onBack: () -> Unit, onModeChange: (AssistantMode) -> Unit) {
+private fun AssistantMasthead(
+    mode: AssistantMode,
+    aiReady: Boolean,
+    @Suppress("UNUSED_PARAMETER") backend: com.planlock.app.sync.BackendConnectionState,
+    showBack: Boolean,
+    onBack: () -> Unit,
+    onModeChange: (AssistantMode) -> Unit,
+) {
     Column(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 8.dp).inkReveal(0)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             // 返回：仅在输入法弹出、底部导航收起时出现（这时它是唯一的回路），横向展开淡入
@@ -307,17 +315,39 @@ private fun AssistantMasthead(mode: AssistantMode, aiReady: Boolean, backend: co
                     com.planlock.design.FitText(AssistantIdentity.TAGLINE, InkText.caption, InkTone.soft)
                 }
             }
-            ModeSwitch(mode, onModeChange)
+            if (aiReady) {
+                ModeSwitch(mode, onModeChange)
+            } else {
+                LocalOnlyModeBadge {
+                    if (mode != AssistantMode.LOCAL) onModeChange(AssistantMode.LOCAL)
+                }
+            }
         }
         Text(
-            when {
-                mode == AssistantMode.LOCAL -> mode.note
-                aiReady -> mode.note
-                else -> aiPendingNote(backend)
-            },
+            if (aiReady && mode == AssistantMode.AI) mode.note
+            else if (aiReady) mode.note
+            else "本地规则作答 · 查询不联网 · AI 能力暂未上线",
             style = InkText.caption,
-            color = if (mode == AssistantMode.AI && !aiReady) InkHue.amber.color() else InkTone.soft,
+            color = InkTone.soft,
             modifier = Modifier.padding(top = 8.dp),
+        )
+    }
+}
+
+@Composable
+private fun LocalOnlyModeBadge(onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        color = InkHue.sport.tint(),
+    ) {
+        Text(
+            "本地模式",
+            style = MaterialTheme.typography.labelMedium,
+            color = InkHue.sport.color(),
+            modifier = Modifier
+                .semantics { contentDescription = "当前为本地规则模式，AI 能力暂未上线" }
+                .padding(horizontal = 12.dp, vertical = 6.dp),
         )
     }
 }

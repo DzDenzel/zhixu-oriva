@@ -19,4 +19,16 @@ class DisplayFormatsTest {
             }
         } finally { Locale.setDefault(previous) }
     }
+
+    @Test fun androidDeviceNameDeduplicatesBrandAndCapsLength() {
+        assertEquals("OPPO PJD110 · Android 15", formatAndroidDeviceName("OPPO", "PJD110", "15"))
+        assertEquals("OPPO PJD110 · Android 15", formatAndroidDeviceName("OPPO", "oppo PJD110", "15"))
+        assertEquals("Google Pixel 8 · Android 14", formatAndroidDeviceName("Google", "Google Pixel 8", "Android 14"))
+        assertEquals("Pixel 9", formatAndroidDeviceName(null, "Pixel 9", null))
+        assertEquals("Android 手机", formatAndroidDeviceName(null, "unknown", ""))
+        val longModel = "VeryLongDeviceModelNameThatExceedsTheMaximumAllowedSixtyCharacterBudget"
+        val formatted = formatAndroidDeviceName("Brand", longModel, "15")
+        assertEquals(true, formatted.length <= 60)
+        assertEquals(true, formatted.endsWith(" · Android 15"))
+    }
 }

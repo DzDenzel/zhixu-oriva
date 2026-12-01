@@ -13,6 +13,7 @@ import com.planlock.app.api.dto.ExecutionRecordRequest
 import com.planlock.app.api.dto.JournalDto
 import com.planlock.app.api.dto.JournalUpsertRequest
 import com.planlock.app.api.dto.LoginRequest
+import com.planlock.app.api.dto.MeResponse
 import com.planlock.app.api.dto.MergeRequest
 import com.planlock.app.api.dto.PlanDto
 import com.planlock.app.api.dto.PlanUpsertRequest
@@ -64,6 +65,9 @@ class MockApi : PlanLockApi {
 
     override suspend fun devices(): ApiResponse<List<DeviceDto>> =
         ApiResponse(0, "ok", listOf(DeviceDto(1, 1, "当前 Android 设备", "android", isPrimary = true, online = true)))
+
+    override suspend fun me(): ApiResponse<MeResponse> =
+        ApiResponse(0, "ok", MeResponse(userId = 1L, deviceId = 1L, accountMasked = "demo@example.com", userType = "STANDARD", instanceLabel = "模拟后端", deploymentEnabled = false))
 
     override suspend fun setPrimaryDevice(id: Long): ApiResponse<Unit> = ApiResponse(0, "ok", Unit)
 

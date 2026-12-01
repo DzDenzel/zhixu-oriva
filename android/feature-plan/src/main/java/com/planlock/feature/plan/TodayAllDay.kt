@@ -1,5 +1,7 @@
 package com.planlock.feature.plan
 
+import com.planlock.app.api.PlanTypeDefinition
+import com.planlock.app.api.PlanTypes
 import com.planlock.app.record.TimelineEntry
 import com.planlock.app.record.TimelineKind
 import com.planlock.app.record.TimelineState
@@ -135,8 +137,13 @@ internal fun todayRowStatus(entry: TimelineEntry): String = when {
 }
 
 /** v4.3（方案 B）：卡片元信息的第一项——计划写它的类型（学习 / 工作…），日程写「日程」。 */
-internal fun todayRowKind(entry: TimelineEntry, planType: String?): String =
-    if (entry.kind == TimelineKind.PLAN) planType?.trim()?.ifEmpty { null } ?: "计划" else "日程"
+internal fun todayRowKind(entry: TimelineEntry, planType: String?, customTypes: List<PlanTypeDefinition> = emptyList()): String =
+    if (entry.kind == TimelineKind.PLAN) {
+        val clean = planType?.trim()?.takeIf { it.isNotEmpty() }
+        if (clean != null) PlanTypes.label(clean, customTypes) else "计划"
+    } else {
+        "日程"
+    }
 
 /** v4.3（方案 B）：卡片最右的状态；全天日程不写状态（它是当天的背景，BUG-102）。 */
 internal fun todayRowStateLabel(entry: TimelineEntry): String? = if (entry.isAllDay) null else when (entry.state) {

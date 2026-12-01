@@ -26,11 +26,23 @@ object ConnectionHttp {
     /** Plugin transport deliberately has no access to TokenStore and no authentication interceptor. */
     fun publicGet(url: String): ByteArray {
         val config = ConnectionStore.state.value.config ?: ConnectionConfig.default
+        return publicGet(config, url, publicOnly = true)
+    }
+
+    /** Unauthenticated request bound to a specific [ConnectionConfig] (e.g., pre-save health check). */
+    fun publicGet(config: ConnectionConfig, url: String, publicOnly: Boolean = true, timeoutSeconds: Long = 30): ByteArray {
         val request = Request.Builder().url(url).header("Accept", "application/json, application/octet-stream").build()
-        if (request.url.username.isNotEmpty() || request.url.password.isNotEmpty()) throw IOException("插件地址不得包含登录凭据")
-        return client(config, publicOnly = true).newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("插件请求失败：HTTP ${response.code}")
-            response.body?.byteStream()?.use { readBounded(it, MAX_BYTES) } ?: throw IOException("插件响应为空")
+        if (request.url.username.isNotEmpty() || request.url.password.isNotEmpty()) throw IOException("请求地址不得包含登录凭据")
+        val boundClient = if (timeoutSeconds == 30L) {
+            client(config, publicOnly = publicOnly)
+        } else {
+            client(config, publicOnly = publicOnly).newBuilder()
+                .callTimeout(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+        }
+        return boundClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("请求失败：HTTP ${response.code}")
+            response.body?.byteStream()?.use { readBounded(it, MAX_BYTES) } ?: throw IOException("响应为空")
         }
     }
 

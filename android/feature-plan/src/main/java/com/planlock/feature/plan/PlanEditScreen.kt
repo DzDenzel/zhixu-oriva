@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AssistChip
@@ -395,7 +396,17 @@ fun PlanEditScreen(planId: Long?, onDone: () -> Unit = {}, onBack: () -> Unit = 
                 }
             }
             Section("行为记录") {
-                AppSelectionRow("不计入分心", if (appsLoading) "正在读取已安装应用…" else "这些应用不会进入执行报告", allApps, whiteIds) { picker = AppListKind.WHITE }
+                AppSelectionRow(
+                    label = "不计入分心",
+                    subtitle = if (appsLoading) "正在读取已安装应用…" else "这些应用不会进入执行报告",
+                    apps = allApps,
+                    ids = whiteIds,
+                    onRemove = { removedId ->
+                        whiteIds = whiteIds - removedId
+                        strategyDraft = strategyDraft.withWhitelistChanged(whiteIds != resolveSavedIds(originalWhitelist, allApps))
+                    },
+                    onClick = { picker = AppListKind.WHITE },
+                )
             }
             Section("执行设置") {
                 SettingSwitch("免打扰", if (strategyDraft.autoDnd == null) "未配置；开启后执行时仅保留闹钟" else "执行时仅保留闹钟", strategyDraft.autoDnd == true) {
@@ -481,12 +492,29 @@ private fun TimeField(label: String, value: String, onClick: () -> Unit, modifie
 }
 
 @Composable
-private fun AppSelectionRow(label: String, subtitle: String, apps: List<AppOption>, ids: Set<String>, onClick: () -> Unit) {
+private fun AppSelectionRow(
+    label: String,
+    subtitle: String,
+    apps: List<AppOption>,
+    ids: Set<String>,
+    onRemove: (String) -> Unit,
+    onClick: () -> Unit,
+) {
     Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.Apps, null); Column(Modifier.weight(1f).padding(horizontal = 12.dp)) { Text(label, style = MaterialTheme.typography.titleMedium); Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }; Icon(Icons.Filled.ChevronRight, "选择")
         }
-        if (ids.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { items(apps.filter { it.id in ids }) { AssistChip(onClick = onClick, label = { Text(it.name) }) } }
+        if (ids.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(apps.filter { it.id in ids }, key = { it.id }) { app ->
+                AssistChip(
+                    onClick = { onRemove(app.id) },
+                    label = { Text(app.name) },
+                    trailingIcon = {
+                        Icon(Icons.Filled.Close, contentDescription = "移除 ${app.name}", modifier = Modifier.size(16.dp))
+                    },
+                )
+            }
+        }
     }
 }
 

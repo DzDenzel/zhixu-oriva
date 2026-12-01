@@ -179,24 +179,37 @@ fun StatsScreen(onOpenPlan: (Long) -> Unit = {}) {
     suspend fun export(uri: Uri, format: String) {
         exportState = ExportState.EXPORTING
         try {
-            val body = withContext(Dispatchers.IO) {
-                if (format == "ics") api.exportPlans().string() else api.exportRecords(format).string()
-            }
-            withContext(Dispatchers.IO) {
-                val output = checkNotNull(context.contentResolver.openOutputStream(uri)) { "无法打开导出文件" }
-                output.bufferedWriter(Charsets.UTF_8).use {
-                    // Windows CSV readers need the UTF-8 signature to preserve Chinese text.
-                    if (format == "csv") it.write("\uFEFF")
-                    it.write(body)
+            val body = try {
+                withContext(Dispatchers.IO) {
+                    if (format == "ics") api.exportPlans().string() else api.exportRecords(format).string()
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                exportState = ExportState.IDLE
+                snackbar.showSnackbar("导出失败，请检查网络或登录状态后重试")
+                return
+            }
+            try {
+                withContext(Dispatchers.IO) {
+                    val output = checkNotNull(context.contentResolver.openOutputStream(uri)) { "无法打开导出文件" }
+                    output.bufferedWriter(Charsets.UTF_8).use {
+                        // Windows CSV readers need the UTF-8 signature to preserve Chinese text.
+                        if (format == "csv") it.write("\uFEFF")
+                        it.write(body)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                exportState = ExportState.IDLE
+                snackbar.showSnackbar("导出失败，无法写入所选文件")
+                return
             }
             exportState = ExportState.IDLE
             snackbar.showSnackbar("导出完成")
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
+        } finally {
             exportState = ExportState.IDLE
-            snackbar.showSnackbar("导出失败，请检查网络后重试")
         }
     }
 
@@ -241,9 +254,9 @@ fun StatsScreen(onOpenPlan: (Long) -> Unit = {}) {
                         }
                         item(key = "export") {
                             RhythmExportRow(exportState == ExportState.EXPORTING,
-                                onIcs = { icsLauncher.launch("planlock-plans.ics") },
-                                onCsv = { csvLauncher.launch("planlock-records.csv") },
-                                onJson = { jsonLauncher.launch("planlock-records.json") })
+                                onIcs = { icsLauncher.launch("oriva-plans.ics") },
+                                onCsv = { csvLauncher.launch("oriva-records.csv") },
+                                onJson = { jsonLauncher.launch("oriva-records.json") })
                         }
                     }
                 }

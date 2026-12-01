@@ -10,6 +10,7 @@ import com.planlock.app.api.dto.ExecutionRecordRequest
 import com.planlock.app.api.dto.JournalDto
 import com.planlock.app.api.dto.JournalUpsertRequest
 import com.planlock.app.api.dto.LoginRequest
+import com.planlock.app.api.dto.MeResponse
 import com.planlock.app.api.dto.MergeRequest
 import com.planlock.app.api.dto.PlanDto
 import com.planlock.app.api.dto.PlanUpsertRequest
@@ -57,6 +58,9 @@ interface PlanLockApi {
 
     @GET("devices")
     suspend fun devices(): ApiResponse<List<DeviceDto>>
+
+    @GET("me")
+    suspend fun me(): ApiResponse<MeResponse>
 
     @PUT("devices/{id}/primary")
     suspend fun setPrimaryDevice(@Path("id") id: Long): ApiResponse<Unit>

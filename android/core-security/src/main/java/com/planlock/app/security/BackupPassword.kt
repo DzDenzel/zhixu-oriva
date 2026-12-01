@@ -109,6 +109,16 @@ class BackupPasswordStore(
         writeState(BackupPasswordState(hasher.create(password)))
     }
 
+    suspend fun securityQuestion(): String? = dataStore.data.first()[SECURITY_QUESTION]
+
+    suspend fun saveSecurityQuestion(question: String?) = stateMutex.withLock {
+        val clean = question?.trim()?.takeIf { it.isNotEmpty() }
+        dataStore.edit { values ->
+            if (clean != null) values[SECURITY_QUESTION] = clean
+            else values.remove(SECURITY_QUESTION)
+        }
+    }
+
     suspend fun verify(input: String): BackupPasswordResult = stateMutex.withLock {
         val current = readState()
         val attempt = BackupPasswordVerifier(hasher).verify(input, current, nowMillis())
@@ -149,6 +159,7 @@ class BackupPasswordStore(
         private val ITERATIONS = intPreferencesKey("backup_password_iterations")
         private val FAILURES = intPreferencesKey("backup_password_failures")
         private val COOLDOWN_UNTIL = longPreferencesKey("backup_password_cooldown_until")
+        private val SECURITY_QUESTION = stringPreferencesKey("backup_security_question")
         private val stateMutex = Mutex()
     }
 }

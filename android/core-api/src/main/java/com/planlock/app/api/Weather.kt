@@ -190,15 +190,19 @@ object WeatherParser {
 
 class WeatherClient {
     private val client = OkHttpClient.Builder().callTimeout(8, java.util.concurrent.TimeUnit.SECONDS).build()
-    suspend fun searchCities(query: String): List<WeatherLocation> {
-        if (query.isBlank()) return emptyList()
+    suspend fun searchCities(query: String): List<WeatherLocation> =
+        searchCitiesResult(query).getOrDefault(emptyList())
+
+    suspend fun searchCitiesResult(query: String): Result<List<WeatherLocation>> {
+        if (query.isBlank()) return Result.success(emptyList())
         val url = "https://geocoding-api.open-meteo.com/v1/search".toHttpUrl().newBuilder()
             .addQueryParameter("name", query.trim())
             .addQueryParameter("count", "6")
             .addQueryParameter("language", "zh")
             .addQueryParameter("format", "json")
             .build()
-        return get(url.toString())?.let(WeatherParser::parseLocations).orEmpty()
+        val body = get(url.toString()) ?: return Result.failure(java.io.IOException("网络不可用"))
+        return Result.success(WeatherParser.parseLocations(body))
     }
 
     suspend fun current(location: WeatherLocation, nowMillis: Long = System.currentTimeMillis()): WeatherSnapshot? {

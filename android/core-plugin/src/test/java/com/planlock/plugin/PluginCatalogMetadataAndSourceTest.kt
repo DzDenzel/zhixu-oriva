@@ -67,7 +67,7 @@ class PluginCatalogMetadataAndSourceTest {
         assertEquals("MIT", manifest.license)
 
         val legacy = PluginManifestCodec.decode(
-            """{"id":"force-blocker","name":"强制拦截","version":"1.0.0","contractVersion":1,"entryPoint":"a.B","sourceId":"official","sourceType":"OFFICIAL"}"""
+            """{"id":"legacy-sample","name":"示例插件","version":"1.0.0","contractVersion":1,"entryPoint":"a.B","sourceId":"official","sourceType":"OFFICIAL"}"""
         )
         assertNull(legacy.author)
         assertNull(legacy.homepage)

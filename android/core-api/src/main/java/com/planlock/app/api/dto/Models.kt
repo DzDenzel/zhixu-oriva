@@ -55,6 +55,21 @@ data class AuthResponse(
 )
 
 @Serializable
+data class MeResponse(
+    val userId: Long = 0,
+    val deviceId: Long? = null,
+    val accountMasked: String? = null,
+    val userType: String? = null,
+    val guest: Boolean = false,
+    val deviceName: String? = null,
+    val devicePlatform: String? = null,
+    val instanceLabel: String? = null,
+    val deploymentEnabled: Boolean = false,
+    val version: String? = null,
+    val securityQuestion: String? = null,
+)
+
+@Serializable
 data class DeviceDto(
     val id: Long = 0,
     val userId: Long = 0,

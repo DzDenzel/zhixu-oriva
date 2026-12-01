@@ -165,7 +165,8 @@ data class PlanCardData(
     val timeText: String,
     val repeatText: String,
     val state: PlanVisualState,
-    val supportingText: String? = null
+    val supportingText: String? = null,
+    val colorKey: String? = null,
 )
 
 @Composable
@@ -197,7 +198,7 @@ fun PlanCard(
     val end = parts.getOrNull(1)?.trim()
     val executing = data.state == PlanVisualState.EXECUTING
     val dimmed = data.state == PlanVisualState.PAUSED || data.state == PlanVisualState.TODAY_ENDED
-    val hue = if (executing) InkHue.seal else InkHue.forType(data.type)
+    val hue = if (executing) InkHue.seal else InkHue.forColorKey(data.colorKey, data.type)
     val color = hue.color()
     val shape = RoundedCornerShape(16.dp)
     val press = rememberInkPress()

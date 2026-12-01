@@ -33,5 +33,10 @@ class AccountPresentationTest {
         assertFalse(other.description.contains("暂停"))
         assertEquals("", other.loginLabel)
         assertEquals("本机游客模式", accountPresentation(AuthState()).title)
+
+        val detailed = accountPresentation(signed, accountLabel = "138****5678", instanceLabel = "书房知序")
+        assertEquals("已登录账号", detailed.title)
+        assertTrue(detailed.description.contains("138****5678"))
+        assertTrue(detailed.description.contains("书房知序"))
     }
 }

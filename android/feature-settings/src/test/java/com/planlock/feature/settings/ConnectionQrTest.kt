@@ -18,4 +18,12 @@ class ConnectionQrTest {
         try { ConnectionQr.decode(64, 64, IntArray(64 * 64) { -1 }); fail("Blank image accepted") }
         catch (_: IllegalArgumentException) { }
     }
+
+    @Test fun yuvFrameDecodesOrivaDeepLinkAndRejectsBlankFrame() {
+        val uri = "oriva://connect?url=http%3A%2F%2F192.168.1.5%3A18080&name=%E5%B0%8F%E5%AE%B6"
+        val matrix = QRCodeWriter().encode(uri, BarcodeFormat.QR_CODE, 320, 320, mapOf(com.google.zxing.EncodeHintType.CHARACTER_SET to "UTF-8"))
+        val yPlane = ByteArray(320 * 320) { if (matrix[it % 320, it / 320]) 16.toByte() else 235.toByte() }
+        assertEquals(uri, ConnectionQr.decodeYuvOrNull(320, 320, yPlane))
+        assertNull(ConnectionQr.decodeYuvOrNull(64, 64, ByteArray(64 * 64) { 235.toByte() }))
+    }
 }

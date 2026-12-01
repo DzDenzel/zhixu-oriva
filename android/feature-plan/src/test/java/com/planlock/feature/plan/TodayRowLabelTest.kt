@@ -1,5 +1,6 @@
 package com.planlock.feature.plan
 
+import com.planlock.app.api.PlanTypeDefinition
 import com.planlock.app.record.TimelineEntry
 import com.planlock.app.record.TimelineKind
 import com.planlock.app.record.TimelineState
@@ -14,6 +15,8 @@ class TodayRowLabelTest {
 
     @Test fun kindUsesPlanTypeOrFallsBack() {
         assertEquals("学习", todayRowKind(entry(TimelineKind.PLAN, TimelineState.UPCOMING), "学习"))
+        assertEquals("写作", todayRowKind(entry(TimelineKind.PLAN, TimelineState.UPCOMING), "custom:abc", listOf(PlanTypeDefinition("custom:abc", "写作", "rose"))))
+        assertEquals("其他", todayRowKind(entry(TimelineKind.PLAN, TimelineState.UPCOMING), "custom:missing"))
         assertEquals("计划", todayRowKind(entry(TimelineKind.PLAN, TimelineState.UPCOMING), " "))
         assertEquals("计划", todayRowKind(entry(TimelineKind.PLAN, TimelineState.UPCOMING), null))
         assertEquals("日程", todayRowKind(entry(TimelineKind.SCHEDULE, TimelineState.UPCOMING, "日程"), "学习"))

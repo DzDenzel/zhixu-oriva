@@ -104,11 +104,13 @@ internal object SettingsOverviewStructure {
 
 internal data class SettingsSummary(
     val basicToolsEnabled: Boolean = true,
-    val pluginSummary: String = "总开关关闭 · 安全模式开启",
+    val pluginSummary: String = "暂未安装扩展",
     val weather: String = "天气未设置",
     val password: String = "未设置",
     val actionGate: Boolean = false,
     val deviceCount: Int? = null,
+    val accountLabel: String? = null,
+    val instanceLabel: String? = null,
     val permissions: BasePermissionSummary = basePermissionSummary(emptyMap()),
 )
 
@@ -192,12 +194,13 @@ fun SettingsScreen(
     var savingBasicTools by remember { mutableStateOf(false) }
 
     suspend fun refresh() {
+        var cachedAccountLabel: String? = null
+        var cachedInstanceLabel: String? = null
         val loaded = loadSettingsOverviewSummary(
             fallback = summary,
             readPreferences = { context.planLockPreferences.data.first() },
             readPluginSummary = {
-                val pluginState = PluginPlatform.get(context).snapshot()
-                "总开关${if (pluginState.globalEnabled) "开启" else "关闭"} · 安全模式${if (pluginState.safeMode) "开启" else "关闭"} · ${pluginState.installed.size} 个已安装"
+                formatPluginOverviewSummary(PluginPlatform.get(context).snapshot())
             },
             readWeather = {
                 WeatherStore(context.planLockPreferences).location()?.displayName?.substringBefore(" · ") ?: "天气未设置"
@@ -210,12 +213,18 @@ fun SettingsScreen(
             },
             readDeviceCount = {
                 // 与账号与设备子页同源：同一份缓存的设备列表长度；未登录 / 已退出时不计数（v4.1）。
-                if (settingsDevicesManageable(TokenStore.state.value))
-                    sync.cache.read(TokenStore.userId).devices.orEmpty().size
-                else -1
+                if (settingsDevicesManageable(TokenStore.state.value)) {
+                    val cached = sync.cache.read(TokenStore.userId)
+                    cachedAccountLabel = cached.accountLabel
+                    cachedInstanceLabel = cached.instanceLabel
+                    cached.devices.orEmpty().size
+                } else -1
             },
         )
-        summary = loaded.summary
+        summary = loaded.summary.copy(
+            accountLabel = cachedAccountLabel,
+            instanceLabel = cachedInstanceLabel,
+        )
         preferencesReadError = loaded.preferencesReadError
     }
 
@@ -288,8 +297,10 @@ fun SettingsScreen(
                                     if (summary.basicToolsEnabled) "常用工具默认不计入分心" else "关闭后按计划名单判断"
                                 SettingsOverviewItem.PLUGINS -> summary.pluginSummary
                                 SettingsOverviewItem.ACCOUNT -> {
-                                    val accountText = accountPresentation(authState).let {
-                                        if (authState.ownershipMismatch) it.description else it.title
+                                    val accountText = when {
+                                        authState.ownershipMismatch -> accountPresentation(authState).description
+                                        settingsDevicesManageable(authState) && !summary.accountLabel.isNullOrBlank() -> summary.accountLabel!!
+                                        else -> accountPresentation(authState).title
                                     }
                                     if (!settingsDevicesManageable(authState)) accountText
                                     else when (val count = summary.deviceCount) {
@@ -298,7 +309,8 @@ fun SettingsScreen(
                                         else -> "$accountText · $count 台设备"
                                     }
                                 }
-                                SettingsOverviewItem.CONNECTION -> connection.config?.instanceLabel ?: "仅本地使用"
+                                SettingsOverviewItem.CONNECTION -> summary.instanceLabel?.takeIf { it.isNotBlank() }
+                                    ?: connection.config?.instanceLabel ?: "仅本地使用"
                                 SettingsOverviewItem.SECURITY ->
                                     summary.password + if (summary.actionGate) " · 执行期确认开启" else " · 执行期确认关闭"
                                 SettingsOverviewItem.PERMISSIONS ->
