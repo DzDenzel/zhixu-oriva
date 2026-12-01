@@ -15,3 +15,10 @@ ALTER TABLE devices
   ADD COLUMN device_name_auto TINYINT(1) NOT NULL DEFAULT 1 COMMENT '设备名是否允许随客户端登录/保活自动刷新' AFTER device_name,
   ADD COLUMN primary_user_id BIGINT GENERATED ALWAYS AS (IF(is_primary = 1, user_id, NULL)) STORED COMMENT '主设备归属用户唯一键生成列' AFTER is_primary,
   ADD UNIQUE KEY uk_devices_primary_user (primary_user_id);
+
+-- 来源不明的历史具体设备名统一保守设为手动锁定，避免新版本登录静默覆盖历史自定义名。
+UPDATE devices
+SET device_name_auto = 0
+WHERE device_name IS NOT NULL
+  AND TRIM(device_name) <> ''
+  AND LOWER(TRIM(device_name)) NOT IN ('android', 'unknown', 'web', '知序 web 数字站', '知序 web');

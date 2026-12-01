@@ -15,7 +15,6 @@ import org.springframework.web.server.ResponseStatusException;
 import java.awt.image.BufferedImage;
 import javax.imageio.ImageIO;
 import java.io.ByteArrayOutputStream;
-import java.net.InetAddress;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
@@ -210,9 +209,10 @@ public class SetupService {
         } catch (Exception e) { throw failure(HttpStatus.BAD_REQUEST,"访问地址无效：公网需 HTTPS，私网可使用 HTTP；地址不能包含凭据、查询或片段"); }
     }
     /**
-     * 判断主机是否为局域网/本机私网地址（与客户端 {@code ConnectionConfig} 保持一致且不触发任意 DNS 解析）：
+     * 判断主机是否为局域网/本机私网地址（纯字面量语法解析，绝不触发 DNS 查询）：
      * <ol>
-     *   <li>优先判定数值型 IPv4（含点分与纯十进制/十六进制单标签形式）与 IPv6 字面量，防止公网十进制 IP 误落入单标签放行；</li>
+     *   <li>优先判定数值型 IPv4（点分十进制、单十进制无符号整数、单 0x 十六进制无符号整数）与 IPv6 字面量（含 ::ffff IPv4 映射），
+     *       其余歧义或无法解析的数字形式一律拒绝；</li>
      *   <li>其次放行显式本地命名边界：{@code localhost}、{@code *.local}、{@code *.lan} 及含字母的非纯数字单标签内网短主机名（如 {@code nas}）。
      *       单标签短主机名仅作私网命名兼容假设，不用于公网跨站信任。</li>
      * </ol>
@@ -222,15 +222,126 @@ public class SetupService {
         String host=input.toLowerCase(Locale.ROOT);
         if (host.startsWith("[") && host.endsWith("]")) host=host.substring(1,host.length()-1);
         if (host.contains(":") || host.matches("[0-9.]+") || host.matches("(?:0x[0-9a-f]+)(?:\\.[0-9a-fx]+)*")) {
-            try {
-                InetAddress address=InetAddress.getByName(host); byte[] bytes=address.getAddress();
-                return address.isSiteLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress() || (bytes.length==16 && (bytes[0]&0xfe)==0xfc);
-            } catch (Exception ignored) { return false; }
+            return isLanNumericLiteral(host);
         }
         return host.equals("localhost")
                 || host.endsWith(".local")
                 || host.endsWith(".lan")
                 || (!host.contains(".") && host.matches("[a-z0-9-]+") && host.chars().anyMatch(c -> c >= 'a' && c <= 'z'));
+    }
+
+    private static boolean isLanNumericLiteral(String host) {
+        if (host.contains(":")) {
+            byte[] v6=parseIpv6Literal(host);
+            if (v6==null) return false;
+            return isLanIpv6Bytes(v6);
+        }
+        byte[] v4=parseIpv4NumericLiteral(host);
+        return v4!=null && isLanIpv4Bytes(v4);
+    }
+
+    private static byte[] parseIpv4NumericLiteral(String host) {
+        if (host.startsWith("0x")) {
+            String hex=host.substring(2);
+            if (hex.isEmpty() || hex.length()>8 || !hex.matches("[0-9a-f]+")) return null;
+            long val=Long.parseLong(hex,16);
+            return uint32ToIpv4Bytes(val);
+        }
+        if (!host.contains(".")) {
+            if (!host.matches("[0-9]{1,10}")) return null;
+            long val=Long.parseLong(host);
+            if (val<0 || val>0xffffffffL) return null;
+            return uint32ToIpv4Bytes(val);
+        }
+        return parseDottedDecimalIpv4(host);
+    }
+
+    private static byte[] parseDottedDecimalIpv4(String host) {
+        String[] parts=host.split("\\.",-1);
+        if (parts.length!=4) return null;
+        byte[] out=new byte[4];
+        for (int i=0;i<4;i++) {
+            String p=parts[i];
+            if (p.isEmpty() || p.length()>3 || !p.matches("[0-9]+")) return null;
+            if (p.length()>1 && p.startsWith("0")) return null;
+            int v=Integer.parseInt(p);
+            if (v<0 || v>255) return null;
+            out[i]=(byte)v;
+        }
+        return out;
+    }
+
+    private static byte[] uint32ToIpv4Bytes(long val) {
+        return new byte[] {
+                (byte)((val>>>24)&0xff),
+                (byte)((val>>>16)&0xff),
+                (byte)((val>>>8)&0xff),
+                (byte)(val&0xff)
+        };
+    }
+
+    private static byte[] parseIpv6Literal(String host) {
+        int doubleColon=host.indexOf("::");
+        if (doubleColon!=-1 && host.indexOf("::",doubleColon+2)!=-1) return null;
+        String left=doubleColon==-1 ? host : host.substring(0,doubleColon);
+        String right=doubleColon==-1 ? "" : host.substring(doubleColon+2);
+        int[] head=parseIpv6Segments(left,false);
+        int[] tail=doubleColon==-1 ? new int[0] : parseIpv6Segments(right,true);
+        if (head==null || tail==null) return null;
+        if (doubleColon==-1 && (head.length!=8 && !hasTrailingIpv4(left,head.length))) return null;
+        int totalGroups=head.length+tail.length;
+        if (doubleColon==-1 ? totalGroups!=8 : totalGroups>=8) return null;
+        byte[] out=new byte[16];
+        int pos=0;
+        for (int g : head) { out[pos++]=(byte)(g>>>8); out[pos++]=(byte)(g&0xff); }
+        pos+=(8-totalGroups)*2;
+        for (int g : tail) { out[pos++]=(byte)(g>>>8); out[pos++]=(byte)(g&0xff); }
+        return out;
+    }
+
+    private static boolean hasTrailingIpv4(String s, int parsedGroups) {
+        return s.contains(".") && parsedGroups==8;
+    }
+
+    private static int[] parseIpv6Segments(String part, boolean allowIpv4Tail) {
+        if (part.isEmpty()) return new int[0];
+        String[] tokens=part.split(":",-1);
+        var groups=new java.util.ArrayList<Integer>(8);
+        for (int i=0;i<tokens.length;i++) {
+            String t=tokens[i];
+            if (t.isEmpty()) return null;
+            if (t.contains(".")) {
+                if (!allowIpv4Tail && i!=tokens.length-1) return null;
+                if (i!=tokens.length-1) return null;
+                byte[] v4=parseDottedDecimalIpv4(t);
+                if (v4==null) return null;
+                groups.add(((v4[0]&0xff)<<8)|(v4[1]&0xff));
+                groups.add(((v4[2]&0xff)<<8)|(v4[3]&0xff));
+            } else {
+                if (t.length()>4 || !t.matches("[0-9a-f]+")) return null;
+                groups.add(Integer.parseInt(t,16));
+            }
+        }
+        return groups.stream().mapToInt(Integer::intValue).toArray();
+    }
+
+    private static boolean isLanIpv4Bytes(byte[] b) {
+        int a=b[0]&0xff, c=b[1]&0xff;
+        return a==10 || a==127 || (a==172 && c>=16 && c<=31) || (a==192 && c==168) || (a==169 && c==254);
+    }
+
+    private static boolean isLanIpv6Bytes(byte[] b) {
+        boolean allZeroPrefix=true;
+        for (int i=0;i<10;i++) if (b[i]!=0) { allZeroPrefix=false; break; }
+        if (allZeroPrefix && b[10]==(byte)0xff && b[11]==(byte)0xff) {
+            return isLanIpv4Bytes(new byte[]{b[12],b[13],b[14],b[15]});
+        }
+        boolean loopback=true;
+        for (int i=0;i<15;i++) if (b[i]!=0) { loopback=false; break; }
+        if (loopback && b[15]==1) return true;
+        int b0=b[0]&0xff, b1=b[1]&0xff;
+        if (b0==0xfe && (b1&0xc0)==0x80) return true;
+        return (b0&0xfe)==0xfc;
     }
     private String qr(String payload) {
         try {

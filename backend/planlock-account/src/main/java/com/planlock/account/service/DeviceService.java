@@ -47,7 +47,19 @@ public class DeviceService {
         if (userMapper != null) {
             userMapper.findByIdForUpdate(userId);
         }
-        requireOwnedDevice(userId, deviceId);
+        List<Device> owned = deviceMapper.findByUserIdForUpdate(userId);
+        Device target = null;
+        if (owned != null) {
+            for (Device candidate : owned) {
+                if (candidate != null && deviceId.equals(candidate.getId())) {
+                    target = candidate;
+                    break;
+                }
+            }
+        }
+        if (target == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "设备不存在");
+        }
         deviceMapper.clearPrimary(userId);
         if (deviceMapper.setPrimary(deviceId, userId) != 1) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "设备不存在");
@@ -56,17 +68,15 @@ public class DeviceService {
 
     @Transactional
     public void unbind(Long userId, Long deviceId) {
-        requireOwnedDevice(userId, deviceId);
-        if (deviceMapper.deleteOwned(deviceId, userId) != 1) {
-            throw new BusinessException(ErrorCode.NOT_FOUND, "设备不存在");
+        if (userMapper != null) {
+            userMapper.findByIdForUpdate(userId);
         }
-    }
-
-    private Device requireOwnedDevice(Long userId, Long deviceId) {
-        Device device = deviceMapper.findById(deviceId);
+        Device device = deviceMapper.findByIdForUpdate(deviceId);
         if (device == null || !device.getUserId().equals(userId)) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "设备不存在");
         }
-        return device;
+        if (deviceMapper.deleteOwned(deviceId, userId) != 1) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "设备不存在");
+        }
     }
 }

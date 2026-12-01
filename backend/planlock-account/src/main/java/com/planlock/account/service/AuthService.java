@@ -272,11 +272,13 @@ public class AuthService {
         if (deploymentEnabled) {
             return touchAuthenticatedDeploymentDevice(req);
         }
-        Device existing = deviceMapper.findByDeviceUid(req.getDeviceUid());
+        Device existing = deviceMapper.findByDeviceUidForUpdate(req.getDeviceUid());
         if (existing != null) {
-            User owner = userMapper.findById(existing.getUserId());
+            User owner = userMapper.findByIdForUpdate(existing.getUserId());
             if (isAnonymousUser(owner)) {
-                deviceMapper.touch(existing.getId(), owner.getId(), LocalDateTime.now());
+                if (deviceMapper.touch(existing.getId(), owner.getId(), LocalDateTime.now()) != 1) {
+                    throw new BusinessException(ErrorCode.UNAUTHORIZED, "设备归属状态已变更，请重试");
+                }
                 refreshDeviceNameIfNeeded(existing, req.getDeviceName());
                 return buildAuth(existing, null);
             }
@@ -305,6 +307,7 @@ public class AuthService {
             throw new BusinessException(ErrorCode.INVALID_PARAM, "验证码错误或已过期");
         }
         User user = createAccount(req.getAccount(), req.getPassword());
+        userMapper.findByIdForUpdate(user.getId());
         Long guestUserId = resolveGuestUserId(req.getDeviceUid(), user.getId());
         Device device = bindDevice(req.getDeviceUid(), req.getDeviceName(), req.getPlatform(), user.getId());
         return buildAuth(device, guestUserId);
@@ -365,6 +368,7 @@ public class AuthService {
                 throw new BusinessException(ErrorCode.INVALID_PARAM, "请提供密码或验证码");
             }
         }
+        userMapper.findByIdForUpdate(user.getId());
         Long guestUserId = resolveGuestUserId(req.getDeviceUid(), user.getId());
         Device device = bindDevice(req.getDeviceUid(), req.getDeviceName(), req.getPlatform(), user.getId());
         if (deploymentEnabled) deploymentAuthLimiter.succeeded(source, account);
@@ -478,11 +482,13 @@ public class AuthService {
         } catch (Exception invalidToken) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "请使用账号密码登录自建实例");
         }
-        Device existing = deviceMapper.findByDeviceUid(req.getDeviceUid());
+        Device existing = deviceMapper.findByDeviceUidForUpdate(req.getDeviceUid());
         if (existing == null || !userId.equals(existing.getUserId()) || !deviceId.equals(existing.getId())) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "请使用账号密码登录自建实例");
         }
-        deviceMapper.touch(existing.getId(), userId, LocalDateTime.now());
+        if (deviceMapper.touch(existing.getId(), userId, LocalDateTime.now()) != 1) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED, "请使用账号密码登录自建实例");
+        }
         refreshDeviceNameIfNeeded(existing, req.getDeviceName());
         return buildAuth(existing, null);
     }
@@ -497,7 +503,7 @@ public class AuthService {
     }
 
     private Long resolveGuestUserId(String deviceUid, Long accountUserId) {
-        Device existing = deviceMapper.findByDeviceUid(deviceUid);
+        Device existing = deviceMapper.findByDeviceUidForUpdate(deviceUid);
         if (existing == null || existing.getUserId().equals(accountUserId)) {
             return null;
         }
@@ -510,7 +516,7 @@ public class AuthService {
 
     private Device bindDevice(String deviceUid, String deviceName, String platform, Long userId) {
         userMapper.findByIdForUpdate(userId);
-        Device device = deviceMapper.findByDeviceUid(deviceUid);
+        Device device = deviceMapper.findByDeviceUidForUpdate(deviceUid);
         LocalDateTime now = LocalDateTime.now();
         String normalizedName = normalizeDeviceName(deviceName);
         if (device == null) {
@@ -568,7 +574,9 @@ public class AuthService {
         if (shouldRefreshDeviceName(existing.getDeviceName(), existing.getDeviceNameAuto(), normalizedName)) {
             existing.setDeviceName(normalizedName);
             existing.setDeviceNameAuto(true);
-            deviceMapper.updateDeviceName(existing.getId(), existing.getUserId(), normalizedName);
+            if (deviceMapper.updateDeviceName(existing.getId(), existing.getUserId(), normalizedName) != 1) {
+                throw new BusinessException(ErrorCode.UNAUTHORIZED, "设备归属状态已变更，请重试");
+            }
         }
     }
 
@@ -577,7 +585,7 @@ public class AuthService {
     }
 
     private boolean hasPrimaryDevice(Long userId, Long excludeDeviceId) {
-        var devices = deviceMapper.findByUserId(userId);
+        var devices = deviceMapper.findByUserIdForUpdate(userId);
         if (devices == null || devices.isEmpty()) {
             return false;
         }
@@ -640,6 +648,9 @@ public class AuthService {
 
     static boolean shouldRefreshDeviceName(String currentName, Boolean deviceNameAuto, String incomingNormalized) {
         if (incomingNormalized == null || incomingNormalized.isBlank()) {
+            return false;
+        }
+        if (Boolean.FALSE.equals(deviceNameAuto)) {
             return false;
         }
         String current = currentName == null ? "" : currentName.trim();

@@ -21,11 +21,20 @@ public interface DeviceMapper {
     @Select("SELECT * FROM devices WHERE id = #{id}")
     Device findById(@Param("id") Long id);
 
+    @Select("SELECT * FROM devices WHERE id = #{id} FOR UPDATE")
+    Device findByIdForUpdate(@Param("id") Long id);
+
     @Select("SELECT * FROM devices WHERE device_uid = #{deviceUid} LIMIT 1")
     Device findByDeviceUid(@Param("deviceUid") String deviceUid);
 
+    @Select("SELECT * FROM devices WHERE device_uid = #{deviceUid} LIMIT 1 FOR UPDATE")
+    Device findByDeviceUidForUpdate(@Param("deviceUid") String deviceUid);
+
     @Select("SELECT * FROM devices WHERE user_id = #{userId}")
     List<Device> findByUserId(@Param("userId") Long userId);
+
+    @Select("SELECT * FROM devices WHERE user_id = #{userId} FOR UPDATE")
+    List<Device> findByUserIdForUpdate(@Param("userId") Long userId);
 
     @Insert("INSERT INTO devices(user_id, device_name, device_name_auto, platform, device_uid, is_primary, last_online_at) "
             + "VALUES(#{userId}, #{deviceName}, #{deviceNameAuto}, #{platform}, #{deviceUid}, #{isPrimary}, #{lastOnlineAt})")
@@ -56,7 +65,4 @@ public interface DeviceMapper {
 
     @Delete("DELETE FROM devices WHERE id = #{id} AND user_id = #{userId}")
     int deleteOwned(@Param("id") Long id, @Param("userId") Long userId);
-
-    @Delete("DELETE FROM devices WHERE id = #{id}")
-    int delete(@Param("id") Long id);
 }

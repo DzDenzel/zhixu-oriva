@@ -139,7 +139,7 @@ class WebPortalF37Test {
         assertThat(meNode.path("data").path("instanceLabel").asText()).isEqualTo("F37实库实例");
 
         // 3. Delete device in MySQL -> GET /api/v1/me clears deviceId/deviceName/devicePlatform
-        app.getBean(DeviceMapper.class).delete(deviceId);
+        app.getBean(DeviceMapper.class).deleteOwned(deviceId, 701L);
         HttpResponse<String> afterUnbind = http.send(
                 HttpRequest.newBuilder(URI.create(base + "/api/v1/me"))
                         .header("Authorization", "Bearer " + token)

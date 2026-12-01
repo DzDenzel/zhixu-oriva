@@ -59,23 +59,24 @@ class DeviceServiceTest {
 
     @Test
     void setPrimaryClearsOldPrimaryBeforeSettingNewPrimary() {
-        when(deviceMapper.findById(2L)).thenReturn(device(2L, 10L, LocalDateTime.now()));
+        when(deviceMapper.findByUserIdForUpdate(10L)).thenReturn(List.of(device(2L, 10L, LocalDateTime.now())));
         when(deviceMapper.setPrimary(2L, 10L)).thenReturn(1);
 
         deviceService.setPrimary(10L, 2L);
 
         InOrder order = inOrder(userMapper, deviceMapper);
         order.verify(userMapper).findByIdForUpdate(10L);
+        order.verify(deviceMapper).findByUserIdForUpdate(10L);
         order.verify(deviceMapper).clearPrimary(10L);
         order.verify(deviceMapper).setPrimary(2L, 10L);
     }
 
     @Test
     void setPrimaryRejectsMissingOrForeignDevice() {
-        when(deviceMapper.findById(99L)).thenReturn(null);
+        when(deviceMapper.findByUserIdForUpdate(10L)).thenReturn(List.of());
         assertNotFound(() -> deviceService.setPrimary(10L, 99L));
 
-        when(deviceMapper.findById(2L)).thenReturn(device(2L, 88L, LocalDateTime.now()));
+        when(deviceMapper.findByUserIdForUpdate(10L)).thenReturn(List.of(device(1L, 10L, LocalDateTime.now())));
         assertNotFound(() -> deviceService.setPrimary(10L, 2L));
 
         verify(deviceMapper, never()).clearPrimary(any());
@@ -84,12 +85,12 @@ class DeviceServiceTest {
 
     @Test
     void unbindDeletesOwnedDeviceAndRejectsForeignDevice() {
-        when(deviceMapper.findById(3L)).thenReturn(device(3L, 10L, LocalDateTime.now()));
+        when(deviceMapper.findByIdForUpdate(3L)).thenReturn(device(3L, 10L, LocalDateTime.now()));
         when(deviceMapper.deleteOwned(3L, 10L)).thenReturn(1);
         deviceService.unbind(10L, 3L);
         verify(deviceMapper).deleteOwned(3L, 10L);
 
-        when(deviceMapper.findById(4L)).thenReturn(device(4L, 77L, LocalDateTime.now()));
+        when(deviceMapper.findByIdForUpdate(4L)).thenReturn(device(4L, 77L, LocalDateTime.now()));
         assertNotFound(() -> deviceService.unbind(10L, 4L));
         verify(deviceMapper, never()).deleteOwned(4L, 10L);
     }
