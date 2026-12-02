@@ -81,6 +81,8 @@ class PluginInstaller(
                 }
             }
             require(verified.manifest.id == entry.manifest.id) { "Plugin id mismatch" }
+            require(verified.manifest.sourceId == entry.manifest.sourceId) { "Plugin source mismatch" }
+            require(verified.manifest.version == entry.manifest.version) { "Plugin version mismatch" }
             require(verified.manifest.sourceType == entry.manifest.sourceType) { "Plugin source type mismatch" }
             if (entry.sha256.isNotBlank()) {
                 require(verified.sha256.equals(entry.sha256, ignoreCase = true)) { "Plugin checksum mismatch" }

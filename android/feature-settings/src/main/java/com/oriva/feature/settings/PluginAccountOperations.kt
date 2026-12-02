@@ -31,7 +31,8 @@ suspend fun AppSync.installAccountPlugin(
     customSource: CustomPluginSource?,
     identity: AppSync.UserPluginWriteIdentity,
 ): PluginInstallResult {
-    val config = userPluginConfigJson(entry.manifest.id, identity)
+    val manifest = entry.manifest
+    val config = userPluginConfigJson(manifest.id, manifest.sourceId, manifest.version, identity)
     return platform.install(
         entry = entry,
         customSource = customSource,
@@ -51,6 +52,8 @@ suspend fun AppSync.installAccountPlugin(
                 pluginVersion = record.manifest.version,
                 sourceId = record.manifest.sourceId,
                 enabled = record.enabled,
+                preserveConfigWhenNull = false,
+                configJson = config,
                 identity = identity,
             )
         },

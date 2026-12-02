@@ -1214,7 +1214,9 @@ class RecordStore(private val database: OrivaDatabase, private val historyScope:
         val existing = userPluginDao.byPluginId(pluginId)
         val effectiveConfigJson = when {
             configJson != null -> configJson
-            preserveConfigWhenNull -> existing?.configJson
+            preserveConfigWhenNull -> existing?.takeIf {
+                !it.deleted && it.sourceId == sourceId && it.pluginVersion == pluginVersion
+            }?.configJson
             else -> null
         }
         effectiveConfigJson?.let { validatePluginJson(it, "插件配置") }

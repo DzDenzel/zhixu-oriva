@@ -7,7 +7,6 @@ import com.oriva.app.sync.AppSync
 import com.oriva.design.BackdropStore
 import com.oriva.design.ThemeStyleStore
 import com.oriva.plugin.PluginConfigurationStore
-import com.oriva.plugin.PluginAccountState
 import com.oriva.plugin.PluginHostConfiguration
 import com.oriva.plugin.PluginHostQueries
 import com.oriva.plugin.PluginHostStorage
@@ -55,19 +54,19 @@ class OrivaApplication : Application() {
         PluginHostQueries.provider = CachedPluginQueries(this)
         PluginHostStorage.provider = RoomPluginStorageProvider(this)
         PluginHostConfiguration.readInstallConfig = { manifest ->
-            platform.readInstallConfig(sync.currentDataScope(), manifest.id)
+            platform.readInstallConfig(sync.currentDataScope(), manifest)
         }
-        PluginHostQueries.forScope = { scope ->
-            CachedPluginQueries(this, com.oriva.app.record.RecordStore(this).forScope(scope))
+        PluginHostQueries.forScope = { scope, isCurrent ->
+            CachedPluginQueries(this, boundScope = scope, isCurrent = isCurrent)
         }
         PluginHostStorage.forScope = { scope -> RoomPluginStorageProvider(this, scope) }
         PluginHostConfiguration.readForScope = { scope, manifest, planId ->
-            if (scope != sync.currentDataScope()) emptyMap() else configurations.values(
+            if (scope != sync.currentDataScope() || !platform.hasMatchingArtifact(scope, manifest)) emptyMap() else configurations.values(
                 scope,
                 planId,
                 manifest.id,
                 manifest.contributions.filterIsInstance<PluginContribution.FormSection>().flatMap { it.fields },
-                defaults = parseInstallConfigDefaults(platform.readInstallConfig(scope, manifest.id)),
+                defaults = parseInstallConfigDefaults(platform.readInstallConfig(scope, manifest)),
             )
         }
         PluginHostConfiguration.read = { manifest, planId ->
@@ -91,7 +90,7 @@ class OrivaApplication : Application() {
                     configurations.registerLegacyOwner(owner)
                     sync.withUserPluginAccountProjection(scope) { snapshot ->
                         platform.projectAccount(scope, epoch, snapshot.plugins.associate { row ->
-                            row.pluginId to if (row.deleted) PluginAccountState() else PluginAccountState(row.enabled, row.configJson)
+                            row.pluginId to row.toPluginAccountState()
                         })
                     }
                     val identity = sync.captureUserPluginWriteIdentity()

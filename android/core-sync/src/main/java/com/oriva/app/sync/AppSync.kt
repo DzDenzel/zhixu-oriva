@@ -198,8 +198,14 @@ class AppSync private constructor(context: Context) {
         }
     }
 
-    suspend fun userPluginConfigJson(pluginId: String, identity: UserPluginWriteIdentity): String? =
-        userPlugin(pluginId, identity)?.configJson
+    suspend fun userPluginConfigJson(
+        pluginId: String,
+        sourceId: String,
+        pluginVersion: String,
+        identity: UserPluginWriteIdentity,
+    ): String? = userPlugin(pluginId, identity)
+        ?.takeIf { !it.deleted && it.sourceId == sourceId && it.pluginVersion == pluginVersion }
+        ?.configJson
 
     @ConsistentCopyVisibility
     data class UserPluginWriteIdentity internal constructor(

@@ -27,6 +27,7 @@ class JsPluginBridge(
     private val queries: PluginQueryProvider,
     private val pluginId: String = "",
     private val storage: PluginStorageProvider = PluginHostStorage,
+    private val isCurrent: () -> Boolean = { true },
 ) {
     private var calls = 0
 
@@ -173,9 +174,12 @@ class JsPluginBridge(
     }
 
     private fun hostSnapshot(read: () -> String): String = try {
+        check(isCurrent())
         val snapshot = read()
         require(snapshot.length <= MAX_JSON_CHARS)
-        success(Json.parseToJsonElement(snapshot))
+        val response = success(Json.parseToJsonElement(snapshot))
+        check(isCurrent())
+        response
     } catch (_: Exception) { failure("HOST_ERROR", "Host projection unavailable") }
 
     private fun requiredString(args: JsonObject, key: String, maxLength: Int): String {

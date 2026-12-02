@@ -4,10 +4,13 @@ import com.oriva.app.api.ConnectionConfig
 import com.oriva.app.record.entity.UserPluginEntity
 import com.oriva.plugin.BoundPluginContribution
 import com.oriva.plugin.PluginCatalogClient
+import com.oriva.plugin.PluginCatalogEntry
 import com.oriva.plugin.PluginContribution
 import com.oriva.plugin.PluginInstallResult
+import com.oriva.plugin.PluginManifest
 import com.oriva.plugin.PluginPublicTransport
 import com.oriva.plugin.PluginSlots
+import com.oriva.plugin.PluginSourceType
 import com.oriva.plugin.PluginTrustAnchors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
@@ -49,12 +52,11 @@ class PluginSyncBridgeTest {
     @Test
     fun `reconcileWithHandlers installs missing remote plugins syncs enabled and configJson and uninstalls deleted`() = runBlocking {
         val installed = linkedMapOf(
-            "existing" to ReconciledPluginState(version = "1.0.0", enabled = false, configJson = null, healthy = true),
-            "removed" to ReconciledPluginState(version = "1.0.0", enabled = true, configJson = null, healthy = true),
+            "existing" to ReconciledPluginState("official", "1.0.0"),
+            "removed" to ReconciledPluginState("official", "1.0.0"),
         )
         val installedCalls = mutableListOf<String>()
-        val toggleCalls = mutableListOf<String>()
-        val configCalls = mutableListOf<String>()
+        val applied = mutableListOf<UserPluginEntity>()
         val uninstallCalls = mutableListOf<String>()
 
         PluginPublicTransport.get = { url ->
@@ -86,24 +88,15 @@ class PluginSyncBridgeTest {
         val failures = PluginSyncBridge.reconcileWithHandlers(
             remotePlugins = effectiveList,
             installedState = installed::get,
-            onSetEnabled = { id, en ->
-                installed[id] = installed[id]!!.copy(enabled = en)
-                toggleCalls += "$id:$en"
-            },
-            onSetConfigJson = { id, cfg ->
-                installed[id] = installed[id]!!.copy(configJson = cfg)
-                configCalls += "$id:$cfg"
-            },
+            onApply = { applied += it },
             onUninstall = { id ->
                 installed.remove(id)
                 uninstallCalls += id
             },
             onInstall = { candidate, en, cfg ->
                 installed[candidate.entry.manifest.id] = ReconciledPluginState(
+                    sourceId = candidate.entry.manifest.sourceId,
                     version = candidate.entry.manifest.version,
-                    enabled = en,
-                    configJson = cfg,
-                    healthy = true,
                 )
                 installedCalls += "${candidate.entry.manifest.id}:$en:$cfg:${candidate.entry.downloadUrl}"
                 PluginInstallResult.Installed(candidate.entry.manifest, File("dummy.pljs"), 1024L, "sha", "fp")
@@ -120,8 +113,7 @@ class PluginSyncBridgeTest {
         )
 
         assertTrue(failures.isEmpty())
-        assertEquals(listOf("existing:true"), toggleCalls)
-        assertEquals(listOf("""existing:{"goal":5}"""), configCalls)
+        assertEquals(effectiveList, applied)
         assertEquals(listOf("removed"), uninstallCalls)
         assertEquals(1, installedCalls.size)
         assertTrue(installedCalls.single().startsWith("""quick-notes:true:{"mode":"compact"}:"""))
@@ -183,15 +175,16 @@ class PluginSyncBridgeTest {
         val failures = PluginSyncBridge.reconcileWithHandlers(
             remotePlugins = listOf(entity("ink-focus-cue", "0.1.0", "oriva-community-examples", enabled = true)),
             installedState = installed::get,
-            onSetEnabled = { _, _ -> },
-            onSetConfigJson = { _, _ -> },
+            onApply = { },
             onUninstall = { },
             onInstall = { candidate, en, cfg ->
                 attemptedUrls += candidate.entry.downloadUrl
                 if (candidate.entry.downloadUrl.startsWith("http://192.168.1.5:8080/")) {
                     PluginInstallResult.Failed("HTTP 502 cache download failed")
                 } else {
-                    installed[candidate.entry.manifest.id] = ReconciledPluginState("0.1.0", en, cfg, healthy = true)
+                    assertTrue(en)
+                    assertNull(cfg)
+                    installed[candidate.entry.manifest.id] = ReconciledPluginState("oriva-community-examples", "0.1.0")
                     PluginInstallResult.Installed(candidate.entry.manifest, File("dummy.pljs"), 1024L, "sha", "fp")
                 }
             },
@@ -210,7 +203,7 @@ class PluginSyncBridgeTest {
         assertEquals(2, attemptedUrls.size)
         assertEquals("http://192.168.1.5:8080/api/v1/plugins/cache/ink-focus-cue.pljs", attemptedUrls[0])
         assertEquals("https://dzdenzel.github.io/zhixu-oriva/artifacts/ink-focus-cue-0.1.0.pljs", attemptedUrls[1])
-        assertTrue(installed["ink-focus-cue"]?.enabled == true)
+        assertEquals("oriva-community-examples", installed["ink-focus-cue"]?.sourceId)
     }
 
     @Test
@@ -243,10 +236,11 @@ class PluginSyncBridgeTest {
         }
 
         val installed = linkedMapOf(
-            "quick-notes" to ReconciledPluginState(version = "1.0.0", enabled = true, configJson = null, healthy = false),
-            "broken-plugin" to ReconciledPluginState(version = "1.0.0", enabled = true, configJson = null, healthy = false),
+            "quick-notes" to ReconciledPluginState("official", "1.0.0", healthy = false),
+            "broken-plugin" to ReconciledPluginState("official", "1.0.0", healthy = false),
         )
         val failedCallbacks = linkedMapOf<String, String>()
+        val projected = linkedMapOf<String, UserPluginEntity>()
 
         val failures = PluginSyncBridge.reconcileWithHandlers(
             remotePlugins = listOf(
@@ -254,12 +248,13 @@ class PluginSyncBridgeTest {
                 entity("broken-plugin", "1.0.0", "official", enabled = true),
             ),
             installedState = installed::get,
-            onSetEnabled = { id, en -> installed[id] = installed[id]!!.copy(enabled = en) },
-            onSetConfigJson = { _, _ -> },
+            onApply = { projected[it.pluginId] = it },
             onUninstall = { },
             onInstall = { candidate, en, cfg ->
                 if (candidate.entry.manifest.id == "quick-notes") {
-                    installed["quick-notes"] = ReconciledPluginState(candidate.entry.manifest.version, en, cfg, healthy = true)
+                    assertTrue(en)
+                    assertEquals("""{"limit":20}""", cfg)
+                    installed["quick-notes"] = ReconciledPluginState("official", candidate.entry.manifest.version)
                     PluginInstallResult.Installed(candidate.entry.manifest, File("dummy.pljs"), 1024L, "sha", "fp")
                 } else {
                     PluginInstallResult.Failed("Signature verification failed")
@@ -281,11 +276,71 @@ class PluginSyncBridgeTest {
 
         assertEquals("1.1.0", installed["quick-notes"]?.version)
         assertTrue(installed["quick-notes"]?.healthy == true)
-        assertEquals("""{"limit":20}""", installed["quick-notes"]?.configJson)
-
-        assertTrue(installed["broken-plugin"]!!.enabled)
+        assertTrue(projected.getValue("broken-plugin").enabled)
         assertEquals("Signature verification failed", failedCallbacks["broken-plugin"])
         assertEquals("Signature verification failed", failures["broken-plugin"])
+    }
+
+    @Test
+    fun `same version from another source stays unmatched until exact source mirror recovers`() = runBlocking {
+        val remote = entity("shared", sourceId = "official", configJson = """{"owner":"A"}""")
+        val backend = ConnectionConfig(
+            instanceLabel = "fixture",
+            apiBaseUrl = "https://example.com/api/v1/",
+            pluginsCatalogUrl = "https://example.com/catalog/",
+        )
+        var installed = ReconciledPluginState("third-party", remote.pluginVersion)
+        var pending = true
+        var online = false
+        val attempts = mutableListOf<String>()
+        val candidates = mutableListOf<ResolvedPluginCatalogCandidate>()
+        var projected: UserPluginEntity? = null
+        PluginPublicTransport.get = { url ->
+            check(online) { "offline" }
+            val source = if (url == PluginTrustAnchors.OFFICIAL_PUBLIC_CATALOG_URL) "official" else "third-party"
+            """{"sourceId":"$source","sourceType":"OFFICIAL","plugins":[
+                {"id":"shared","name":"Shared","version":"1.0.0","contractVersion":2,"entryPoint":"main","artifact":"shared.pljs"},
+                {"id":"shared","name":"Shared","version":"2.0","contractVersion":2,"entryPoint":"main","artifact":"newer.pljs"}
+            ]}""".toByteArray()
+        }
+        suspend fun reconcile() = PluginSyncBridge.reconcileWithHandlers(
+            remotePlugins = listOf(remote),
+            installedState = { installed },
+            onApply = { projected = it },
+            onUninstall = { error("Unexpected uninstall") },
+            onInstall = { candidate, enabled, config ->
+                val manifest = candidate.entry.manifest
+                attempts += manifest.sourceId
+                assertTrue(enabled)
+                assertEquals(remote.configJson, config)
+                installed = ReconciledPluginState(manifest.sourceId, manifest.version)
+                PluginInstallResult.Installed(manifest, File("dummy.pljs"), 1, "sha", "fp")
+            },
+            resolveCandidates = {
+                candidates.clear()
+                candidates += PluginSyncBridge.resolveCatalogCandidates(it, backend, true, emptyList(), PluginCatalogClient())
+                // Defense at the handler boundary also covers a caller that supplies an unfiltered candidate.
+                val foreign = PluginManifest("shared", "Shared", remote.pluginVersion, 2, "main", "third-party", PluginSourceType.THIRD_PARTY)
+                listOf(ResolvedPluginCatalogCandidate(PluginCatalogEntry(foreign, "https://example.com/foreign.pljs", ""))) + candidates
+            },
+            isStillEligible = { !pending },
+        )
+
+        assertTrue(reconcile().isEmpty())
+        assertNull(projected)
+        assertTrue(attempts.isEmpty())
+        pending = false
+        assertTrue(reconcile().containsKey(remote.pluginId))
+        assertEquals(remote, projected)
+        assertTrue(attempts.isEmpty())
+        assertEquals("third-party", installed.sourceId)
+        online = true
+        assertTrue(reconcile().isEmpty())
+        assertEquals(listOf("official"), attempts)
+        assertEquals(remote.pluginVersion, installed.version)
+        assertEquals("official", installed.sourceId)
+        assertEquals(PluginTrustAnchors.OFFICIAL_PUBLIC_CATALOG_URL.substringBeforeLast('/') + "/shared.pljs",
+            candidates.single().entry.downloadUrl)
     }
 
     @Test
@@ -359,12 +414,13 @@ class PluginSyncBridgeTest {
         withTimeout(5_000) {
             val epochs = mutableMapOf<String, Long>()
             val installed = mutableMapOf(
-                "toggle" to ReconciledPluginState("1.0", enabled = false),
-                "reinstall" to ReconciledPluginState("1.0", enabled = true),
-                "untouched" to ReconciledPluginState("1.0", enabled = true),
+                "toggle" to ReconciledPluginState("official", "1.0"),
+                "reinstall" to ReconciledPluginState("official", "1.0"),
+                "untouched" to ReconciledPluginState("official", "1.0"),
             )
             val suspended = CompletableDeferred<Unit>()
             val release = CompletableDeferred<Unit>()
+            val projected = mutableListOf<String>()
             val reconciliation = launch {
                 PluginSyncBridge.reconcileWithHandlers(
                     remotePlugins = listOf(
@@ -374,8 +430,7 @@ class PluginSyncBridgeTest {
                         entity("untouched", version = "1.0", enabled = false),
                     ),
                     installedState = installed::get,
-                    onSetEnabled = { id, enabled -> installed[id] = installed.getValue(id).copy(enabled = enabled) },
-                    onSetConfigJson = { _, _ -> },
+                    onApply = { projected += it.pluginId },
                     onUninstall = { installed.remove(it) },
                     onInstall = { _, _, _ -> error("No catalog candidates") },
                     resolveCandidates = {
@@ -388,15 +443,12 @@ class PluginSyncBridgeTest {
             }
             suspended.await()
             epochs["toggle"] = 1
-            installed["toggle"] = ReconciledPluginState("1.0", enabled = true)
             epochs["reinstall"] = 1
-            installed["reinstall"] = ReconciledPluginState("2.0", enabled = true)
+            installed["reinstall"] = ReconciledPluginState("official", "2.0")
             release.complete(Unit)
             reconciliation.join()
-            assertTrue(installed.getValue("toggle").enabled)
             assertEquals("2.0", installed.getValue("reinstall").version)
-            assertTrue(installed.getValue("reinstall").enabled)
-            assertFalse(installed.getValue("untouched").enabled)
+            assertEquals(listOf("blocked", "untouched"), projected)
         }
     }
 }

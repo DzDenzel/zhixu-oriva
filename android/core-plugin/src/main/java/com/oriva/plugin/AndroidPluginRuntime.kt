@@ -35,10 +35,16 @@ private data class InstalledPluginArtifact(
 
 @Serializable
 data class PluginAccountState(
+    val sourceId: String,
+    val version: String,
     val enabled: Boolean = false,
     val configJson: String? = null,
     val lastError: String? = null,
-)
+    val deleted: Boolean = false,
+) {
+    internal fun matches(manifest: PluginManifest): Boolean =
+        !deleted && sourceId == manifest.sourceId && version == manifest.version
+}
 
 data class PluginPlatformSnapshot(
     val globalEnabled: Boolean,
@@ -77,6 +83,11 @@ class PluginStateStore(context: Context) {
         account.clear()
     }
 
+    @Synchronized fun isActiveScope(scope: String): Boolean = ready && activeScope == scope
+
+    @Synchronized fun isEnabledForScope(scope: String, manifest: PluginManifest): Boolean =
+        isActiveScope(scope) && matchingState(manifest)?.enabled == true
+
     @Synchronized fun projectAccount(scope: String, states: Map<String, PluginAccountState>): Boolean {
         if (scope != activeScope || ready) return false
         account.clear()
@@ -107,26 +118,39 @@ class PluginStateStore(context: Context) {
         val ids = ids() + record.manifest.id
         preferences.edit().putStringSet(INSTALLED_IDS, ids)
             .putString(recordKey(record.manifest.id), json.encodeToString(record.toArtifact())).apply()
-        account[record.manifest.id] = PluginAccountState(record.enabled, record.configJson, record.lastError)
+        account[record.manifest.id] = PluginAccountState(
+            record.manifest.sourceId, record.manifest.version, record.enabled, record.configJson, record.lastError,
+        )
+    }
+
+    @Synchronized fun updateAccountState(id: String, state: PluginAccountState): Boolean {
+        if (!ready || account[id]?.copy(lastError = null) == state) return false
+        account[id] = state
+        return true
     }
 
     @Synchronized fun setEnabled(id: String, enabled: Boolean): Boolean {
-        if (!ready || artifact(id) == null) return false
-        account[id] = (account[id] ?: PluginAccountState()).copy(enabled = enabled, lastError = null)
+        if (!ready) return false
+        val manifest = artifact(id)?.manifest ?: return false
+        val current = account[id]
+        if (current != null && !current.deleted && !current.matches(manifest)) return false
+        account[id] = (current?.takeIf { it.matches(manifest) }
+            ?: PluginAccountState(manifest.sourceId, manifest.version)).copy(enabled = enabled, lastError = null)
         return true
     }
 
     @Synchronized fun setConfigJson(id: String, configJson: String?): Boolean {
-        if (!ready || artifact(id) == null) return false
-        val current = account[id] ?: PluginAccountState()
+        if (!ready) return false
+        val manifest = artifact(id)?.manifest ?: return false
+        val current = matchingState(manifest) ?: return false
         if (current.configJson == configJson) return false
         account[id] = current.copy(configJson = configJson)
         return true
     }
 
     @Synchronized fun setError(id: String, message: String?) {
-        if (ready && artifact(id) != null) {
-            account[id] = (account[id] ?: PluginAccountState()).copy(lastError = message)
+        if (ready) {
+            account[id]?.let { account[id] = it.copy(lastError = message) }
         }
     }
 
@@ -140,13 +164,21 @@ class PluginStateStore(context: Context) {
     }
 
     @Synchronized fun record(id: String): InstalledPluginRecord? = artifact(id)?.let { artifact ->
-        val state = account[id] ?: PluginAccountState()
+        val state = matchingState(artifact.manifest)
         InstalledPluginRecord(artifact.manifest, artifact.path, artifact.sha256, artifact.signerFingerprint,
-            state.enabled, state.lastError, state.configJson)
+            state?.enabled == true, account[id]?.lastError, state?.configJson)
     }
 
-    @Synchronized fun configForScope(scope: String, id: String): String? =
-        if (scope == activeScope && ready && artifact(id) != null) account[id]?.configJson else null
+    @Synchronized fun hasMatchingArtifact(scope: String, manifest: PluginManifest): Boolean =
+        isActiveScope(scope) && artifact(manifest.id)?.manifest?.let { installed ->
+            installed.sourceId == manifest.sourceId && installed.version == manifest.version
+        } == true && matchingState(manifest) != null
+
+    @Synchronized fun configForScope(scope: String, manifest: PluginManifest): String? =
+        if (hasMatchingArtifact(scope, manifest)) matchingState(manifest)?.configJson else null
+
+    private fun matchingState(manifest: PluginManifest): PluginAccountState? =
+        account[manifest.id]?.takeIf { it.matches(manifest) }
 
     private fun ids() = preferences.getStringSet(INSTALLED_IDS, emptySet()).orEmpty()
     private fun artifact(id: String): InstalledPluginArtifact? = decode(preferences.getString(recordKey(id), null))
@@ -168,7 +200,9 @@ class FilePluginArtifactStore(context: Context) : PluginArtifactStore {
     private val root = File(context.applicationContext.filesDir, "plugins")
 
     override fun persist(source: File, manifest: PluginManifest): File {
-        val directory = File(root, "${safeSegment(manifest.id)}/${safeSegment(manifest.version)}")
+        val sourceKey = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(manifest.sourceId.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        val directory = File(root, "${safeSegment(manifest.id)}/${safeSegment(manifest.version)}/$sourceKey")
         require(directory.mkdirs() || directory.isDirectory) { "Cannot create plugin directory" }
         val target = File(directory, "plugin.plp")
         val staged = File.createTempFile("plugin-", ".plp", directory)
@@ -199,10 +233,12 @@ class ExternalPluginLoader(
         val state = stateStore.snapshot()
         val scope = state.activeScope ?: return emptyList()
         if (!state.accountReady || !state.globalEnabled) return emptyList()
-        val queries = PluginHostQueries.forScope?.invoke(scope) ?: PluginHostQueries
+        val active = { isCurrent() && stateStore.isActiveScope(scope) }
+        val queries = PluginHostQueries.forScope?.invoke(scope, active) ?: PluginHostQueries
         val storage = PluginHostStorage.forScope?.invoke(scope) ?: PluginHostStorage
         return state.installed.mapNotNull { record ->
-            if (!isCurrent()) return@mapNotNull null
+            val runtimeCurrent = { active() && stateStore.isEnabledForScope(scope, record.manifest) }
+            if (!runtimeCurrent()) return@mapNotNull null
             val effectiveSafeMode = state.safeMode && record.manifest.sourceId !in PluginTrustAnchors.fingerprintsBySource
             if (!PluginLifecycle.isEffective(
                     state.globalEnabled,
@@ -218,7 +254,9 @@ class ExternalPluginLoader(
                 // Seal again here so plugins installed by older app versions migrate safely.
                 ReadOnlyPluginArtifact.seal(artifact)
                 val verified = verifier.verify(artifact, record.manifest.sourceId)
-                require(verified.sha256.equals(record.sha256, ignoreCase = true)) { "Installed plugin changed" }
+                require(verified.manifest == record.manifest &&
+                    verified.sha256.equals(record.sha256, ignoreCase = true)) { "Installed plugin changed" }
+                if (!runtimeCurrent()) return@mapNotNull null
                 if (record.manifest.type == PluginType.JS) {
                     val source = java.util.zip.ZipFile(artifact).use { zip ->
                         val entry = zip.getEntry("index.js") ?: error("Missing JS source")
@@ -236,7 +274,7 @@ class ExternalPluginLoader(
                         readConfiguration = { manifest, planId ->
                             PluginHostConfiguration.readForScope?.invoke(scope, manifest, planId).orEmpty()
                         },
-                        isCurrent = isCurrent,
+                        isCurrent = runtimeCurrent,
                     )
                     instance.initialize()
                     return@runCatching LoadedPlugin(record.manifest, instance)
@@ -246,6 +284,7 @@ class ExternalPluginLoader(
                 require(record.manifest.id.matches(Regex("[A-Za-z0-9._-]+")) && record.manifest.id !in setOf(".", "..")) { "Unsafe plugin state id" }
                 val directory = File(context.filesDir, "plugin-state/${record.manifest.id}")
                 require(directory.mkdirs() || directory.isDirectory) { "Plugin state directory unavailable" }
+                if (!runtimeCurrent()) return@mapNotNull null
                 val instance = instantiatePluginEntry(loader.loadClass(record.manifest.entryPoint), directory)
                 LoadedPlugin(record.manifest, instance)
             }.onSuccess {

@@ -121,7 +121,15 @@ class PluginPlatform private constructor(context: Context) {
             }
         }
 
-    fun readInstallConfig(scope: String, id: String): String? = stateStore.configForScope(scope, id)
+    fun readInstallConfig(scope: String, manifest: PluginManifest): String? = stateStore.configForScope(scope, manifest)
+
+    fun hasMatchingArtifact(scope: String, manifest: PluginManifest): Boolean =
+        stateStore.hasMatchingArtifact(scope, manifest)
+
+    fun updateAccountState(id: String, state: PluginAccountState, expectedIntentEpoch: Long) =
+        synchronized(reloadLock) {
+            if (canReconcile(id, expectedIntentEpoch) && stateStore.updateAccountState(id, state)) reload()
+        }
 
     fun snapshot(): PluginPlatformSnapshot = stateStore.snapshot()
 
@@ -246,15 +254,15 @@ class PluginPlatform private constructor(context: Context) {
     }
 
     fun setPluginConfigJson(
-        id: String,
+        manifest: PluginManifest,
         configJson: String?,
-        expectedIntentEpoch: Long? = null,
         expectedScope: String? = null,
         onCommitted: () -> Unit = {},
     ): Boolean = synchronized(reloadLock) {
-        if (!matchesScope(expectedScope)) return@synchronized false
-        if (expectedIntentEpoch == null) bumpIntentEpoch(id)
-        if (expectedIntentEpoch != null && !canReconcile(id, expectedIntentEpoch)) return@synchronized false
+        val scope = expectedScope ?: stateStore.snapshot().activeScope ?: return@synchronized false
+        if (!stateStore.hasMatchingArtifact(scope, manifest)) return@synchronized false
+        val id = manifest.id
+        bumpIntentEpoch(id)
         stateStore.setConfigJson(id, configJson).also { changed -> if (changed) { onCommitted(); reload() } }
     }
 
@@ -276,7 +284,8 @@ class PluginPlatform private constructor(context: Context) {
         val artifact = File(record.path)
         if (!artifact.isFile || artifact.length() <= 0L) return false
         return runCatching {
-            verifier.verify(artifact, record.manifest.sourceId).sha256.equals(record.sha256, ignoreCase = true)
+            val verified = verifier.verify(artifact, record.manifest.sourceId)
+            verified.manifest == record.manifest && verified.sha256.equals(record.sha256, ignoreCase = true)
         }.getOrDefault(false)
     }
 

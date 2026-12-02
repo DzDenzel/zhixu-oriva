@@ -305,10 +305,11 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                                         scope.launch {
                                             val feedbackMsg = try {
                                                 check(displayedScope == identity.scope) { "账号已切换，请重新打开扩展配置" }
-                                                val config = sync.userPluginConfigJson(manifest.id, identity)
+                                                val config = sync.userPluginConfigJson(manifest.id, manifest.sourceId, manifest.version, identity)
                                                 val updatedJson = mergePluginConfigJson(config, field, value)
                                                 sync.withUserPluginWriteIdentity(identity) {
-                                                    platform.setPluginConfigJson(manifest.id, updatedJson, expectedScope = identity.scope) {
+                                                    check(platform.hasMatchingArtifact(identity.scope, manifest)) { "扩展制品已变更，请重新打开扩展配置" }
+                                                    platform.setPluginConfigJson(manifest, updatedJson, expectedScope = identity.scope) {
                                                         val updated = platform.snapshot().installed.first { it.manifest.id == manifest.id }
                                                         sync.recordUserPluginChangePersistent(
                                                             pluginId = updated.manifest.id,
