@@ -168,7 +168,6 @@ fun TodayScreen(
     val loading = localData == null && localRead?.error == null
     val readError = localRead?.error
     val streak = localData?.streak ?: 0
-    val violations = localData?.violations ?: 0
     val unlocks = localData?.unlocks ?: 0
     var runningId by remember { mutableStateOf(ExecutionEngine.activePlanId()) }
     val weather = localData?.weather
@@ -292,7 +291,6 @@ fun TodayScreen(
                         plans = plans,
                         schedules = schedules,
                         streak = streak,
-                        violations = violations,
                         unlocks = unlocks,
                         weather = weather,
                         weatherFromCache = weatherFromCache,
@@ -389,7 +387,6 @@ fun TodayFirstFrame(read: TodayLocalRead, modifier: Modifier = Modifier) {
                         plans = data.plans,
                         schedules = data.schedules,
                         streak = data.streak,
-                        violations = data.violations,
                         unlocks = data.unlocks,
                         weather = data.weather,
                         weatherFromCache = data.weather != null,
@@ -414,7 +411,6 @@ private data class TodayOverviewModel(
     val plans: List<PlanSnapshotEntity>,
     val schedules: List<ScheduleSnapshotEntity>,
     val streak: Int,
-    val violations: Int,
     val unlocks: Int,
     val weather: WeatherSnapshot?,
     val weatherFromCache: Boolean,
@@ -545,7 +541,7 @@ private fun TodayOverviewContent(
                 }
             }
         }
-        val statItems = todayStatsSummaryItems(model.streak, model.violations, model.unlocks)
+        val statItems = todayStatsSummaryItems(model.streak, model.unlocks)
         if (statItems.isNotEmpty()) {
             item(key = "today-stats-strip") {
                 TodayStatsStrip(statItems, Modifier.padding(top = 18.dp))
@@ -812,9 +808,8 @@ internal fun todayTimelineRows(
     listEntries.filterNot { it.kind == TimelineKind.PLAN && it.id == activeRunningPlanId && it.isRunningNow }
 }
 
-internal fun todayStatsSummaryItems(streak: Int, violations: Int, unlocks: Int): List<String> = listOfNotNull(
+internal fun todayStatsSummaryItems(streak: Int, unlocks: Int): List<String> = listOfNotNull(
     "连续 $streak 天".takeIf { streak > 0 },
-    "分心 $violations 次".takeIf { violations > 0 },
     "提前解锁 $unlocks".takeIf { unlocks > 0 },
 )
 

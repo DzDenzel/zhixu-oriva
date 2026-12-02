@@ -2075,7 +2075,7 @@ describe('v2.5 plans toolbar, today summary, and rhythm distractions', () => {
     expect(container.textContent).toContain('没有匹配的计划');
   });
 
-  it.each(['browser', 'throws'] as const)('requests today and labels the distraction count when timezone detection is %s', async (mode) => {
+  it.each(['browser', 'throws'] as const)('requests today and omits distraction count from today readings when timezone detection is %s', async (mode) => {
     const getToday = vi.fn().mockResolvedValue({
       date: '2026-12-02', executions: [], violationCount: 2, unlockCount: 0,
     });
@@ -2101,8 +2101,8 @@ describe('v2.5 plans toolbar, today summary, and rhythm distractions', () => {
     }
 
     expect(getToday).toHaveBeenCalledExactlyOnceWith(tz);
-    expect(container.querySelector('.reading-label')?.textContent).toBe('分心记录');
-    expect(container.querySelector('.reading-value')?.textContent).toBe('2');
+    expect(container.querySelector('.today-readings')).toBeNull();
+    expect(container.textContent).not.toContain('分心记录');
     expect(container.textContent).not.toContain('违规结束');
   });
 

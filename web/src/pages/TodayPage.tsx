@@ -122,8 +122,7 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
   const zhixingBrief = buildZhixingBrief(evaluatedPlans, todaySchedules);
 
   const unlockCount = summaryMatchesToday ? (todaySummary?.unlockCount ?? 0) : 0;
-  const violationCount = summaryMatchesToday ? (todaySummary?.violationCount ?? 0) : 0;
-  const hasStats = evaluatedPlans.length > 0 || unlockCount > 0 || violationCount > 0;
+  const hasStats = evaluatedPlans.length > 0 || unlockCount > 0;
 
   return (
     <div class="today-page stack-lg">
@@ -186,12 +185,6 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
                 <div class="reading-item">
                   <span class="reading-label">提前解锁</span>
                   <span class="numeral reading-value is-brass">{unlockCount}</span>
-                </div>
-              )}
-              {violationCount > 0 && (
-                <div class="reading-item">
-                  <span class="reading-label">分心记录</span>
-                  <span class="numeral reading-value is-crimson">{violationCount}</span>
                 </div>
               )}
             </div>

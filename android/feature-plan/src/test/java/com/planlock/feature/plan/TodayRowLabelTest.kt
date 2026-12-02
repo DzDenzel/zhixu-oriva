@@ -6,6 +6,7 @@ import com.planlock.app.record.TimelineKind
 import com.planlock.app.record.TimelineState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** v4.3 方案 B：卡片元信息第一项与最右侧状态。 */
@@ -70,7 +71,8 @@ class TodayRowLabelTest {
         val filtered = todayTimelineRows(listOf(running, upcoming, schedule, allDay), activeRunningPlanId = 10L)
         assertEquals(listOf(upcoming, schedule, allDay), filtered)
 
-        val stats = todayStatsSummaryItems(streak = 3, violations = 20, unlocks = 1)
-        assertEquals(listOf("连续 3 天", "分心 20 次", "提前解锁 1"), stats)
+        val stats = todayStatsSummaryItems(streak = 3, unlocks = 1)
+        assertEquals(listOf("连续 3 天", "提前解锁 1"), stats)
+        assertTrue(stats.none { it.contains("分心") })
     }
 }
