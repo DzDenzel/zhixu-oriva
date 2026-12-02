@@ -62,4 +62,24 @@ class CapabilityRequestRouteTest {
         assertEquals(RuntimePermissionOutcome.DENIED_CAN_RETRY, outcome(callback, listOf("write"), before, after))
         assertEquals(RuntimePermissionOutcome.DENIED_CAN_RETRY, outcome(mapOf("read" to false), listOf("write"), before, after))
     }
+
+    @Test fun missingPermissionAlwaysGetsManualRecoveryAndOnlyRationaleTransitionAutoOpens() {
+        val denied = mapOf("camera" to false)
+        assertEquals(RuntimePermissionRecovery.OFFER_SETTINGS, outcome(emptyMap()).recovery())
+        assertEquals(RuntimePermissionRecovery.OFFER_SETTINGS,
+            outcome(denied, after = mapOf("camera" to true)).recovery())
+        assertEquals(RuntimePermissionRecovery.OFFER_SETTINGS, outcome(denied).recovery())
+        assertEquals(RuntimePermissionRecovery.OPEN_AND_OFFER_SETTINGS,
+            outcome(denied, before = mapOf("camera" to true)).recovery())
+        assertEquals(RuntimePermissionRecovery.NONE, outcome(emptyMap(), missing = emptyList()).recovery())
+    }
+
+    @Test fun returningFromSettingsRechecksPermissionRegardlessOfActivityResult() {
+        var actualGrant = false
+        val callbacks = mutableListOf<Boolean>()
+        assertEquals(false, finishPermissionSettings({ actualGrant }, callbacks::add))
+        actualGrant = true
+        assertEquals(true, finishPermissionSettings({ actualGrant }, callbacks::add))
+        assertEquals(listOf(false, true), callbacks)
+    }
 }

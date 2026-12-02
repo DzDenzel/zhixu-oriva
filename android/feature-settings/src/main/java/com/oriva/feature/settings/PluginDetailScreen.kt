@@ -117,7 +117,10 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
 
-    val record = snapshot.installed.firstOrNull { it.manifest.id == pluginId }
+    val committedScope by com.oriva.app.api.TokenStore.committedDataScope.collectAsState()
+    val displayedScope = snapshot.activeScope
+    val record = snapshot.takeIf { it.accountReady && it.activeScope == committedScope?.scope }
+        ?.installed?.firstOrNull { it.manifest.id == pluginId }
     if (confirmUninstall && record != null) {
         AlertDialog(
             onDismissRequest = { confirmUninstall = false },
@@ -131,7 +134,7 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                     scope.launch {
                         try {
                             sync.withUserPluginWriteIdentity(identity) {
-                                platform.uninstall(pluginId) {
+                                platform.uninstall(pluginId, expectedScope = identity.scope) {
                                     sync.recordUserPluginChangePersistent(
                                         pluginId = manifest.id,
                                         pluginVersion = manifest.version,
@@ -188,19 +191,8 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                                     val identity = sync.captureUserPluginWriteIdentity()
                                     scope.launch {
                                         try {
-                                            sync.withUserPluginWriteIdentity(identity) {
-                                                platform.setPluginEnabled(id = manifest.id, enabled = enabled) {
-                                                    val updated = platform.snapshot().installed.first { it.manifest.id == manifest.id }
-                                                    sync.recordUserPluginChangePersistent(
-                                                        pluginId = updated.manifest.id,
-                                                        pluginVersion = updated.manifest.version,
-                                                        sourceId = updated.manifest.sourceId,
-                                                        enabled = updated.enabled,
-                                                        configJson = updated.configJson,
-                                                        identity = identity,
-                                                    )
-                                                }
-                                            }
+                                            check(displayedScope == identity.scope) { "账号已切换，请重试" }
+                                            if (!sync.changeInstalledPluginEnabled(platform, manifest.id, enabled, identity)) return@launch
                                             snapshot = platform.snapshot()
                                             val placement = formatPluginPlacementSummary(manifest.contributions)
                                             val message = when {
@@ -312,9 +304,11 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                                         val identity = sync.captureUserPluginWriteIdentity()
                                         scope.launch {
                                             val feedbackMsg = try {
-                                                val updatedJson = mergePluginConfigJson(record.configJson, field, value)
+                                                check(displayedScope == identity.scope) { "账号已切换，请重新打开扩展配置" }
+                                                val config = sync.userPluginConfigJson(manifest.id, identity)
+                                                val updatedJson = mergePluginConfigJson(config, field, value)
                                                 sync.withUserPluginWriteIdentity(identity) {
-                                                    platform.setPluginConfigJson(manifest.id, updatedJson) {
+                                                    platform.setPluginConfigJson(manifest.id, updatedJson, expectedScope = identity.scope) {
                                                         val updated = platform.snapshot().installed.first { it.manifest.id == manifest.id }
                                                         sync.recordUserPluginChangePersistent(
                                                             pluginId = updated.manifest.id,

@@ -53,6 +53,27 @@ object TokenStore {
     private val stateLock = Any()
     private val mutableState = MutableStateFlow(AuthState())
     val state = mutableState.asStateFlow()
+    data class CommittedDataScope(val scope: String, val revision: Long)
+
+    private val committedScope = MutableStateFlow<CommittedDataScope?>(null)
+    val committedDataScope = committedScope.asStateFlow()
+    private var beforeDataScopeChange: (String) -> Unit = {}
+
+    fun setBeforeDataScopeChange(listener: (String) -> Unit) = synchronized(stateLock) {
+        beforeDataScopeChange = listener
+        committedScope.value?.let { listener(it.scope) }
+        Unit
+    }
+
+    // The host revokes the previous account's runtime before publishing the new identity.
+    private fun publishIdentity(next: AuthState) {
+        val previous = committedScope.value
+        val changed = previous?.scope != next.dataScope
+        if (changed) beforeDataScopeChange(next.dataScope)
+        mutableState.value = next
+        if (changed) committedScope.value = CommittedDataScope(next.dataScope, (previous?.revision ?: 0) + 1)
+    }
+
     private val session get() = state.value.session
     val token get() = session.token
     val userId get() = session.userId
@@ -104,11 +125,11 @@ object TokenStore {
                 previous.session.token == restored.token -> previous.validity
                 else -> AuthValidity.UNKNOWN
             }
-            mutableState.value = AuthState(restored, validity, p[signedOutKey] ?: false,
+            publishIdentity(AuthState(restored, validity, p[signedOutKey] ?: false,
                 p[dataOwnerKey] ?: saved.userId,
                 instanceId = ConnectionStore.state.value.instanceId,
                 dataOwnerInstance = p[dataOwnerInstanceKey] ?: saved.userId?.let { ConnectionConfig.legacyInstanceId },
-                hasSignedInBefore = p[everSignedInKey] ?: saved.signedIn)
+                hasSignedInBefore = p[everSignedInKey] ?: saved.signedIn))
             validity
         }
     }
@@ -132,10 +153,10 @@ object TokenStore {
         }
         // 成功落盘后一次性发布，避免请求看到半份身份或虚假的登录成功。
         synchronized(stateLock) {
-            mutableState.value = AuthState(value,
+            publishIdentity(AuthState(value,
                 if (jwtExpiredLocally(value.token, System.currentTimeMillis() / 1000)) AuthValidity.EXPIRED_LOCAL else AuthValidity.UNKNOWN,
                 dataOwner = committed[dataOwnerKey], instanceId = instance, dataOwnerInstance = committed[dataOwnerInstanceKey],
-                hasSignedInBefore = committed[everSignedInKey] ?: false)
+                hasSignedInBefore = committed[everSignedInKey] ?: false))
         }
     }
 
@@ -150,10 +171,10 @@ object TokenStore {
             p[signedOutKey] = true
         }
         synchronized(stateLock) {
-            mutableState.value = AuthState(AuthSession(guestUserId = committed[guestKey]),
+            publishIdentity(AuthState(AuthSession(guestUserId = committed[guestKey]),
                 signedOut = true, dataOwner = committed[dataOwnerKey], instanceId = ConnectionStore.state.value.instanceId,
                 dataOwnerInstance = committed[dataOwnerInstanceKey] ?: state.value.dataOwnerInstance,
-                hasSignedInBefore = committed[everSignedInKey] ?: state.value.hasSignedInBefore)
+                hasSignedInBefore = committed[everSignedInKey] ?: state.value.hasSignedInBefore))
         }
     }
 
@@ -178,9 +199,9 @@ object TokenStore {
             config?.let { p[ConnectionStore.configKey] = it.encode() } ?: p.remove(ConnectionStore.configKey)
         }
         synchronized(stateLock) {
-            if (switched) mutableState.value = AuthState(signedOut = committed[signedOutKey] ?: false, dataOwner = committed[dataOwnerKey],
+            if (switched) publishIdentity(AuthState(signedOut = committed[signedOutKey] ?: false, dataOwner = committed[dataOwnerKey],
                 instanceId = config?.instanceId, dataOwnerInstance = committed[dataOwnerInstanceKey],
-                hasSignedInBefore = committed[everSignedInKey] ?: state.value.hasSignedInBefore)
+                hasSignedInBefore = committed[everSignedInKey] ?: state.value.hasSignedInBefore))
             ConnectionStore.publish(config)
         }
     }

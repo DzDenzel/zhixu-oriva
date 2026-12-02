@@ -25,10 +25,27 @@ data class InstalledPluginRecord(
     val configJson: String? = null,
 )
 
+@Serializable
+private data class InstalledPluginArtifact(
+    val manifest: PluginManifest,
+    val path: String,
+    val sha256: String,
+    val signerFingerprint: String,
+)
+
+@Serializable
+data class PluginAccountState(
+    val enabled: Boolean = false,
+    val configJson: String? = null,
+    val lastError: String? = null,
+)
+
 data class PluginPlatformSnapshot(
     val globalEnabled: Boolean,
     val safeMode: Boolean,
     val installed: List<InstalledPluginRecord>,
+    val activeScope: String? = null,
+    val accountReady: Boolean = false,
 )
 
 internal object ReadOnlyPluginArtifact {
@@ -38,62 +55,109 @@ internal object ReadOnlyPluginArtifact {
     }
 }
 
+/** Device artifacts and the currently selected account's Room projection. */
 class PluginStateStore(context: Context) {
-    private val preferences = context.applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+    private val preferences = context.applicationContext.getSharedPreferences("oriva_plugins", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
+    private var activeScope: String? = null
+    private var ready = false
+    private val account = mutableMapOf<String, PluginAccountState>()
 
-    @Synchronized fun snapshot(): PluginPlatformSnapshot = PluginPlatformSnapshot(
+    @Synchronized fun snapshot() = PluginPlatformSnapshot(
         globalEnabled = preferences.getBoolean(GLOBAL_ENABLED, false),
         safeMode = preferences.getBoolean(SAFE_MODE, true),
-        installed = preferences.getStringSet(INSTALLED_IDS, emptySet()).orEmpty().mapNotNull(::record),
+        installed = ids().mapNotNull(::record),
+        activeScope = activeScope,
+        accountReady = ready,
     )
+
+    @Synchronized fun switchScope(scope: String) {
+        activeScope = scope
+        ready = false
+        account.clear()
+    }
+
+    @Synchronized fun projectAccount(scope: String, states: Map<String, PluginAccountState>): Boolean {
+        if (scope != activeScope || ready) return false
+        account.clear()
+        account.putAll(states)
+        ready = true
+        return true
+    }
+
+    /**
+     * The old device rows have no owner. Keep their artifacts; account state is restored
+     * from the scoped Room rows, including rows belonging to the recorded legacy owner.
+     */
+    @Synchronized fun migrateLegacyArtifacts() {
+        val existing = ids().mapNotNull(::legacyRecord)
+        val devices = preferences.edit()
+        for (row in existing) devices.putString(recordKey(row.manifest.id), json.encodeToString(row.toArtifact()))
+        devices.putBoolean("account_state_separated", true)
+        check(devices.commit()) { "Plugin artifact migration failed" }
+    }
+
+    @Synchronized fun needsMigration(): Boolean = !preferences.getBoolean("account_state_separated", false)
 
     fun setGlobalEnabled(value: Boolean) = preferences.edit().putBoolean(GLOBAL_ENABLED, value).apply()
     fun setSafeMode(value: Boolean) = preferences.edit().putBoolean(SAFE_MODE, value).apply()
 
     @Synchronized fun save(record: InstalledPluginRecord) {
-        val ids = preferences.getStringSet(INSTALLED_IDS, emptySet()).orEmpty().toMutableSet().apply {
-            add(record.manifest.id)
-        }
-        preferences.edit()
-            .putStringSet(INSTALLED_IDS, ids)
-            .putString(recordKey(record.manifest.id), json.encodeToString(record))
-            .apply()
+        check(ready) { "Plugin account projection is not ready" }
+        val ids = ids() + record.manifest.id
+        preferences.edit().putStringSet(INSTALLED_IDS, ids)
+            .putString(recordKey(record.manifest.id), json.encodeToString(record.toArtifact())).apply()
+        account[record.manifest.id] = PluginAccountState(record.enabled, record.configJson, record.lastError)
     }
 
     @Synchronized fun setEnabled(id: String, enabled: Boolean): Boolean {
-        val current = record(id) ?: return false
-        save(current.copy(enabled = enabled, lastError = null))
+        if (!ready || artifact(id) == null) return false
+        account[id] = (account[id] ?: PluginAccountState()).copy(enabled = enabled, lastError = null)
         return true
     }
 
     @Synchronized fun setConfigJson(id: String, configJson: String?): Boolean {
-        val current = record(id) ?: return false
+        if (!ready || artifact(id) == null) return false
+        val current = account[id] ?: PluginAccountState()
         if (current.configJson == configJson) return false
-        save(current.copy(configJson = configJson))
+        account[id] = current.copy(configJson = configJson)
         return true
     }
 
     @Synchronized fun setError(id: String, message: String?) {
-        record(id)?.let { save(it.copy(lastError = message)) }
+        if (ready && artifact(id) != null) {
+            account[id] = (account[id] ?: PluginAccountState()).copy(lastError = message)
+        }
     }
 
     @Synchronized fun uninstall(id: String): Boolean {
-        val current = record(id) ?: return false
+        if (!ready) return false
+        val current = artifact(id) ?: return false
         File(current.path).delete()
-        val ids = preferences.getStringSet(INSTALLED_IDS, emptySet()).orEmpty().toMutableSet().apply { remove(id) }
-        preferences.edit().putStringSet(INSTALLED_IDS, ids).remove(recordKey(id)).apply()
+        preferences.edit().putStringSet(INSTALLED_IDS, ids() - id).remove(recordKey(id)).apply()
+        account.remove(id)
         return true
     }
 
-    fun record(id: String): InstalledPluginRecord? = preferences.getString(recordKey(id), null)?.let { raw ->
-        runCatching { json.decodeFromString<InstalledPluginRecord>(raw) }.getOrNull()
+    @Synchronized fun record(id: String): InstalledPluginRecord? = artifact(id)?.let { artifact ->
+        val state = account[id] ?: PluginAccountState()
+        InstalledPluginRecord(artifact.manifest, artifact.path, artifact.sha256, artifact.signerFingerprint,
+            state.enabled, state.lastError, state.configJson)
     }
 
+    @Synchronized fun configForScope(scope: String, id: String): String? =
+        if (scope == activeScope && ready && artifact(id) != null) account[id]?.configJson else null
+
+    private fun ids() = preferences.getStringSet(INSTALLED_IDS, emptySet()).orEmpty()
+    private fun artifact(id: String): InstalledPluginArtifact? = decode(preferences.getString(recordKey(id), null))
+    private fun legacyRecord(id: String): InstalledPluginRecord? = decode(preferences.getString(recordKey(id), null))
+    private inline fun <reified T> decode(raw: String?): T? =
+        raw?.let { runCatching { json.decodeFromString<T>(it) }.getOrNull() }
+
     private fun recordKey(id: String) = "plugin.$id"
+    private fun InstalledPluginRecord.toArtifact() = InstalledPluginArtifact(manifest, path, sha256, signerFingerprint)
 
     companion object {
-        private const val PREFERENCES = "oriva_plugins"
         private const val GLOBAL_ENABLED = "plugins_enabled"
         private const val SAFE_MODE = "safe_mode"
         private const val INSTALLED_IDS = "installed_ids"
@@ -129,11 +193,16 @@ class ExternalPluginLoader(
     private val verifier: PluginPackageVerifier,
     private val stateStore: PluginStateStore,
 ) {
-    fun loadEffective(reportError: (InstalledPluginRecord, String?) -> Unit = { record, error ->
+    fun loadEffective(isCurrent: () -> Boolean, reportError: (InstalledPluginRecord, String?) -> Unit = { record, error ->
         stateStore.setError(record.manifest.id, error)
     }): List<LoadedPlugin> {
         val state = stateStore.snapshot()
+        val scope = state.activeScope ?: return emptyList()
+        if (!state.accountReady || !state.globalEnabled) return emptyList()
+        val queries = PluginHostQueries.forScope?.invoke(scope) ?: PluginHostQueries
+        val storage = PluginHostStorage.forScope?.invoke(scope) ?: PluginHostStorage
         return state.installed.mapNotNull { record ->
+            if (!isCurrent()) return@mapNotNull null
             val effectiveSafeMode = state.safeMode && record.manifest.sourceId !in PluginTrustAnchors.fingerprintsBySource
             if (!PluginLifecycle.isEffective(
                     state.globalEnabled,
@@ -159,10 +228,15 @@ class ExternalPluginLoader(
                     val instance = JsPluginRuntime(
                         manifest = record.manifest,
                         source = source,
-                        queries = PluginHostQueries,
-                        storage = PluginHostStorage,
+                        queries = queries,
+                        storage = storage,
                         onContributionsUpdated = { PluginRuntimeRegistry.notifyContributionsUpdated() },
                         installConfigJson = record.configJson,
+                        useScopedInstallConfig = true,
+                        readConfiguration = { manifest, planId ->
+                            PluginHostConfiguration.readForScope?.invoke(scope, manifest, planId).orEmpty()
+                        },
+                        isCurrent = isCurrent,
                     )
                     instance.initialize()
                     return@runCatching LoadedPlugin(record.manifest, instance)

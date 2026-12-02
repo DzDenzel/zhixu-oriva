@@ -23,35 +23,37 @@ import kotlinx.coroutines.runBlocking
 /**
  * 宿主存储桥接实现：严格绑定当前运行插件 pluginId 与账号 dataScope，写入 Room 并触发增量同步。
  */
-class RoomPluginStorageProvider(context: Context) : PluginStorageProvider {
+class RoomPluginStorageProvider(context: Context, private val boundScope: String? = null) : PluginStorageProvider {
     private val appContext = context.applicationContext
     private val records = RecordStore(appContext)
     private val sync by lazy { AppSync.get(appContext) }
 
+    private fun scopedStore(): RecordStore {
+        val current = records.currentScope()
+        check(boundScope == null || boundScope == current) { "Plugin account changed" }
+        return records.forScope(boundScope ?: current)
+    }
+
     override fun get(pluginId: String, key: String): String? = runBlocking {
-        records.getPluginRecord(pluginId, key)
+        scopedStore().getPluginRecord(pluginId, key)
     }
 
-    override fun set(pluginId: String, key: String, valueJson: String) {
-        runBlocking {
-            sync.withLocalMutation {
-                records.setPluginRecord(pluginId, key, valueJson)
-            }
+    override fun set(pluginId: String, key: String, valueJson: String) = runBlocking {
+        sync.withLocalMutation {
+            scopedStore().setPluginRecord(pluginId, key, valueJson)
+            sync.localChangesCommitted()
         }
-        sync.localChangesCommitted()
     }
 
-    override fun remove(pluginId: String, key: String) {
-        runBlocking {
-            sync.withLocalMutation {
-                records.removePluginRecord(pluginId, key)
-            }
+    override fun remove(pluginId: String, key: String) = runBlocking {
+        sync.withLocalMutation {
+            scopedStore().removePluginRecord(pluginId, key)
+            sync.localChangesCommitted()
         }
-        sync.localChangesCommitted()
     }
 
     override fun list(pluginId: String, prefix: String?): List<Pair<String, String>> = runBlocking {
-        records.listPluginRecords(pluginId, prefix)
+        scopedStore().listPluginRecords(pluginId, prefix)
     }
 }
 

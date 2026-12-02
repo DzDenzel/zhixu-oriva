@@ -287,28 +287,14 @@ fun PluginSettingsScreen(
         scope.launch {
             var message: String? = null
             try {
-                sync.withUserPluginWriteIdentity(identity) {
-                    val wasGlobalEnabled = platform.snapshot().globalEnabled
-                    platform.setPluginEnabled(
-                        id = record.manifest.id,
-                        enabled = nextEnabled,
-                        updateGlobalEnabled = nextEnabled,
-                    ) {
-                        val updated = platform.snapshot().installed.first { it.manifest.id == record.manifest.id }
-                        sync.recordUserPluginChangePersistent(
-                            pluginId = updated.manifest.id,
-                            pluginVersion = updated.manifest.version,
-                            sourceId = updated.manifest.sourceId,
-                            enabled = updated.enabled,
-                            configJson = updated.configJson,
-                            identity = identity,
-                        )
-                        val placement = formatPluginPlacementSummary(updated.manifest.contributions)
-                        message = when {
-                            nextEnabled && !wasGlobalEnabled -> "已启用 ${updated.manifest.name}（$placement · 已开启扩展总开关）"
-                            nextEnabled -> "已启用 ${updated.manifest.name}（$placement）"
-                            else -> "扩展已停用"
-                        }
+                check(snapshot.activeScope == identity.scope) { "账号已切换，请重试" }
+                val wasGlobalEnabled = platform.snapshot().globalEnabled
+                if (sync.changeInstalledPluginEnabled(platform, record.manifest.id, nextEnabled, identity, updateGlobalEnabled = nextEnabled)) {
+                    val placement = formatPluginPlacementSummary(record.manifest.contributions)
+                    message = when {
+                        nextEnabled && !wasGlobalEnabled -> "已启用 ${record.manifest.name}（$placement · 已开启扩展总开关）"
+                        nextEnabled -> "已启用 ${record.manifest.name}（$placement）"
+                        else -> "扩展已停用"
                     }
                 }
                 refreshSnapshot()
@@ -325,30 +311,11 @@ fun PluginSettingsScreen(
         scope.launch {
             installingId = entry.item.id
             val msg = try {
-                val existingConfig = platform.snapshot().installed.firstOrNull { it.manifest.id == entry.item.id }?.configJson
-                    ?: sync.userPluginConfigJson(entry.item.id)
                 val wasGlobalEnabled = platform.snapshot().globalEnabled
                 val candidates = listOf(entry) + entry.fallbackCandidates
                 val (result, succeededEntry) = withContext(Dispatchers.IO) {
-                    installWithCatalogFallbacks(candidates, existingConfig) { candidate, preservedConfig ->
-                        platform.install(
-                            entry = candidate.item.toEntry(candidate.document),
-                            customSource = candidate.customSource,
-                            enableAfterInstall = true,
-                            configJson = preservedConfig,
-                            updateGlobalEnabled = true,
-                            commitIfCurrent = { write -> sync.withUserPluginWriteIdentity(identity, write) },
-                            onInstalled = { record ->
-                                sync.recordUserPluginChangePersistent(
-                                    pluginId = record.manifest.id,
-                                    pluginVersion = record.manifest.version,
-                                    sourceId = record.manifest.sourceId,
-                                    enabled = record.enabled,
-                                    configJson = record.configJson,
-                                    identity = identity,
-                                )
-                            },
-                        )
+                    installWithCatalogFallbacks(candidates, null) { candidate, _ ->
+                        sync.installAccountPlugin(platform, candidate.item.toEntry(candidate.document), candidate.customSource, identity)
                     }
                 }
                 refreshSnapshot()
@@ -436,7 +403,7 @@ fun PluginSettingsScreen(
                     scope.launch {
                         try {
                             sync.withUserPluginWriteIdentity(identity) {
-                                platform.uninstall(manifest.id) {
+                                platform.uninstall(manifest.id, expectedScope = identity.scope) {
                                     sync.recordUserPluginChangePersistent(
                                         pluginId = manifest.id,
                                         pluginVersion = manifest.version,
@@ -1076,26 +1043,8 @@ fun PluginRepositoryScreen(sourceType: PluginSourceType, onBack: () -> Unit) {
                                     PluginSourcePolicy.validateCatalogForCustomSource(activeCustomSource, doc)
                                 }
                                 val wasGlobalEnabled = platform.snapshot().globalEnabled
-                                val existingConfig = installed?.configJson ?: sync.userPluginConfigJson(item.id)
                                 val result = withContext(Dispatchers.IO) {
-                                    platform.install(
-                                        entry = item.toEntry(doc),
-                                        customSource = activeCustomSource,
-                                        enableAfterInstall = true,
-                                        configJson = existingConfig,
-                                        updateGlobalEnabled = true,
-                                        commitIfCurrent = { write -> sync.withUserPluginWriteIdentity(identity, write) },
-                                        onInstalled = { record ->
-                                            sync.recordUserPluginChangePersistent(
-                                                pluginId = record.manifest.id,
-                                                pluginVersion = record.manifest.version,
-                                                sourceId = record.manifest.sourceId,
-                                                enabled = record.enabled,
-                                                configJson = record.configJson,
-                                                identity = identity,
-                                            )
-                                        },
-                                    )
+                                    sync.installAccountPlugin(platform, item.toEntry(doc), activeCustomSource, identity)
                                 }
                                 platformSnapshot = platform.snapshot()
                                 when (result) {
@@ -1211,7 +1160,7 @@ private fun AddCustomPluginSourceDialog(
                 showCameraSettings = false
                 showScanner = true
             }
-            RuntimePermissionOutcome.CANCELLED -> Unit
+            RuntimePermissionOutcome.CANCELLED -> { showCameraSettings = true }
             RuntimePermissionOutcome.DENIED_CAN_RETRY -> {
                 showCameraSettings = true
                 errorMessage = "未获得相机权限，可重试扫码或直接粘贴目录地址"

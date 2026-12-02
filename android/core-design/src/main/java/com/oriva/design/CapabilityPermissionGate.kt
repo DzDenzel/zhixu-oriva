@@ -8,6 +8,15 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.oriva.app.security.Capability
@@ -25,6 +34,7 @@ class CapabilityPermissionGate internal constructor(val access: CapabilityAccess
     private var nextRequestId = 1L
     internal var pending by mutableStateOf<PendingCapabilityRequest?>(null)
     internal var activeSettings: PendingCapabilityRequest? = null
+    internal var recovery by mutableStateOf<PendingCapabilityRequest?>(null)
     internal var activeRuntime: PendingCapabilityRequest? = null
     internal var saveMissing by mutableStateOf<Set<Capability>>(emptySet())
     internal var saveAction: () -> Unit = {}
@@ -38,6 +48,7 @@ class CapabilityPermissionGate internal constructor(val access: CapabilityAccess
             result(false)
             return
         }
+        recovery = null
         pending = PendingCapabilityRequest(nextRequestId++, capability, result)
     }
 
@@ -46,7 +57,8 @@ class CapabilityPermissionGate internal constructor(val access: CapabilityAccess
         if (current.id != expectedId) return
         activeSettings = null
         access.refresh()
-        current.callback(access.check(current.capability))
+        val granted = finishPermissionSettings({ access.check(current.capability) }, current.callback)
+        if (granted && recovery?.id == current.id) recovery = null
     }
 
     internal fun completeRuntime(expectedId: Long) {
@@ -164,12 +176,32 @@ fun rememberCapabilityPermissionGate(): CapabilityPermissionGate {
 
     val runtime = rememberRuntimePermissionRequester("capability-gate") { outcome ->
         val active = gate.activeRuntime ?: return@rememberRuntimePermissionRequester
-        if (outcome == RuntimePermissionOutcome.PERMANENTLY_DENIED_OPEN_SETTINGS) {
-            gate.activeRuntime = null
-            openSettings(active)
-        } else {
-            gate.completeRuntime(active.id)
+        when (outcome.recovery()) {
+            RuntimePermissionRecovery.NONE -> gate.completeRuntime(active.id)
+            RuntimePermissionRecovery.OFFER_SETTINGS -> {
+                gate.recovery = active
+                gate.completeRuntime(active.id)
+            }
+            RuntimePermissionRecovery.OPEN_AND_OFFER_SETTINGS -> {
+                gate.recovery = active
+                gate.activeRuntime = null
+                openSettings(active)
+            }
         }
+    }
+
+    val grants by gate.access.state.collectAsState()
+    gate.recovery?.takeUnless { grants[it.capability] == true }?.let { request ->
+        PermissionRecoveryNotice(
+            title = request.capability.title,
+            onRetry = { gate.request(request.capability, request.callback) },
+            onSettings = {
+                if (gate.activeSettings == null && gate.activeRuntime == null) {
+                    openSettings(request)
+                }
+            },
+            onDismiss = { gate.recovery = null },
+        )
     }
 
     DisposableEffect(gate, activity) {
@@ -202,6 +234,32 @@ fun rememberCapabilityPermissionGate(): CapabilityPermissionGate {
         )
     }
     return gate
+}
+
+@Composable
+internal fun PermissionRecoveryNotice(
+    title: String,
+    onRetry: () -> Unit,
+    onSettings: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Popup(
+        alignment = Alignment.BottomCenter,
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = false, dismissOnClickOutside = false),
+    ) {
+        Snackbar(
+            modifier = Modifier.padding(16.dp),
+            actionOnNewLine = true,
+            action = { TextButton(onClick = onSettings) { Text("打开系统设置") } },
+            dismissAction = {
+                androidx.compose.foundation.layout.Row {
+                    TextButton(onClick = onRetry) { Text("重试") }
+                    TextButton(onClick = onDismiss) { Text("关闭") }
+                }
+            },
+        ) { Text("尚未允许$title，可重试或在系统设置中开启") }
+    }
 }
 
 private tailrec fun Context.permissionActivity(): Activity? = when (this) {

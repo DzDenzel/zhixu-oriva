@@ -47,7 +47,8 @@ import com.oriva.design.InkHue
 import com.oriva.design.InkText
 import com.oriva.design.InkTone
 import com.oriva.design.PageAtmosphere
-import com.oriva.design.RuntimePermissionOutcome
+import com.oriva.design.RuntimePermissionRecovery
+import com.oriva.design.recovery
 import com.oriva.design.SettingsDivider
 import com.oriva.design.SettingsGroup
 import com.oriva.design.SettingsHero
@@ -105,43 +106,54 @@ fun ReminderGuideScreen(
             fallback = com.oriva.app.security.PermissionIntent.appDetails(context),
         )
     }
+    val calendarPermissions = listOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
+    var calendarRecovery by remember { mutableStateOf(false) }
+    var notificationRecovery by remember { mutableStateOf(false) }
+    val appSettings = com.oriva.app.security.PermissionIntent.appDetails(context)
+    val notificationSettings = com.oriva.app.security.PermissionIntent.forKind(
+        context, com.oriva.app.security.PermissionKind.NOTIFICATIONS,
+    )
+    val calendarSettings = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+    ) {
+        if (calendarPermissions.all { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }) {
+            calendarRecovery = false
+            applyCalendar(true)
+        } else {
+            refresh()
+        }
+    }
+    fun openCalendarSettings() {
+        if (runCatching { calendarSettings.launch(appSettings) }.isFailure) launchSettingsIntent(appSettings)
+    }
     val calendarRequester = rememberRuntimePermissionRequester("CALENDAR_FALLBACK") { outcome ->
-        when (outcome) {
-            RuntimePermissionOutcome.GRANTED -> applyCalendar(true)
-            RuntimePermissionOutcome.CANCELLED -> {
-                calendarNote = null
+        val recovery = outcome.recovery()
+        calendarRecovery = recovery != RuntimePermissionRecovery.NONE
+        when (recovery) {
+            RuntimePermissionRecovery.NONE -> applyCalendar(true)
+            RuntimePermissionRecovery.OFFER_SETTINGS -> {
+                calendarNote = "日历权限尚未开启，日历兜底保持关闭"
                 refresh()
             }
-            RuntimePermissionOutcome.DENIED_CAN_RETRY -> {
-                calendarNote = "未允许日历权限，日历兜底保持关闭；可再次点击允许"
-            }
-            RuntimePermissionOutcome.PERMANENTLY_DENIED_OPEN_SETTINGS -> {
-                calendarNote = "日历权限已被系统关闭，请在应用权限设置中开启日历读写"
-                launchSettingsIntent(com.oriva.app.security.PermissionIntent.appDetails(context))
+            RuntimePermissionRecovery.OPEN_AND_OFFER_SETTINGS -> {
+                calendarNote = "日历权限尚未开启，可在系统设置中允许读写日历"
+                openCalendarSettings()
             }
         }
     }
-    val notificationRequester = rememberRuntimePermissionRequester(com.oriva.app.security.Capability.NOTIFICATIONS.name) { outcome ->
-        when (outcome) {
-            RuntimePermissionOutcome.PERMANENTLY_DENIED_OPEN_SETTINGS -> {
-                launchSettingsIntent(
-                    com.oriva.app.security.PermissionIntent.forKind(
-                        context,
-                        com.oriva.app.security.PermissionKind.NOTIFICATIONS,
-                    ),
-                )
-            }
-            else -> refresh()
-        }
+    val notificationRequester = rememberRuntimePermissionRequester("NOTIFICATIONS") { outcome ->
+        val recovery = outcome.recovery()
+        notificationRecovery = recovery != RuntimePermissionRecovery.NONE
+        if (recovery == RuntimePermissionRecovery.OPEN_AND_OFFER_SETTINGS) launchSettingsIntent(notificationSettings)
+        refresh()
     }
     fun requestCalendar(on: Boolean) {
-        if (!on) return applyCalendar(false)
-        val needed = listOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
-        if (needed.all { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }) {
-            applyCalendar(true)
-            return
+        if (!on) {
+            calendarRecovery = false
+            applyCalendar(false)
+        } else {
+            calendarRequester.request(calendarPermissions)
         }
-        calendarRequester.request(needed)
     }
     fun open(key: ReadinessKey, intent: Intent?) {
         if (key == ReadinessKey.PUNCTUAL_START) {
@@ -189,7 +201,8 @@ fun ReminderGuideScreen(
                 }
             }
             if (model.calendarFirst) item {
-                CalendarGroup(model.calendarOn, calendarBusy, calendarNote, model.calendarRecommendation, ::requestCalendar)
+                CalendarGroup(model.calendarOn, calendarBusy, calendarNote, model.calendarRecommendation,
+                    if (calendarRecovery) ::openCalendarSettings else null, ::requestCalendar)
             }
             item {
                 SettingsGroup {
@@ -207,10 +220,18 @@ fun ReminderGuideScreen(
                                 }
                             },
                         )
+                        if (row.key == ReadinessKey.NOTIFICATIONS && notificationRecovery && Build.VERSION.SDK_INT >= 33 &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            TextButton(onClick = { launchSettingsIntent(notificationSettings) }) { Text("打开系统设置") }
+                        }
                     }
                 }
             }
-            if (!model.calendarFirst) item { CalendarGroup(model.calendarOn, calendarBusy, calendarNote, null, ::requestCalendar) }
+            if (!model.calendarFirst) item {
+                CalendarGroup(model.calendarOn, calendarBusy, calendarNote, null,
+                    if (calendarRecovery) ::openCalendarSettings else null, ::requestCalendar)
+            }
             if (model.verdict != ReminderGuideVerdict.NEEDS_ACTION) item {
                 Button(onClick = onBack, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(20.dp)) { Text("完成") }
             }
@@ -219,7 +240,14 @@ fun ReminderGuideScreen(
 }
 
 @Composable
-private fun CalendarGroup(on: Boolean, busy: Boolean, note: String?, recommendation: String?, onChange: (Boolean) -> Unit) {
+private fun CalendarGroup(
+    on: Boolean,
+    busy: Boolean,
+    note: String?,
+    recommendation: String?,
+    onSettings: (() -> Unit)?,
+    onChange: (Boolean) -> Unit,
+) {
     SettingsGroup {
         recommendation?.let {
             Text(it, Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp), style = InkText.caption,
@@ -228,5 +256,6 @@ private fun CalendarGroup(on: Boolean, busy: Boolean, note: String?, recommendat
         SettingsSwitchItem(readinessTitle(ReadinessKey.CALENDAR_FALLBACK), readinessHint(ReadinessKey.CALENDAR_FALLBACK),
             checked = on, enabled = !busy, onCheckedChange = onChange)
         note?.let { Text(it, Modifier.padding(horizontal = 14.dp, vertical = 8.dp), style = InkText.caption, color = InkTone.soft) }
+        if (onSettings != null) TextButton(onClick = onSettings) { Text("打开系统设置") }
     }
 }

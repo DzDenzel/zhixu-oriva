@@ -319,67 +319,9 @@ private fun AppContent(
     }
     LaunchedEffect(splashVisible) {
         if (splashVisible) return@LaunchedEffect
-        // Allow a draw after the final tree commits; plugin I/O and cold sync
-        // should not compete with the brand fade or its first revealed frame.
         androidx.compose.runtime.withFrameNanos { }
         androidx.compose.runtime.withFrameNanos { }
         android.util.Log.i("OrivaSplash", "startup-effects-after-frame-boundary presented=unverified")
-        // UI contributions must load even when no system service has been granted.
-        // Keep signature verification and Dex I/O off the first-frame/main-thread path.
-        withContext(Dispatchers.IO) {
-            com.oriva.plugin.PluginHostQueries.provider = CachedPluginQueries(context)
-            com.oriva.plugin.PluginHostStorage.provider = RoomPluginStorageProvider(context)
-            sync.onUserPluginsPulled = { expectedScope, list ->
-                val identity = sync.captureUserPluginWriteIdentity()
-                if (identity.scope == expectedScope) {
-                    PluginSyncBridge.reconcilePulledUserPlugins(
-                        context = context,
-                        effectivePlugins = list,
-                        commitIfCurrent = { row, write -> sync.withUserPluginReconciliation(row, identity, write) },
-                    )
-                }
-            }
-            sync.onPluginRecordsPulled = { PluginSyncBridge.onPluginRecordsSynced() }
-            val configuration = com.oriva.plugin.PluginConfigurationStore(context)
-            configuration.registerLegacyOwner(com.oriva.app.api.TokenStore.legacyOwnerScope(context.orivaPreferences.data.first()))
-            com.oriva.plugin.PluginHostConfiguration.readInstallConfig = { manifest ->
-                com.oriva.plugin.PluginPlatform.get(context).snapshot().installed
-                    .firstOrNull { it.manifest.id == manifest.id }?.configJson
-            }
-            com.oriva.plugin.PluginHostConfiguration.read = { manifest, planId ->
-                val defaults = com.oriva.plugin.parseInstallConfigDefaults(
-                    com.oriva.plugin.PluginHostConfiguration.readInstallConfig(manifest)
-                )
-                configuration.values(
-                    com.oriva.app.api.TokenStore.state.value.dataScope,
-                    planId,
-                    manifest.id,
-                    manifest.contributions.filterIsInstance<com.oriva.plugin.PluginContribution.FormSection>().flatMap { it.fields },
-                    defaults = defaults,
-                )
-            }
-            try {
-                val startupIdentity = sync.captureUserPluginWriteIdentity()
-                val startup = sync.effectiveUserPluginsSnapshot()
-                if (startup.scope == startupIdentity.scope) {
-                    PluginSyncBridge.reconcilePulledUserPlugins(
-                        context = context,
-                        effectivePlugins = startup.plugins.filterNot { it.pluginId in startup.pendingIds },
-                        commitIfCurrent = { row, write -> sync.withUserPluginReconciliation(row, startupIdentity, write) },
-                    )
-                }
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                android.util.Log.w("OrivaPlugin", "Startup plugin reconciliation failed", error)
-            }
-        }
-    }
-
-    LaunchedEffect(splashVisible) {
-        if (splashVisible) return@LaunchedEffect
-        androidx.compose.runtime.withFrameNanos { }
-        androidx.compose.runtime.withFrameNanos { }
         sync.coordinator.coldStart()
         sync.withLocalMutation { ExecutionService.reconcile(context) }
     }

@@ -178,15 +178,28 @@ class AppSync private constructor(context: Context) {
         }
     }
 
-    suspend fun userPlugin(pluginId: String): UserPluginEntity? {
+    suspend fun withUserPluginAccountProjection(
+        scope: String,
+        applyProjection: (EffectiveUserPluginsSnapshot) -> Unit,
+    ) {
         pluginWriteQueue.awaitIdle()
-        return records.userPlugin(pluginId)
+        localIdentityLock.withLock {
+            if (records.currentScope() == scope) {
+                records.forScope(scope).withEffectiveUserPluginsSnapshot(applyProjection)
+            }
+        }
     }
 
-    suspend fun userPluginConfigJson(pluginId: String): String? {
+    suspend fun userPlugin(pluginId: String, identity: UserPluginWriteIdentity = captureUserPluginWriteIdentity()): UserPluginEntity? {
         pluginWriteQueue.awaitIdle()
-        return records.userPlugin(pluginId)?.configJson
+        return localIdentityLock.withLock {
+            checkPluginWriteIdentity(identity)
+            records.forScope(identity.scope).userPlugin(pluginId)
+        }
     }
+
+    suspend fun userPluginConfigJson(pluginId: String, identity: UserPluginWriteIdentity): String? =
+        userPlugin(pluginId, identity)?.configJson
 
     @ConsistentCopyVisibility
     data class UserPluginWriteIdentity internal constructor(
@@ -377,13 +390,27 @@ class AppSync private constructor(context: Context) {
     suspend fun <T> withSessionChange(block: suspend () -> T): T = sessionLock.withLock {
         pluginWriteQueue.awaitIdle()
         localIdentityLock.withLock {
+            val previousIdentity = captureUserPluginWriteIdentity()
+            val previousScope = previousIdentity.scope
             identityGeneration.incrementAndGet()
             val previousConnection = ConnectionStore.state.value
             try {
                 block()
             } finally {
                 identityGeneration.incrementAndGet()
-                failedPluginWrites.clear()
+                // A scope round trip rebuilds the appearance from durable Room state.
+                if (records.currentScope() != previousScope) {
+                    failedPluginWrites.clear()
+                    pluginWriteErrorState.value = null
+                } else {
+                    val retained = failedPluginWrites.remove(previousIdentity)
+                    if (retained != null) {
+                        failedPluginWrites[captureUserPluginWriteIdentity()] = retained
+                    } else {
+                        failedPluginWrites.clear()
+                        pluginWriteErrorState.value = null
+                    }
+                }
                 if (ConnectionStore.state.value.config == null || ConnectionStore.state.value != previousConnection) coordinator.clearError()
             }
         }

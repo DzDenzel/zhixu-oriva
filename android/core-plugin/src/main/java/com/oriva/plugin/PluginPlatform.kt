@@ -36,7 +36,7 @@ object PluginTrustAnchors {
 /** Process-wide façade shared by settings UI and the single host accessibility service. */
 class PluginPlatform private constructor(context: Context) {
     private val appContext = context.applicationContext
-    private val stateStore = PluginStateStore(appContext)
+    internal val stateStore = PluginStateStore(appContext)
     private val sourceStore = PluginSourceStore(appContext)
     private val currentSnapshot = MutableStateFlow(stateStore.snapshot())
     val snapshots = currentSnapshot.asStateFlow()
@@ -56,6 +56,8 @@ class PluginPlatform private constructor(context: Context) {
     private val intentEpochs = mutableMapOf<String, Long>()
     private val activeLocalInstalls = mutableMapOf<String, Long>()
     private var globalSwitchEpoch = 0L
+    private var intentSequence = 0L
+    private var scopeEpoch = 0L
     private val installer = PluginInstaller(
         downloader = HttpPluginDownloader(),
         verifier = verifier,
@@ -64,9 +66,9 @@ class PluginPlatform private constructor(context: Context) {
     )
 
     private fun bumpIntentEpoch(id: String): Long =
-        ((intentEpochs[id] ?: 0L) + 1L).also { intentEpochs[id] = it }
+        (++intentSequence).also { intentEpochs[id] = it }
 
-    fun intentEpoch(id: String): Long = synchronized(reloadLock) { intentEpochs[id] ?: 0L }
+    fun intentEpoch(id: String): Long = synchronized(reloadLock) { intentEpochs[id] ?: scopeEpoch }
 
     fun canReconcile(id: String, expectedIntentEpoch: Long): Boolean = synchronized(reloadLock) {
         intentEpoch(id) == expectedIntentEpoch && id !in activeLocalInstalls
@@ -78,7 +80,7 @@ class PluginPlatform private constructor(context: Context) {
                 val generation = revision.get()
                 val errors = mutableListOf<Pair<InstalledPluginRecord, String?>>()
                 val plugins = try {
-                    loader.loadEffective { record, error -> errors += record to error }
+                    loader.loadEffective(isCurrent = { generation == revision.get() }) { record, error -> errors += record to error }
                 } catch (error: Exception) {
                     android.util.Log.w("OrivaPlugin", "Plugin reload failed", error)
                     emptyList()
@@ -97,7 +99,34 @@ class PluginPlatform private constructor(context: Context) {
         reload()
     }
 
+    fun setActiveScope(scope: String) = synchronized(reloadLock) {
+        if (stateStore.snapshot().activeScope != scope) {
+            scopeEpoch = ++intentSequence
+            intentEpochs.clear()
+            activeLocalInstalls.clear()
+            stateStore.switchScope(scope)
+            reload()
+        }
+    }
+
+    fun accountProjectionEpoch(scope: String): Long? = synchronized(reloadLock) {
+        scopeEpoch.takeIf { stateStore.snapshot().activeScope == scope }
+    }
+
+    fun projectAccount(scope: String, expectedEpoch: Long, states: Map<String, PluginAccountState>) =
+        synchronized(reloadLock) {
+            if (scopeEpoch == expectedEpoch && stateStore.snapshot().activeScope == scope) {
+                if (stateStore.needsMigration()) stateStore.migrateLegacyArtifacts()
+                if (stateStore.projectAccount(scope, states)) reload()
+            }
+        }
+
+    fun readInstallConfig(scope: String, id: String): String? = stateStore.configForScope(scope, id)
+
     fun snapshot(): PluginPlatformSnapshot = stateStore.snapshot()
+
+    private fun matchesScope(expected: String?): Boolean =
+        expected == null || stateStore.snapshot().activeScope == expected
 
     fun installedPlugin(id: String): InstalledPluginRecord? = stateStore.record(id)
 
@@ -142,6 +171,7 @@ class PluginPlatform private constructor(context: Context) {
         configJson: String? = null,
         updateGlobalEnabled: Boolean = false,
         expectedIntentEpoch: Long? = null,
+        expectedScope: String? = null,
         commitIfCurrent: suspend (() -> Unit) -> Unit = { it() },
         onInstalled: (InstalledPluginRecord) -> Unit = {},
     ): PluginInstallResult {
@@ -152,7 +182,10 @@ class PluginPlatform private constructor(context: Context) {
             epoch to globalSwitchEpoch
         }
         val stale = PluginInstallResult.Failed("本地插件状态已更新，请重试")
-        if (!localInstall && !canReconcile(pluginId, epoch)) return stale
+        if (!stateStore.snapshot().accountReady || !localInstall && !canReconcile(pluginId, epoch)) {
+            if (localInstall) synchronized(reloadLock) { activeLocalInstalls.remove(pluginId, epoch) }
+            return stale
+        }
         val effectiveSafeMode = stateStore.snapshot().safeMode &&
             (customSource != null || entry.manifest.sourceId !in PluginTrustAnchors.fingerprintsBySource)
         try {
@@ -161,7 +194,7 @@ class PluginPlatform private constructor(context: Context) {
                 commitIfCurrent {
                     synchronized(reloadLock) {
                         val current = if (localInstall) intentEpoch(pluginId) == epoch else canReconcile(pluginId, epoch)
-                        if (current) {
+                        if (current && matchesScope(expectedScope)) {
                             val result = persist()
                             val record = InstalledPluginRecord(
                                 manifest = result.manifest,
@@ -169,7 +202,7 @@ class PluginPlatform private constructor(context: Context) {
                                 sha256 = result.sha256,
                                 signerFingerprint = result.signerFingerprint,
                                 enabled = enableAfterInstall,
-                                configJson = if (localInstall) configJson ?: stateStore.record(pluginId)?.configJson else configJson,
+                                configJson = configJson,
                             )
                             stateStore.save(record)
                             if (localInstall) bumpIntentEpoch(pluginId)
@@ -196,8 +229,10 @@ class PluginPlatform private constructor(context: Context) {
         enabled: Boolean,
         updateGlobalEnabled: Boolean = false,
         expectedIntentEpoch: Long? = null,
+        expectedScope: String? = null,
         onCommitted: () -> Unit = {},
     ): Boolean = synchronized(reloadLock) {
+        if (!matchesScope(expectedScope)) return@synchronized false
         if (expectedIntentEpoch == null) bumpIntentEpoch(id)
         if (expectedIntentEpoch != null && !canReconcile(id, expectedIntentEpoch)) return@synchronized false
         if (!stateStore.setEnabled(id, enabled)) return@synchronized false
@@ -214,8 +249,10 @@ class PluginPlatform private constructor(context: Context) {
         id: String,
         configJson: String?,
         expectedIntentEpoch: Long? = null,
+        expectedScope: String? = null,
         onCommitted: () -> Unit = {},
     ): Boolean = synchronized(reloadLock) {
+        if (!matchesScope(expectedScope)) return@synchronized false
         if (expectedIntentEpoch == null) bumpIntentEpoch(id)
         if (expectedIntentEpoch != null && !canReconcile(id, expectedIntentEpoch)) return@synchronized false
         stateStore.setConfigJson(id, configJson).also { changed -> if (changed) { onCommitted(); reload() } }
@@ -225,7 +262,9 @@ class PluginPlatform private constructor(context: Context) {
         id: String,
         message: String,
         expectedIntentEpoch: Long? = null,
+        expectedScope: String? = null,
     ) = synchronized(reloadLock) {
+        if (!matchesScope(expectedScope)) return@synchronized
         if (expectedIntentEpoch != null && !canReconcile(id, expectedIntentEpoch)) return@synchronized
         if (stateStore.record(id) != null) {
             stateStore.setError(id, message)
@@ -244,8 +283,10 @@ class PluginPlatform private constructor(context: Context) {
     fun uninstall(
         id: String,
         expectedIntentEpoch: Long? = null,
+        expectedScope: String? = null,
         onCommitted: () -> Unit = {},
     ): Boolean = synchronized(reloadLock) {
+        if (!matchesScope(expectedScope)) return@synchronized false
         if (expectedIntentEpoch == null) bumpIntentEpoch(id)
         if (expectedIntentEpoch != null && !canReconcile(id, expectedIntentEpoch)) return@synchronized false
         stateStore.uninstall(id).also { changed -> if (changed) { onCommitted(); reload() } }

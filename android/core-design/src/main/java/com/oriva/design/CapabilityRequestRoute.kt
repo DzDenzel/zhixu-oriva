@@ -7,6 +7,20 @@ enum class RuntimePermissionOutcome {
     PERMANENTLY_DENIED_OPEN_SETTINGS,
 }
 
+enum class RuntimePermissionRecovery {
+    NONE, OFFER_SETTINGS, OPEN_AND_OFFER_SETTINGS,
+}
+
+fun RuntimePermissionOutcome.recovery(): RuntimePermissionRecovery = when (this) {
+    RuntimePermissionOutcome.GRANTED -> RuntimePermissionRecovery.NONE
+    RuntimePermissionOutcome.CANCELLED, RuntimePermissionOutcome.DENIED_CAN_RETRY -> RuntimePermissionRecovery.OFFER_SETTINGS
+    RuntimePermissionOutcome.PERMANENTLY_DENIED_OPEN_SETTINGS -> RuntimePermissionRecovery.OPEN_AND_OFFER_SETTINGS
+}
+
+/** Activity result codes do not report whether the user granted a permission in Settings. */
+internal fun finishPermissionSettings(grantedNow: () -> Boolean, onResult: (Boolean) -> Unit): Boolean =
+    grantedNow().also(onResult)
+
 internal enum class CapabilityRequestRoute { SYSTEM_DIALOG, SYSTEM_SETTINGS }
 
 /**

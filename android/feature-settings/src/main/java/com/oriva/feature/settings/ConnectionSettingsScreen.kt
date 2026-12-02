@@ -222,7 +222,7 @@ fun ConnectionSettingsScreen(
                 showCameraSettings = false
                 showScanner = true
             }
-            RuntimePermissionOutcome.CANCELLED -> Unit
+            RuntimePermissionOutcome.CANCELLED -> { showCameraSettings = true }
             RuntimePermissionOutcome.DENIED_CAN_RETRY -> {
                 showCameraSettings = true
                 message = "未获得相机权限，可重试扫码、从相册识码或直接输入服务器地址"

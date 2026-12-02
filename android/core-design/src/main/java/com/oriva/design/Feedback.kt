@@ -159,11 +159,28 @@ fun rememberPluginPermissionPrompt(): PluginPermissionPrompt {
     var activeRuntime by remember(context) {
         mutableStateOf<Pair<PluginManifest, PluginContribution.CapabilityRequest>?>(null)
     }
+    var recovery by remember(context) {
+        mutableStateOf<Pair<PluginManifest, PluginContribution.CapabilityRequest>?>(null)
+    }
     val runtime = rememberRuntimePermissionRequester("plugin-permission") { outcome ->
         val (manifest, request) = activeRuntime ?: return@rememberRuntimePermissionRequester
         activeRuntime = null
-        if (outcome == RuntimePermissionOutcome.PERMANENTLY_DENIED_OPEN_SETTINGS) {
+        val route = outcome.recovery()
+        recovery = if (route != RuntimePermissionRecovery.NONE) manifest to request else null
+        if (route == RuntimePermissionRecovery.OPEN_AND_OFFER_SETTINGS) {
             requestPluginPermission(context, manifest, request)
+        }
+    }
+
+    recovery?.let { (manifest, request) ->
+        val granted = rememberPermissionPresentation().granted
+        if (request.capabilityId !in granted) {
+            PermissionRecoveryNotice(
+                title = if (request.capabilityId == PluginCapability.LOCATION) "定位权限" else "通知权限",
+                onRetry = { recovery = null; prompt.request(manifest, request) },
+                onSettings = { requestPluginPermission(context, manifest, request) },
+                onDismiss = { recovery = null },
+            )
         }
     }
 

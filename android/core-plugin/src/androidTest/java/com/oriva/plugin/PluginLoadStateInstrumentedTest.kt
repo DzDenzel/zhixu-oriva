@@ -12,6 +12,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PluginLoadStateInstrumentedTest {
+    private fun activePlatform(context: android.content.Context): PluginPlatform {
+        val platform = PluginPlatform.get(context)
+        val scope = "plugin-test"
+        platform.setActiveScope(scope)
+        platform.projectAccount(scope, checkNotNull(platform.accountProjectionEpoch(scope)), emptyMap())
+        return platform
+    }
+
     @Test fun disablingWhileLoadIsPendingCannotPublishTheOldFailure() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
@@ -26,13 +34,13 @@ class PluginLoadStateInstrumentedTest {
         }
         val file = java.io.File(context.filesDir, "late-load-fixture.pljs")
         instrumentation.context.assets.open("late-load-fixture.pljs").use { input -> file.outputStream().use { input.copyTo(it) } }
-        val store = PluginStateStore(context)
+        val platform = activePlatform(context)
+        val store = platform.stateStore
         val initial = store.snapshot()
         val id = "late-load-fixture"
         val manifest = PluginManifest(id, "Late load", "1", 2, "main", "official", PluginSourceType.OFFICIAL,
             requiredCapabilities = setOf(PluginCapability.QUERY_PLAN), type = PluginType.JS)
         val hash = java.security.MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { "%02x".format(it) }
-        val platform = PluginPlatform.get(context)
         try {
             store.save(InstalledPluginRecord(manifest, file.path, hash, "", enabled = true))
             platform.setGlobalEnabled(true)
@@ -52,19 +60,19 @@ class PluginLoadStateInstrumentedTest {
     @Test fun failedBackgroundLoadPublishesItsPersistentFactWithoutPageResume() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         check(context.packageName == "com.oriva.core.plugin.test")
-        val store = PluginStateStore(context)
+        val platform = activePlatform(context)
+        val store = platform.stateStore
         val initial = store.snapshot()
         val id = "missing-load-fixture"
         val manifest = PluginManifest(id, "Missing", "1", 2, "main", "official", PluginSourceType.OFFICIAL, type = PluginType.JS)
         try {
             store.save(InstalledPluginRecord(manifest, java.io.File(context.filesDir, "does-not-exist.pljs").path, "", "", enabled = true))
-            val platform = PluginPlatform.get(context)
             platform.setGlobalEnabled(true)
             val failed = withTimeout(5000) { platform.snapshots.first { it.installed.any { row -> row.manifest.id == id && row.lastError != null } } }
             assertTrue(failed.installed.first { it.manifest.id == id }.lastError!!.contains("missing", ignoreCase = true))
         } finally {
             store.uninstall(id)
-            PluginPlatform.get(context).setGlobalEnabled(initial.globalEnabled)
+            platform.setGlobalEnabled(initial.globalEnabled)
         }
     }
 
@@ -100,8 +108,8 @@ class PluginLoadStateInstrumentedTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         check(context.packageName == "com.oriva.core.plugin.test")
-        val platform = PluginPlatform.get(context)
-        val store = PluginStateStore(context)
+        val platform = activePlatform(context)
+        val store = platform.stateStore
         val initial = platform.snapshot()
         val previousTransport = PluginPublicTransport.get
         val previousQueries = PluginHostQueries.provider
@@ -155,7 +163,7 @@ class PluginLoadStateInstrumentedTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         check(context.packageName == "com.oriva.core.plugin.test")
-        val platform = PluginPlatform.get(context)
+        val platform = activePlatform(context)
         val initial = platform.snapshot()
         val previousTransport = PluginPublicTransport.get
         val bytes = instrumentation.context.assets.open("late-load-fixture.pljs").use { it.readBytes() }
