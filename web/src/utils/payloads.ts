@@ -352,9 +352,9 @@ export function emptyScheduleForm(): ScheduleFormState {
     title: '',
     startDate: today,
     endDate: today,
-    allDay: false,
-    startTime: '14:00',
-    endTime: '15:00',
+    allDay: true,
+    startTime: '09:00',
+    endTime: '10:00',
     location: '',
     locationLat: null,
     locationLon: null,
@@ -633,6 +633,31 @@ export function withScheduleField<K extends keyof ScheduleFormState>(
     }
   }
   return nextForm;
+}
+
+/**
+ * 单日模式选日：一次选择同步更新 startDate 与 endDate，同时维护 1409 冲突脏标记。
+ */
+export function withScheduleSingleDate(
+  form: ScheduleFormState,
+  isoDate: string,
+): ScheduleFormState {
+  const afterStart = withScheduleField(form, 'startDate', isoDate, 'startDate');
+  return withScheduleField(afterStart, 'endDate', isoDate, 'endDate');
+}
+
+/**
+ * 跨天范围选日：自动保证 endDate >= startDate，不残留过期旧值，同时维护脏标记。
+ */
+export function withScheduleDateRange(
+  form: ScheduleFormState,
+  startDate: string,
+  endDate: string,
+): ScheduleFormState {
+  const safeStart = startDate || form.startDate;
+  const safeEnd = endDate && endDate >= safeStart ? endDate : safeStart;
+  const afterStart = withScheduleField(form, 'startDate', safeStart, 'startDate');
+  return withScheduleField(afterStart, 'endDate', safeEnd, 'endDate');
 }
 
 /**

@@ -3,9 +3,11 @@ import { DeleteDialog } from '../components/Dialog';
 import type { ApiClient } from '../api/client';
 import { ApiError, StaleSessionError } from '../api/client';
 import { ConflictModal, type ConflictFieldRow } from '../components/ConflictModal';
+import { InkDatePicker } from '../components/InkDatePicker';
 import type { JournalItem, JournalUpsertPayload } from '../types';
 import { buildSafeJournalMarkdown, triggerTextDownload } from '../utils/export';
 import { todayIsoDate } from '../utils/format';
+import { formatLunarTriggerHint } from '../utils/lunarCalendar';
 
 export interface JournalPageProps {
   api: ApiClient;
@@ -265,18 +267,13 @@ export function JournalPage({ api, onNotify }: JournalPageProps) {
 
         <form class="stack-md" onSubmit={(evt) => void handleSubmit(evt)}>
           <div class="grid-3">
-            <label class="field">
-              <span class="field-label">记录日期</span>
-              <input
-                type="date"
-                class="input"
-                required
-                value={form.entryDate}
-                onInput={(evt) =>
-                  setForm({ ...form, entryDate: (evt.currentTarget as HTMLInputElement).value })
-                }
-              />
-            </label>
+            <InkDatePicker
+              mode="single"
+              id="journal-entry-date"
+              label="记录日期"
+              value={form.entryDate}
+              onChange={(picked) => setForm({ ...form, entryDate: picked })}
+            />
             <label class="field">
               <span class="field-label">心情</span>
               <select class="input" value={form.mood} onChange={(event) =>
@@ -325,25 +322,20 @@ export function JournalPage({ api, onNotify }: JournalPageProps) {
       </section>}
 
       <section class="paper-card-sunk stack-sm">
-        <div class="grid-4">
-          <label class="field">
-            <span class="field-label">起始日期</span>
-            <input
-              type="date"
-              class="input"
-              value={fromDate}
-              onInput={(evt) => setFromDate((evt.currentTarget as HTMLInputElement).value)}
-            />
-          </label>
-          <label class="field">
-            <span class="field-label">截止日期</span>
-            <input
-              type="date"
-              class="input"
-              value={toDate}
-              onInput={(evt) => setToDate((evt.currentTarget as HTMLInputElement).value)}
-            />
-          </label>
+        <div class="grid-3">
+          <InkDatePicker
+            mode="range"
+            id="journal-filter-range"
+            label="日期范围"
+            allowClear
+            placeholder="全部日期"
+            startDate={fromDate}
+            endDate={toDate}
+            onRangeChange={(start, end) => {
+              setFromDate(start);
+              setToDate(end);
+            }}
+          />
           <label class="field">
             <span class="field-label">心情筛选</span>
             <select class="input" value={moodFilter} onChange={(event) => setMoodFilter(event.currentTarget.value)}>
@@ -387,6 +379,9 @@ export function JournalPage({ api, onNotify }: JournalPageProps) {
               <div class="row-between">
                 <div class="row-wrap">
                   <strong class="numeral">{item.entryDate}</strong>
+                  {formatLunarTriggerHint(item.entryDate) && (
+                    <span class="faint">{formatLunarTriggerHint(item.entryDate)}</span>
+                  )}
                   {item.mood && <span class="tag tag-jade">{item.mood}</span>}
                   {(item.tags ?? []).map((t) => (
                     <span key={t} class="tag">

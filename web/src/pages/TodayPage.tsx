@@ -20,6 +20,7 @@ import {
 } from '../utils/format';
 import { navigateTo } from '../utils/router';
 import { PluginSlot } from '../plugins/PluginSlot';
+import { formatTodayLunarSummary, getChineseCalendarDay } from '../utils/lunarCalendar';
 
 export interface TodayPageProps {
   api: ApiClient;
@@ -124,6 +125,7 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
 
   const unlockCount = summaryMatchesToday ? (todaySummary?.unlockCount ?? 0) : 0;
   const hasStats = evaluatedPlans.length > 0 || unlockCount > 0;
+  const todayLunar = getChineseCalendarDay(todayDate);
 
   return (
     <div class="today-page stack-lg">
@@ -131,6 +133,24 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
         <div class="today-masthead-copy">
           <p class="eyebrow">
             {formatFullChineseDate(todayDate)}
+            {todayLunar && (
+              <>
+                <span class="today-lunar-sep" aria-hidden="true">·</span>
+                <span class="today-lunar-text">{formatTodayLunarSummary(todayLunar)}</span>
+                {todayLunar.badge === 'holiday' && (
+                  <>
+                    {' '}
+                    <span class="ink-cal-inline-badge is-holiday">休</span>
+                  </>
+                )}
+                {todayLunar.badge === 'workday' && (
+                  <>
+                    {' '}
+                    <span class="ink-cal-inline-badge is-workday">班</span>
+                  </>
+                )}
+              </>
+            )}
             {me?.instanceLabel ? ` · ${me.instanceLabel}` : ''}
           </p>
           <h1 class="today-greeting">{getGreeting(currentNow)}</h1>

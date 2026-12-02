@@ -290,7 +290,7 @@ export function RhythmPage({ api, onNotify }: RhythmPageProps) {
               )}
             </div>
 
-            <div class="ink-block stack-md">
+            <div class="ink-block stack-md" role="region" aria-label="近 7 天分心时长">
               <div>
                 <div class="eyebrow ink-block-accent">近 7 天分心时长</div>
                 <div class="row-wrap">

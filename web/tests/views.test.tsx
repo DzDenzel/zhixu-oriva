@@ -1,7 +1,11 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { render } from 'preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
 import { ApiError, createApiClient, type ApiClient } from '../src/api/client';
+import { InkDatePicker } from '../src/components/InkDatePicker';
 import { Shell } from '../src/components/Shell';
 import { DevicesPage } from '../src/pages/DevicesPage';
 import { JournalPage } from '../src/pages/JournalPage';
@@ -23,10 +27,13 @@ import {
   buildPlanUpsertPayload,
   buildScheduleUpsertPayload,
   buildStrategyUpsertPayload,
+  emptyScheduleForm,
   planFormFromItem,
   scheduleFormFromItem,
   withPlanField,
+  withScheduleDateRange,
   withScheduleField,
+  withScheduleSingleDate,
 } from '../src/utils/payloads';
 import { resetSessionGuardForTest, writeSessionToken } from '../src/utils/session';
 
@@ -1984,5 +1991,282 @@ describe('v2.5 plans toolbar, today summary, and rhythm distractions', () => {
     expect(events[2].querySelector('time')?.getAttribute('datetime')).toBe(event.startedAt);
     expect(events[2].textContent).toContain('15 秒 · 无障碍观测');
     expect(card.textContent).not.toContain('NaN');
+  });
+});
+
+describe('CHANGE-074: Rhythm distraction card harmony, InkDatePicker lunar calendar, and Schedules single/range all-day refactor', () => {
+  let container: HTMLDivElement;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.append(container);
+  });
+
+  afterEach(() => {
+    render(null, container);
+    container.remove();
+  });
+
+  it('harmonizes light/dark Rhythm distraction card tokens without black #1a1d1b island and exposes accessible region (CHANGE-074 §1)', async () => {
+    const currentDir = path.dirname(fileURLToPath(import.meta.url));
+    const inkCss = fs.readFileSync(path.resolve(currentDir, '../src/styles/ink.css'), 'utf-8');
+    expect(inkCss).not.toContain('--ink-block-bg: #1a1d1b');
+    expect(inkCss).toContain('--ink-block-bg: var(--ink-surface-container);');
+    expect(inkCss).toContain('--ink-block-fg: var(--ink-text);');
+    expect(inkCss).toContain('--ink-block-soft: var(--ink-text-soft);');
+    expect(inkCss).toContain('--ink-block-accent: var(--ink-vermilion);');
+    expect(inkCss).toContain('border: 1px solid var(--ink-block-border);');
+    expect(inkCss).toContain('.distraction-toggle:hover,');
+
+    const api = baseClientStub({
+      getRhythm: vi.fn().mockResolvedValue({
+        headline: '节奏稳定',
+        streakDays: 3,
+        completionRate7d: { completed: 5, total: 6 },
+        completionRatePrev7d: { completed: 4, total: 6 },
+        focusMinutes30d: 320,
+        focusMinutesPrev30d: 260,
+        earlyEnds30d: 1,
+        earlyEndsPrev30d: 2,
+        days: [],
+        plans: [],
+        distraction: {
+          minutes7d: 5,
+          seconds7d: 300,
+          eventCount7d: 1,
+          topSources: [{ appName: '资讯', minutes: 5, seconds: 300, count: 1 }],
+          recentEvents: [
+            {
+              appName: '资讯',
+              packageName: 'com.example.news',
+              planId: 1,
+              planName: '晚间写作',
+              startedAt: '2026-12-02T20:10:00',
+              endedAt: '2026-12-02T20:15:00',
+              durationSec: 300,
+              sourceLevel: 'ACCESSIBILITY',
+            },
+          ],
+        },
+        source: 'server',
+      }),
+      pullSyncMetadata: vi.fn().mockResolvedValue(null),
+    });
+
+    render(<RhythmPage api={api} onNotify={vi.fn()} />, container);
+    await flushUi();
+
+    const block = container.querySelector('.ink-block');
+    expect(block?.getAttribute('role')).toBe('region');
+    expect(block?.getAttribute('aria-label')).toBe('近 7 天分心时长');
+    expect(block?.querySelector('.ink-block-accent')?.textContent).toBe('近 7 天分心时长');
+    expect(block?.querySelector('.distraction-count')?.textContent).toBe('共 1 次');
+    const toggle = block?.querySelector<HTMLButtonElement>('.distraction-toggle');
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false');
+    toggle?.click();
+    await flushUi();
+    expect(toggle?.getAttribute('aria-expanded')).toBe('true');
+    expect(block?.querySelectorAll('.distraction-events li')).toHaveLength(1);
+  });
+
+  it('renders InkDatePicker with lunar labels, 休/班 badges, zero inline style, and TodayPage lunar masthead (CHANGE-074 §4)', async () => {
+    const onChange = vi.fn();
+    render(
+      <InkDatePicker
+        mode="single"
+        label="测试日期"
+        value="2026-02-17"
+        todayDate="2026-02-17"
+        onChange={onChange}
+      />,
+      container,
+    );
+    await flushUi();
+
+    const trigger = container.querySelector<HTMLButtonElement>('.ink-date-trigger')!;
+    expect(trigger.textContent).toContain('2026-02-17');
+    expect(trigger.textContent).toContain('正月初一 · 春节');
+    expect(trigger.textContent).toContain('休');
+    trigger.click();
+    await flushUi();
+
+    const dialog = container.querySelector('.ink-calendar-panel')!;
+    expect(dialog.textContent).toContain('2026 年 2 月');
+    expect(dialog.textContent).toContain('丙午马年');
+    expect(dialog.querySelector('[data-date="2026-02-16"]')?.textContent).toContain('除夕');
+    expect(dialog.querySelector('[data-date="2026-02-17"]')?.textContent).toContain('春节');
+    expect(dialog.querySelector('[data-date="2026-02-14"] .ink-cal-badge.is-workday')?.textContent).toBe('班');
+    expect(dialog.querySelector('[data-date="2026-02-17"] .ink-cal-badge.is-holiday')?.textContent).toBe('休');
+    expect(container.querySelectorAll('[style]')).toHaveLength(0);
+
+    dialog.querySelector<HTMLButtonElement>('[data-date="2026-02-18"]')?.click();
+    await flushUi();
+    expect(onChange).toHaveBeenCalledWith('2026-02-18');
+
+    // TodayPage displays light lunar + festival + statutory badge on 2026-10-01
+    render(null, container);
+    const api = baseClientStub({
+      getToday: vi.fn().mockResolvedValue({ date: '2026-10-01', executions: [], violationCount: 0, unlockCount: 0 }),
+      listPlans: vi.fn().mockResolvedValue([]),
+      listSchedules: vi.fn().mockResolvedValue([]),
+      pullSyncMetadata: vi.fn().mockResolvedValue(null),
+    });
+    render(<TodayPage api={api} me={null} now={new Date(2026, 9, 1, 10, 0)} />, container);
+    await flushUi();
+    expect(container.textContent).toContain('2026 年 10 月 1 日');
+    expect(container.textContent).toContain('农历八月廿一 · 国庆节');
+    expect(container.querySelector('.ink-cal-inline-badge.is-holiday')?.textContent).toBe('休');
+  });
+
+  it('supports JournalPage InkDatePicker single date selection and range filtering without injecting SVG elements (CHANGE-074 §4)', async () => {
+    const entries: JournalItem[] = [
+      { id: 1, userId: 1, entryDate: '2026-12-01', mood: '平静', tags: [], content: '十二月初一随笔', status: 1, version: 1 },
+      { id: 2, userId: 1, entryDate: '2026-12-10', mood: '专注', tags: [], content: '十二月中旬复盘', status: 1, version: 1 },
+    ];
+    const api = baseClientStub({
+      listJournals: vi.fn().mockResolvedValue(entries),
+    });
+
+    render(<JournalPage api={api} onNotify={vi.fn()} />, container);
+    await flushUi();
+
+    expect(container.querySelectorAll('svg')).toHaveLength(0);
+    expect(container.textContent).toContain('十二月初一随笔');
+    expect(container.textContent).toContain('十二月中旬复盘');
+
+    // Open range filter picker -> select 2026-12-01 to 2026-12-05 -> only entry 1 remains
+    const filterTrigger = container.querySelector<HTMLButtonElement>('#journal-filter-range')!;
+    filterTrigger.click();
+    await flushUi();
+    container.querySelector<HTMLButtonElement>('[data-date="2026-12-01"]')?.click();
+    await flushUi();
+    container.querySelector<HTMLButtonElement>('[data-date="2026-12-05"]')?.click();
+    await flushUi();
+
+    expect(container.textContent).toContain('十二月初一随笔');
+    expect(container.textContent).not.toContain('十二月中旬复盘');
+
+    // Clear filter restores both entries
+    container.querySelector<HTMLButtonElement>('.ink-date-clear-btn')?.click();
+    await flushUi();
+    expect(container.textContent).toContain('十二月中旬复盘');
+  });
+
+  it('supports single-day all-day schedule creation without time inputs and multi-day lunar range picking (CHANGE-074 §5)', async () => {
+    // Unit-level helper checks
+    const baseNew = emptyScheduleForm();
+    expect(baseNew.allDay).toBe(true);
+    const singlePicked = withScheduleSingleDate(baseNew, '2026-12-22');
+    expect(singlePicked.startDate).toBe('2026-12-22');
+    expect(singlePicked.endDate).toBe('2026-12-22');
+    const reversedRange = withScheduleDateRange(singlePicked, '2026-12-25', '2026-12-20');
+    expect(reversedRange.startDate).toBe('2026-12-25');
+    expect(reversedRange.endDate).toBe('2026-12-25');
+
+    const createSchedule = vi.fn(async (payload) => ({
+      id: 200,
+      userId: 1,
+      status: 1,
+      version: 1,
+      ...payload,
+    }));
+    const api = baseClientStub({
+      listSchedules: vi.fn().mockResolvedValue([]),
+      listPlans: vi.fn().mockResolvedValue([]),
+      createSchedule,
+    });
+
+    render(<SchedulesPage api={api} onNotify={vi.fn()} />, container);
+    await flushUi();
+
+    // 1) Open new schedule modal -> defaults to single day + allDay (no time inputs!)
+    Array.from(container.querySelectorAll('button'))
+      .find((b) => b.textContent?.includes('+ 新建日程'))!
+      .click();
+    await flushUi();
+
+    expect(container.querySelectorAll('input[type="time"]')).toHaveLength(0);
+    const allDayCheckbox = container.querySelector<HTMLInputElement>('input[name="scheduleAllDay"]')!;
+    expect(allDayCheckbox.checked).toBe(true);
+
+    // Fill title and pick single date 2026-12-22 (冬至) via InkDatePicker
+    const titleInput = container.querySelector<HTMLInputElement>('input[name="scheduleTitle"]')!;
+    titleInput.value = '冬至家宴';
+    titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+
+    container.querySelector<HTMLButtonElement>('#schedule-single-date')!.click();
+    await flushUi();
+    expect(container.querySelector('[data-date="2026-12-22"]')?.textContent).toContain('冬至');
+    container.querySelector<HTMLButtonElement>('[data-date="2026-12-22"]')!.click();
+    await flushUi();
+
+    // Submit directly without setting any time -> startDate === endDate === '2026-12-22', allDay: true, startTime/endTime: null
+    container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flushUi();
+
+    expect(createSchedule).toHaveBeenCalledTimes(1);
+    expect(createSchedule).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        title: '冬至家宴',
+        startDate: '2026-12-22',
+        endDate: '2026-12-22',
+        allDay: true,
+        startTime: null,
+        endTime: null,
+      }),
+    );
+
+    // 2) Re-open modal -> switch to multi-day mode, pick range 2026-12-10 ~ 2026-12-12, toggle allDay off/on
+    Array.from(container.querySelectorAll('button'))
+      .find((b) => b.textContent?.includes('+ 新建日程'))!
+      .click();
+    await flushUi();
+
+    const multiTab = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+      (b) => b.textContent === '多日跨天',
+    )!;
+    multiTab.click();
+    await flushUi();
+
+    container.querySelector<HTMLButtonElement>('#schedule-range-date')!.click();
+    await flushUi();
+    container.querySelector<HTMLButtonElement>('[data-date="2026-12-10"]')!.click();
+    await flushUi();
+    container.querySelector<HTMLButtonElement>('[data-date="2026-12-12"]')!.click();
+    await flushUi();
+    expect(container.querySelector('#schedule-range-date')?.textContent).toContain('2026-12-10 ~ 2026-12-12');
+    expect(container.querySelector('#schedule-range-date')?.textContent).toContain('共 3 天');
+
+    // Toggle allDay off -> time inputs appear; toggle back on -> time inputs vanish again
+    const allDayBox2 = container.querySelector<HTMLInputElement>('input[name="scheduleAllDay"]')!;
+    allDayBox2.checked = false;
+    allDayBox2.dispatchEvent(new Event('change', { bubbles: true }));
+    await flushUi();
+    expect(container.querySelectorAll('input[type="time"]')).toHaveLength(2);
+
+    allDayBox2.checked = true;
+    allDayBox2.dispatchEvent(new Event('change', { bubbles: true }));
+    await flushUi();
+    expect(container.querySelectorAll('input[type="time"]')).toHaveLength(0);
+
+    // Submit multi-day all-day schedule
+    const titleInput2 = container.querySelector<HTMLInputElement>('input[name="scheduleTitle"]')!;
+    titleInput2.value = '年度复盘出差';
+    titleInput2.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+    container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flushUi();
+
+    expect(createSchedule).toHaveBeenCalledTimes(2);
+    expect(createSchedule).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        title: '年度复盘出差',
+        startDate: '2026-12-10',
+        endDate: '2026-12-12',
+        allDay: true,
+        startTime: null,
+        endTime: null,
+      }),
+    );
   });
 });
