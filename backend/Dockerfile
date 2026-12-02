@@ -5,12 +5,14 @@ RUN npm ci --prefer-offline --no-audit --no-fund
 COPY web/ ./
 RUN npm run build && \
     test -f /web/dist/index.html && \
+    test -f /web/dist/plugin-sandbox.html && \
     test -d /web/dist/web-assets
 
 FROM --platform=$BUILDPLATFORM maven:3.9.10-eclipse-temurin-21 AS build
 WORKDIR /src
 COPY backend/ .
 COPY --from=web-build /web/dist/index.html /src/planlock-app/src/main/resources/web/index.html
+COPY --from=web-build /web/dist/plugin-sandbox.html /src/planlock-app/src/main/resources/web/plugin-sandbox.html
 COPY --from=web-build /web/dist/web-assets/ /src/planlock-app/src/main/resources/static/web-assets/
 ARG MAVEN_MIRROR_URL=
 RUN set -eu; \
