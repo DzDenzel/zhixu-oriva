@@ -25,6 +25,8 @@ class JsPluginBridge(
     private val declared: Set<PluginCapability>,
     private val capabilities: PluginCapabilities,
     private val queries: PluginQueryProvider,
+    private val pluginId: String = "",
+    private val storage: PluginStorageProvider = PluginHostStorage,
 ) {
     private var calls = 0
 
@@ -65,6 +67,54 @@ class JsPluginBridge(
                     require(period in setOf("day", "week", "month"))
                     hostSnapshot { queries.queryReport(period) }
                 }
+                "storage.get" -> {
+                    val ownerId = requireBoundPluginId()
+                    val key = requiredStorageKey(args)
+                    val stored = storage.get(ownerId, key)
+                    success(buildJsonObject { put("value", stored?.let(::JsonPrimitive) ?: JsonNull) })
+                }
+                "storage.set" -> {
+                    val ownerId = requireBoundPluginId()
+                    val key = requiredStorageKey(args)
+                    val rawValue = args["value"] ?: throw IllegalArgumentException("Storage value required")
+                    require(rawValue !is JsonNull) { "Storage value cannot be null" }
+                    val valueJson = if (rawValue is JsonPrimitive && rawValue.isString) rawValue.content else rawValue.toString()
+                    require(valueJson.toByteArray(Charsets.UTF_8).size <= MAX_STORAGE_VALUE_BYTES) {
+                        "Storage value exceeds 16 KiB"
+                    }
+                    storage.set(ownerId, key, valueJson)
+                    success(buildJsonObject { put("ok", true) })
+                }
+                "storage.remove" -> {
+                    val ownerId = requireBoundPluginId()
+                    val key = requiredStorageKey(args)
+                    storage.remove(ownerId, key)
+                    success(buildJsonObject { put("ok", true) })
+                }
+                "storage.list" -> {
+                    val ownerId = requireBoundPluginId()
+                    val prefixEl = args["prefix"]
+                    val prefix = if (prefixEl == null || prefixEl is JsonNull) {
+                        null
+                    } else {
+                        val prim = prefixEl as? JsonPrimitive
+                        require(prim != null && prim.isString && prim.content.length <= MAX_STORAGE_KEY_LEN && prim.content.none { it.isISOControl() })
+                        prim.content
+                    }
+                    val entries = storage.list(ownerId, prefix)
+                    success(
+                        buildJsonObject {
+                            putJsonArray("items") {
+                                entries.forEach { (k, v) ->
+                                    addJsonObject {
+                                        put("key", k)
+                                        put("value", v)
+                                    }
+                                }
+                            }
+                        }
+                    )
+                }
                 "home" -> capabilities.home()?.let { it.requestHome(); success() } ?: unavailable()
                 "haptic" -> capabilities.haptic()?.let { it.perform(); success() } ?: unavailable()
                 "feedback" -> {
@@ -95,8 +145,13 @@ class JsPluginBridge(
                 }
                 else -> failure("UNKNOWN_OPERATION", "Unsupported host operation")
             }
-        } catch (_: IllegalArgumentException) {
-            failure("INVALID_REQUEST", "Invalid operation arguments")
+        } catch (error: IllegalArgumentException) {
+            val msg = error.message.orEmpty()
+            if (msg.contains("上限") || msg.contains("200") || msg.contains("quota", ignoreCase = true)) {
+                failure("QUOTA_EXCEEDED", "Plugin storage quota exceeded")
+            } else {
+                failure("INVALID_REQUEST", "Invalid operation arguments")
+            }
         } catch (_: Exception) {
             failure("HOST_ERROR", "Host operation failed")
         }
@@ -104,6 +159,20 @@ class JsPluginBridge(
 
     // JNI uses UTF-8 byte arrays, avoiding Java's modified UTF-8 corruption of supplementary text.
     fun postMessageUtf8(request: ByteArray): ByteArray = postMessage(request.toString(Charsets.UTF_8)).toByteArray(Charsets.UTF_8)
+
+    private fun requireBoundPluginId(): String {
+        val owner = pluginId.trim()
+        require(owner.isNotEmpty() && owner.length <= MAX_STORAGE_KEY_LEN && owner.none { it.isISOControl() }) {
+            "Host plugin identity is not bound"
+        }
+        return owner
+    }
+
+    private fun requiredStorageKey(args: JsonObject): String {
+        val key = requiredString(args, "key", MAX_STORAGE_KEY_LEN)
+        require(key.none { it.isISOControl() }) { "Invalid storage key" }
+        return key
+    }
 
     private fun hostSnapshot(read: () -> String): String = try {
         val snapshot = read()
@@ -126,12 +195,19 @@ class JsPluginBridge(
 
     companion object {
         const val MAX_JSON_CHARS = 256 * 1024
+        const val MAX_STORAGE_VALUE_BYTES = 16 * 1024
+        const val MAX_STORAGE_KEYS = 200
+        private const val MAX_STORAGE_KEY_LEN = 128
         private const val MAX_CALLS = 256
         private val OPERATIONS = mapOf(
             "overlay" to PluginCapability.OVERLAY, "home" to PluginCapability.HOME,
             "haptic" to PluginCapability.HAPTIC, "feedback" to PluginCapability.FEEDBACK,
             "query.today" to PluginCapability.QUERY_TODAY, "query.plan" to PluginCapability.QUERY_PLAN,
             "query.report" to PluginCapability.QUERY_REPORT,
+            "storage.get" to PluginCapability.STORAGE,
+            "storage.set" to PluginCapability.STORAGE,
+            "storage.remove" to PluginCapability.STORAGE,
+            "storage.list" to PluginCapability.STORAGE,
         )
     }
 }

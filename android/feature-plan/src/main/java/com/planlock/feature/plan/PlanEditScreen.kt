@@ -96,7 +96,7 @@ private enum class AppListKind { WHITE }
 
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-fun PlanEditScreen(planId: Long?, onDone: () -> Unit = {}, onBack: () -> Unit = {}) {
+fun PlanEditScreen(planId: Long?, initialTitle: String? = null, onDone: () -> Unit = {}, onBack: () -> Unit = {}) {
     val context = LocalContext.current
     val api = remember { ApiClient.create() }
     val store = remember { RecordStore(context) }
@@ -176,7 +176,7 @@ fun PlanEditScreen(planId: Long?, onDone: () -> Unit = {}, onBack: () -> Unit = 
             text = { Text(message) }, confirmButton = { TextButton(onClick = { actionExplanation = null }) { Text("关闭") } })
     }
 
-    var name by remember { mutableStateOf("") }
+    var name by remember(planId, initialTitle) { mutableStateOf(initialTitle.orEmpty()) }
     var type by remember { mutableStateOf("学习") }
     var startTime by remember { mutableStateOf("21:00") }
     var endTime by remember { mutableStateOf("23:00") }

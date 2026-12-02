@@ -14,6 +14,8 @@ import com.planlock.app.api.dto.MeResponse
 import com.planlock.app.api.dto.MergeRequest
 import com.planlock.app.api.dto.PlanDto
 import com.planlock.app.api.dto.PlanUpsertRequest
+import com.planlock.app.api.dto.PluginCacheSyncRequest
+import com.planlock.app.api.dto.PluginCacheSyncResponse
 import com.planlock.app.api.dto.ScheduleDto
 import com.planlock.app.api.dto.ScheduleUpsertRequest
 import com.planlock.app.api.dto.RegisterRequest
@@ -171,4 +173,7 @@ interface PlanLockApi {
 
     @GET("journals/export")
     suspend fun exportJournals(@Query("format") format: String = "markdown"): ResponseBody
+
+    @POST("plugins/cache/sync")
+    suspend fun cachePlugin(@Body req: PluginCacheSyncRequest): ApiResponse<PluginCacheSyncResponse>
 }

@@ -27,6 +27,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Tune
@@ -72,6 +74,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.planlock.app.api.ConnectionConfig
 import com.planlock.app.api.ConnectionStore
+import com.planlock.app.sync.AppSync
 import com.planlock.design.ChoiceChips
 import com.planlock.design.DestructiveButton
 import com.planlock.design.InkHue
@@ -98,6 +101,7 @@ import com.planlock.plugin.PluginPlatform
 import com.planlock.plugin.PluginPlatformSnapshot
 import com.planlock.plugin.PluginSourcePolicy
 import com.planlock.plugin.PluginSourceType
+import com.planlock.plugin.PluginTrustAnchors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -113,6 +117,7 @@ private data class StoreCatalogEntry(
     val item: PluginCatalogItem,
     val document: PluginCatalogDocument,
     val customSource: CustomPluginSource?,
+    val publicCatalogUrl: String? = null,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -124,11 +129,13 @@ fun PluginSettingsScreen(
 ) {
     val context = LocalContext.current
     val platform = remember { PluginPlatform.get(context) }
+    val sync = remember { AppSync.get(context) }
     val client = remember { PluginCatalogClient() }
     var snapshot by remember { mutableStateOf(platform.snapshot()) }
     LaunchedEffect(platform) { platform.snapshots.collect { snapshot = it } }
     val customSources by platform.customSources.collectAsState()
     val connection by ConnectionStore.state.collectAsState()
+    val hasBackend = connection.config != null
     val connectionConfig = connection.config ?: ConnectionConfig.default
 
     var selectedTab by rememberSaveable { mutableStateOf(StoreTab.ALL) }
@@ -139,11 +146,13 @@ fun PluginSettingsScreen(
     var installingId by remember { mutableStateOf<String?>(null) }
 
     var showSecuritySheet by remember { mutableStateOf(false) }
+    var developerOptionsExpanded by rememberSaveable { mutableStateOf(false) }
     var confirmDisableSafeMode by remember { mutableStateOf(false) }
     var showAddSourceDialog by remember { mutableStateOf(false) }
     var removeSourceTarget by remember { mutableStateOf<CustomPluginSource?>(null) }
     var uninstallTarget by remember { mutableStateOf<InstalledPluginRecord?>(null) }
     var previewCatalogEntry by remember { mutableStateOf<StoreCatalogEntry?>(null) }
+    var pendingInstallEntry by remember { mutableStateOf<StoreCatalogEntry?>(null) }
 
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -163,51 +172,155 @@ fun PluginSettingsScreen(
         val (entries, firstError) = withContext(Dispatchers.IO) {
             val collected = mutableListOf<StoreCatalogEntry>()
             var error: Throwable? = null
-            runCatching {
-                val doc = client.fetch(connectionConfig.catalogUrl("official"), lanAllowed = connectionConfig.lanAllowed)
-                if (doc.sourceType == PluginSourceType.OFFICIAL) {
-                    doc.plugins.forEach { collected += StoreCatalogEntry(it, doc, null) }
-                }
-            }.onFailure { if (it is CancellationException) throw it; if (error == null) error = it }
+            var loadedOfficial = false
+            var loadedCommunity = false
 
-            if (!snapshot.safeMode) {
+            if (hasBackend) {
+                runCatching {
+                    val doc = client.fetch(connectionConfig.catalogUrl("official"), lanAllowed = connectionConfig.lanAllowed)
+                    if (doc.sourceType == PluginSourceType.OFFICIAL) {
+                        doc.plugins.forEach { collected += StoreCatalogEntry(it, doc, null, publicCatalogUrl = null) }
+                        loadedOfficial = doc.plugins.isNotEmpty()
+                    }
+                }.onFailure { if (it is CancellationException) throw it; if (error == null) error = it }
+
                 runCatching {
                     val doc = client.fetch(connectionConfig.catalogUrl("third-party"), lanAllowed = connectionConfig.lanAllowed)
                     if (doc.sourceType == PluginSourceType.THIRD_PARTY) {
-                        doc.plugins.forEach { collected += StoreCatalogEntry(it, doc, null) }
+                        doc.plugins.forEach { collected += StoreCatalogEntry(it, doc, null, publicCatalogUrl = null) }
+                        loadedCommunity = doc.plugins.isNotEmpty()
                     }
                 }.onFailure { if (it is CancellationException) throw it }
+            }
 
+            if (!loadedOfficial) {
+                runCatching {
+                    val doc = client.fetch(
+                        url = PluginTrustAnchors.OFFICIAL_PUBLIC_CATALOG_URL,
+                        lanAllowed = false,
+                        fallbackSourceId = "official",
+                        fallbackSourceType = PluginSourceType.OFFICIAL,
+                    )
+                    if (doc.sourceType == PluginSourceType.OFFICIAL) {
+                        doc.plugins.forEach {
+                            collected += StoreCatalogEntry(it, doc, null, publicCatalogUrl = PluginTrustAnchors.OFFICIAL_PUBLIC_CATALOG_URL)
+                        }
+                    }
+                }.onFailure { if (it is CancellationException) throw it; if (error == null) error = it }
+            }
+
+            if (!loadedCommunity) {
+                runCatching {
+                    val doc = client.fetch(
+                        url = PluginTrustAnchors.COMMUNITY_PUBLIC_CATALOG_URL,
+                        lanAllowed = false,
+                        fallbackSourceId = "oriva-community-examples",
+                        fallbackSourceType = PluginSourceType.THIRD_PARTY,
+                    )
+                    if (doc.sourceType == PluginSourceType.THIRD_PARTY) {
+                        doc.plugins.forEach {
+                            collected += StoreCatalogEntry(it, doc, null, publicCatalogUrl = PluginTrustAnchors.COMMUNITY_PUBLIC_CATALOG_URL)
+                        }
+                    }
+                }.onFailure { if (it is CancellationException) throw it }
+            }
+
+            if (!snapshot.safeMode) {
                 customSources.forEach { custom ->
                     runCatching {
                         val doc = client.fetch(custom.catalogUrl, lanAllowed = custom.lanAllowed)
                         PluginSourcePolicy.validateCatalogForCustomSource(custom, doc)
                         if (doc.sourceType == PluginSourceType.THIRD_PARTY) {
-                            doc.plugins.forEach { collected += StoreCatalogEntry(it, doc, custom) }
+                            doc.plugins.forEach { collected += StoreCatalogEntry(it, doc, custom, publicCatalogUrl = custom.catalogUrl) }
                         }
                     }.onFailure { if (it is CancellationException) throw it }
                 }
             }
-            collected.distinctBy { "${it.document.sourceId}:${it.item.id}" } to error
+            collected.distinctBy { it.item.id } to error
         }
         storeEntries = entries
         catalogError = if (entries.isEmpty() && firstError != null) formatPluginNetworkError(firstError) else null
         loadingCatalog = false
     }
 
-    LaunchedEffect(connectionConfig.pluginsCatalogUrl, snapshot.safeMode, customSources) {
+    LaunchedEffect(hasBackend, connectionConfig.pluginsCatalogUrl, snapshot.safeMode, customSources) {
         loadStoreCatalog()
+    }
+
+    fun executeInstall(entry: StoreCatalogEntry) {
+        if (installingId != null) return
+        scope.launch {
+            installingId = entry.item.id
+            val msg = try {
+                if (entry.customSource != null) {
+                    PluginSourcePolicy.validateCatalogForCustomSource(entry.customSource, entry.document)
+                }
+                val result = withContext(Dispatchers.IO) {
+                    platform.install(
+                        entry = entry.item.toEntry(entry.document),
+                        customSource = entry.customSource,
+                        enableAfterInstall = true,
+                    )
+                }
+                refreshSnapshot()
+                when (result) {
+                    is PluginInstallResult.Installed -> {
+                        sync.recordUserPluginChange(
+                            pluginId = result.manifest.id,
+                            pluginVersion = result.manifest.version,
+                            sourceId = result.manifest.sourceId,
+                            enabled = true,
+                            deleted = false,
+                        )
+                        if (hasBackend && entry.publicCatalogUrl != null) {
+                            sync.bestEffortCachePlugin(
+                                sourceId = result.manifest.sourceId,
+                                pluginId = result.manifest.id,
+                                catalogUrl = entry.publicCatalogUrl,
+                            )
+                        }
+                        "${result.manifest.name} 已安装并启用"
+                    }
+                    is PluginInstallResult.Failed -> "安装失败：${formatPluginInstallError(result.message)}"
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: IllegalArgumentException) {
+                "安装失败：${failure.message ?: "来源校验未通过"}"
+            } catch (_: Exception) {
+                "安装失败，请检查网络后重试"
+            } finally {
+                installingId = null
+            }
+            feedback(msg)
+        }
+    }
+
+    pendingInstallEntry?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { pendingInstallEntry = null },
+            title = { Text("确认安装「${entry.item.name}」") },
+            text = { Text(formatPermissionConfirmCopy(entry.item.name, entry.item.requiredCapabilities)) },
+            confirmButton = {
+                Button(onClick = {
+                    pendingInstallEntry = null
+                    executeInstall(entry)
+                }) { Text("安装并启用") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingInstallEntry = null }) { Text("取消") }
+            },
+        )
     }
 
     if (confirmDisableSafeMode) {
         AlertDialog(
             onDismissRequest = { confirmDisableSafeMode = false },
-            title = { Text("关闭安全模式？") },
+            title = { Text("允许自定义第三方扩展？") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("项目不审核、不背书，也不保证任何第三方插件源或其中的插件。")
-                    Text("第三方插件与知序运行在同一应用进程，当前无法通过技术手段实现进程级隔离。")
-                    Text("确认后即可访问、搜索和下载第三方插件，不会再次逐项弹窗确认。")
+                    Text("自定义外部来源不由项目审核或保证，并与知序运行在同一应用进程。")
+                    Text("确认后可在开发者选项中浏览并安装自定义的第三方来源扩展。")
                 }
             },
             confirmButton = {
@@ -216,7 +329,7 @@ fun PluginSettingsScreen(
                     confirmDisableSafeMode = false
                     refreshSnapshot()
                     feedback("安全模式已关闭")
-                }) { Text("理解风险并关闭") }
+                }) { Text("确认关闭") }
             },
             dismissButton = { TextButton(onClick = { confirmDisableSafeMode = false }) { Text("保持开启") } },
         )
@@ -226,12 +339,22 @@ fun PluginSettingsScreen(
         AlertDialog(
             onDismissRequest = { uninstallTarget = null },
             title = { Text("卸载 ${record.manifest.name}？") },
-            text = { Text("此扩展的界面贡献与响应将立即停止。") },
+            text = { Text("卸载后该扩展的功能和界面将立即移除。") },
             confirmButton = {
                 DestructiveButton("卸载", onClick = {
-                    platform.uninstall(record.manifest.id)
+                    val manifest = record.manifest
+                    platform.uninstall(manifest.id)
                     uninstallTarget = null
                     refreshSnapshot()
+                    scope.launch {
+                        sync.recordUserPluginChange(
+                            pluginId = manifest.id,
+                            pluginVersion = manifest.version,
+                            sourceId = manifest.sourceId,
+                            enabled = false,
+                            deleted = true,
+                        )
+                    }
                     feedback("扩展已卸载")
                 })
             },
@@ -243,7 +366,7 @@ fun PluginSettingsScreen(
         AlertDialog(
             onDismissRequest = { removeSourceTarget = null },
             title = { Text("移除自定义来源 ${source.name}？") },
-            text = { Text("移除后将不再从该地址获取目录，其配置的信任锚也会一并撤销。") },
+            text = { Text("移除后将不再从该地址获取目录。") },
             confirmButton = {
                 DestructiveButton("移除", onClick = {
                     platform.removeCustomSource(source.id)
@@ -271,6 +394,11 @@ fun PluginSettingsScreen(
     previewCatalogEntry?.let { entry ->
         StoreCatalogDetailDialog(
             entry = entry,
+            installed = entry.item.id in snapshot.installed.map { it.manifest.id },
+            onInstall = {
+                previewCatalogEntry = null
+                pendingInstallEntry = entry
+            },
             onDismiss = { previewCatalogEntry = null },
         )
     }
@@ -285,15 +413,15 @@ fun PluginSettingsScreen(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("扩展安全与来源管理", style = MaterialTheme.typography.titleLarge)
+                Text("扩展选项", style = MaterialTheme.typography.titleLarge)
                 PluginCard {
-                    PluginSwitchRow("扩展总开关", "关闭后所有扩展停止接收计划事件", snapshot.globalEnabled) {
+                    PluginSwitchRow("扩展总开关", "关闭后所有已安装扩展停止生效", snapshot.globalEnabled) {
                         platform.setGlobalEnabled(it)
                         refreshSnapshot()
                         feedback(if (it) "扩展已开启" else "扩展已关闭")
                     }
                     HorizontalDivider()
-                    PluginSwitchRow("安全模式", "开启时仅允许官方签名扩展，停用所有第三方扩展", snapshot.safeMode) { enabled ->
+                    PluginSwitchRow("安全模式", "开启时仅允许官方精选与已收录的社区扩展", snapshot.safeMode) { enabled ->
                         if (enabled) {
                             platform.setSafeMode(true)
                             refreshSnapshot()
@@ -303,40 +431,62 @@ fun PluginSettingsScreen(
                         }
                     }
                 }
-                RepositoryRow("官方扩展目录", "仅接受官方信任锚签名的扩展") {
-                    platform.selectThirdPartySource(null)
-                    showSecuritySheet = false
-                    onOpenRepository(PluginSourceType.OFFICIAL)
-                }
-                if (!snapshot.safeMode) {
-                    RepositoryRow("第三方扩展目录", "第三方来源不受项目审核或保证") {
-                        platform.selectThirdPartySource(null)
-                        showSecuritySheet = false
-                        onOpenRepository(PluginSourceType.THIRD_PARTY)
+                PluginCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { developerOptionsExpanded = !developerOptionsExpanded },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("开发者选项", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text("自定义外部目录地址与签名指纹", style = InkText.caption, color = InkTone.soft)
+                        }
+                        Icon(
+                            imageVector = if (developerOptionsExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            contentDescription = if (developerOptionsExpanded) "收起开发者选项" else "展开开发者选项",
+                            tint = InkTone.soft,
+                        )
                     }
-                }
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("自定义外部来源", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    OutlinedButton(onClick = { showAddSourceDialog = true }) { Text("添加来源") }
-                }
-                if (customSources.isEmpty()) {
-                    Text("暂无自定义外部来源；默认仅使用官方扩展源。", style = MaterialTheme.typography.bodySmall, color = InkTone.soft)
-                } else {
-                    customSources.forEach { source ->
-                        CustomSourceCard(
-                            source = source,
-                            safeMode = snapshot.safeMode,
-                            onBrowse = {
-                                platform.selectThirdPartySource(source.id)
+                    if (developerOptionsExpanded) {
+                        HorizontalDivider()
+                        RepositoryRow("官方扩展目录", "查看个人后端中的官方目录") {
+                            platform.selectThirdPartySource(null)
+                            showSecuritySheet = false
+                            onOpenRepository(PluginSourceType.OFFICIAL)
+                        }
+                        if (!snapshot.safeMode) {
+                            RepositoryRow("第三方扩展目录", "查看个人后端中的第三方目录") {
+                                platform.selectThirdPartySource(null)
                                 showSecuritySheet = false
                                 onOpenRepository(PluginSourceType.THIRD_PARTY)
-                            },
-                            onRemove = { removeSourceTarget = source },
-                        )
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("自定义外部来源", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            OutlinedButton(onClick = { showAddSourceDialog = true }) { Text("添加来源") }
+                        }
+                        if (customSources.isEmpty()) {
+                            Text("暂无自定义外部来源。", style = MaterialTheme.typography.bodySmall, color = InkTone.soft)
+                        } else {
+                            customSources.forEach { source ->
+                                CustomSourceCard(
+                                    source = source,
+                                    safeMode = snapshot.safeMode,
+                                    onBrowse = {
+                                        platform.selectThirdPartySource(source.id)
+                                        showSecuritySheet = false
+                                        onOpenRepository(PluginSourceType.THIRD_PARTY)
+                                    },
+                                    onRemove = { removeSourceTarget = source },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -356,35 +506,6 @@ fun PluginSettingsScreen(
                 entry.item.description.contains(query, ignoreCase = true))
     }
 
-    fun installEntry(entry: StoreCatalogEntry) {
-        if (installingId != null) return
-        scope.launch {
-            installingId = entry.item.id
-            val msg = try {
-                if (entry.customSource != null) {
-                    PluginSourcePolicy.validateCatalogForCustomSource(entry.customSource, entry.document)
-                }
-                val result = withContext(Dispatchers.IO) {
-                    platform.install(entry.item.toEntry(entry.document), entry.customSource)
-                }
-                refreshSnapshot()
-                when (result) {
-                    is PluginInstallResult.Installed -> "${result.manifest.name} 已安装，可在详情或列表启用"
-                    is PluginInstallResult.Failed -> "安装失败：${formatPluginInstallError(result.message)}"
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: IllegalArgumentException) {
-                "安装失败：${failure.message ?: "来源校验未通过"}"
-            } catch (_: Exception) {
-                "安装失败，请检查网络后重试"
-            } finally {
-                installingId = null
-            }
-            feedback(msg)
-        }
-    }
-
     Scaffold(
         modifier = Modifier.planLockAtmosphere(PageAtmosphere.QUIET),
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
@@ -392,13 +513,13 @@ fun PluginSettingsScreen(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
-                title = { Text("插件与工坊") },
+                title = { Text("扩展商店") },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
                 actions = {
                     TextButton(onClick = { showSecuritySheet = true }) {
                         Icon(Icons.Outlined.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("安全与源")
+                        Text("选项")
                     }
                 },
             )
@@ -437,7 +558,7 @@ fun PluginSettingsScreen(
                     onSelect = { selectedTab = it },
                 )
             }
-            if (!snapshot.globalEnabled) {
+            if (!snapshot.globalEnabled && snapshot.installed.isNotEmpty()) {
                 item {
                     PresentationCard {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -468,9 +589,19 @@ fun PluginSettingsScreen(
                                 snapshot = snapshot,
                                 onOpen = { onOpenPlugin(record.manifest.id) },
                                 onToggle = {
-                                    platform.setPluginEnabled(record.manifest.id, !record.enabled)
-                                    feedback(if (record.enabled) "扩展已停用" else "已启用 ${record.manifest.name}")
+                                    val nextEnabled = !record.enabled
+                                    platform.setPluginEnabled(record.manifest.id, nextEnabled)
+                                    feedback(if (nextEnabled) "已启用 ${record.manifest.name}" else "扩展已停用")
                                     refreshSnapshot()
+                                    scope.launch {
+                                        sync.recordUserPluginChange(
+                                            pluginId = record.manifest.id,
+                                            pluginVersion = record.manifest.version,
+                                            sourceId = record.manifest.sourceId,
+                                            enabled = nextEnabled,
+                                            deleted = false,
+                                        )
+                                    }
                                 },
                                 onUninstall = { uninstallTarget = record },
                             )
@@ -496,7 +627,7 @@ fun PluginSettingsScreen(
                                 entry = entry,
                                 installing = installingId == entry.item.id,
                                 actionsEnabled = installingId == null,
-                                onInstall = { installEntry(entry) },
+                                onInstall = { pendingInstallEntry = entry },
                                 onInspect = { previewCatalogEntry = entry },
                             )
                         }
@@ -512,15 +643,25 @@ fun PluginSettingsScreen(
                                 snapshot = snapshot,
                                 onOpen = { onOpenPlugin(record.manifest.id) },
                                 onToggle = {
-                                    platform.setPluginEnabled(record.manifest.id, !record.enabled)
-                                    feedback(if (record.enabled) "扩展已停用" else "已启用 ${record.manifest.name}")
+                                    val nextEnabled = !record.enabled
+                                    platform.setPluginEnabled(record.manifest.id, nextEnabled)
+                                    feedback(if (nextEnabled) "已启用 ${record.manifest.name}" else "扩展已停用")
                                     refreshSnapshot()
+                                    scope.launch {
+                                        sync.recordUserPluginChange(
+                                            pluginId = record.manifest.id,
+                                            pluginVersion = record.manifest.version,
+                                            sourceId = record.manifest.sourceId,
+                                            enabled = nextEnabled,
+                                            deleted = false,
+                                        )
+                                    }
                                 },
                                 onUninstall = { uninstallTarget = record },
                             )
                         }
                     }
-                    item { Text("扩展商店", style = InkText.caption, color = InkTone.soft) }
+                    item { Text("发现扩展", style = InkText.caption, color = InkTone.soft) }
                     when {
                         loadingCatalog && storeEntries.isEmpty() -> item { UIStatePanel(UiState.LOADING, "正在获取扩展商店") }
                         catalogError != null -> item {
@@ -536,7 +677,7 @@ fun PluginSettingsScreen(
                                 entry = entry,
                                 installing = installingId == entry.item.id,
                                 actionsEnabled = installingId == null,
-                                onInstall = { installEntry(entry) },
+                                onInstall = { pendingInstallEntry = entry },
                                 onInspect = { previewCatalogEntry = entry },
                             )
                         }
@@ -566,7 +707,9 @@ private fun StoreInstalledCard(
     onToggle: () -> Unit,
     onUninstall: () -> Unit,
 ) {
-    val suspendedBySafeMode = snapshot.safeMode && record.manifest.sourceType == PluginSourceType.THIRD_PARTY
+    val suspendedBySafeMode = snapshot.safeMode &&
+        record.manifest.sourceType == PluginSourceType.THIRD_PARTY &&
+        record.manifest.sourceId !in PluginTrustAnchors.fingerprintsBySource
     val official = record.manifest.sourceType == PluginSourceType.OFFICIAL
     val active = record.enabled && snapshot.globalEnabled && !suspendedBySafeMode
     val capSummary = if (record.manifest.requiredCapabilities.isEmpty()) {
@@ -582,12 +725,12 @@ private fun StoreInstalledCard(
                     Text(record.manifest.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     SettingsStateTag(if (suspendedBySafeMode) "已暂停" else if (active) "已启用" else "未启用", active)
                 }
-                Text("v${record.manifest.version} · ${if (official) "官方扩展" else "社区扩展"}", style = InkText.caption, color = InkTone.soft)
+                Text("v${record.manifest.version} · ${pluginSourceBadgeLabel(record.manifest.sourceId, record.manifest.sourceType)}", style = InkText.caption, color = InkTone.soft)
             }
             Switch(checked = record.enabled, enabled = !suspendedBySafeMode, onCheckedChange = { onToggle() })
         }
         Text(
-            record.manifest.description.ifBlank { "查看扩展说明与权限详情" },
+            record.manifest.description.ifBlank { "点击查看扩展说明与权限详情" },
             style = MaterialTheme.typography.bodyMedium,
             color = InkTone.soft,
             maxLines = 2,
@@ -595,7 +738,7 @@ private fun StoreInstalledCard(
         )
         Text(capSummary, style = InkText.caption, color = InkTone.soft)
         if (suspendedBySafeMode) {
-            Text("安全模式已暂停此第三方扩展", style = InkText.caption, color = MaterialTheme.colorScheme.error)
+            Text("安全模式已暂停此自定义第三方扩展", style = InkText.caption, color = MaterialTheme.colorScheme.error)
         }
         record.lastError?.let { PersistentStatus("加载异常 · 查看原因", it) }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -625,7 +768,11 @@ private fun StoreAvailableCard(
             SettingsGlyph(if (official) "官" else "社", if (official) InkHue.work else InkHue.amber, size = 40.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(item.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val meta = listOfNotNull("v${item.version}", if (official) "官方扩展" else "社区扩展", item.author?.takeIf { it.isNotBlank() }).joinToString(" · ")
+                val meta = listOfNotNull(
+                    "v${item.version}",
+                    pluginSourceBadgeLabel(entry.document.sourceId, entry.document.sourceType),
+                    item.author?.takeIf { it.isNotBlank() },
+                ).joinToString(" · ")
                 Text(meta, style = InkText.caption, color = InkTone.soft)
             }
             Button(
@@ -637,7 +784,7 @@ private fun StoreAvailableCard(
             }
         }
         Text(
-            item.description.ifBlank { "安装后可在扩展详情中查看使用说明" },
+            item.description.ifBlank { "点击查看简介与权限说明" },
             style = MaterialTheme.typography.bodyMedium,
             color = InkTone.soft,
             maxLines = 2,
@@ -650,29 +797,42 @@ private fun StoreAvailableCard(
 @Composable
 private fun StoreCatalogDetailDialog(
     entry: StoreCatalogEntry,
+    installed: Boolean,
+    onInstall: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val item = entry.item
     val metadata = formatPluginMetadata(item.author, item.license, item.homepage, item.repository)
-    var showTech by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(item.name) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("版本 v${item.version} · ${pluginSourceLabel(entry.document.sourceType)}", style = InkText.caption, color = InkTone.soft)
+                Text(
+                    "版本 v${item.version} · ${pluginSourceBadgeLabel(entry.document.sourceId, entry.document.sourceType)}",
+                    style = InkText.caption,
+                    color = InkTone.soft,
+                )
                 Text(item.description.ifBlank { "暂无简介" }, style = MaterialTheme.typography.bodyMedium)
                 metadata.author?.let { Text("作者：$it", style = MaterialTheme.typography.bodySmall, color = InkTone.soft) }
                 metadata.license?.let { Text("许可证：$it", style = MaterialTheme.typography.bodySmall, color = InkTone.soft) }
                 metadata.homepageUrl?.let { url ->
-                    Text("主页：$url", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.clickable { safeOpenExternalUrl(context, url) })
+                    Text(
+                        "主页：$url",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable { safeOpenExternalUrl(context, url) },
+                    )
                 }
                 metadata.repositoryUrl?.let { url ->
-                    Text("源码：$url", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.clickable { safeOpenExternalUrl(context, url) })
+                    Text(
+                        "源码：$url",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable { safeOpenExternalUrl(context, url) },
+                    )
                 }
                 Text("所需权限", style = MaterialTheme.typography.titleSmall)
                 if (item.requiredCapabilities.isEmpty()) {
@@ -682,19 +842,18 @@ private fun StoreCatalogDetailDialog(
                         Text("• ${pluginCapabilityLabel(cap)}：${pluginCapabilityExplanation(cap)}", style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                TextButton(onClick = { showTech = !showTech }) {
-                    Text(if (showTech) "收起技术与安全详情" else "查看技术与安全详情")
-                }
-                if (showTech) {
-                    Text(
-                        "标识：${item.id}\n协议：v${item.contractVersion}\n来源：${entry.document.sourceId}\n校验码：${item.sha256}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = InkTone.soft,
-                    )
-                }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        confirmButton = {
+            if (!installed) {
+                Button(onClick = onInstall) { Text("安装") }
+            } else {
+                TextButton(onClick = onDismiss) { Text("关闭") }
+            }
+        },
+        dismissButton = if (!installed) ({
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        }) else null,
     )
 }
 
@@ -703,6 +862,7 @@ private fun StoreCatalogDetailDialog(
 fun PluginRepositoryScreen(sourceType: PluginSourceType, onBack: () -> Unit) {
     val context = LocalContext.current
     val platform = remember { PluginPlatform.get(context) }
+    val sync = remember { AppSync.get(context) }
     val client = remember { PluginCatalogClient() }
     val scope = rememberCoroutineScope()
     var catalog by remember { mutableStateOf<PluginCatalogDocument?>(null) }
@@ -755,9 +915,9 @@ fun PluginRepositoryScreen(sourceType: PluginSourceType, onBack: () -> Unit) {
     }
 
     val title = when {
-        sourceType == PluginSourceType.OFFICIAL -> "官方扩展商店"
+        sourceType == PluginSourceType.OFFICIAL -> "官方扩展目录"
         activeCustomSource != null -> activeCustomSource.name
-        else -> "第三方扩展商店"
+        else -> "第三方扩展目录"
     }
     PluginScaffold(title = title, onBack = onBack, snackbar = snackbar) { padding ->
         LazyColumn(
@@ -769,7 +929,7 @@ fun PluginRepositoryScreen(sourceType: PluginSourceType, onBack: () -> Unit) {
                 item {
                     Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.errorContainer) {
                         Text(
-                            "第三方插件不由项目审核、背书或保证，并与知序运行在同一进程，无法实现技术隔离。请自行判断来源可信度。",
+                            "第三方扩展不由项目审核或保证，请确认来源可信。",
                             modifier = Modifier.padding(16.dp),
                             color = MaterialTheme.colorScheme.onErrorContainer,
                         )
@@ -784,7 +944,7 @@ fun PluginRepositoryScreen(sourceType: PluginSourceType, onBack: () -> Unit) {
                             FilterChip(
                                 selected = activeCustomSource == null,
                                 onClick = { platform.selectThirdPartySource(null) },
-                                label = { Text("内置第三方仓库") },
+                                label = { Text("内置第三方目录") },
                             )
                             customSources.forEach { custom ->
                                 FilterChip(
@@ -799,15 +959,15 @@ fun PluginRepositoryScreen(sourceType: PluginSourceType, onBack: () -> Unit) {
                 if (activeCustomSource != null && activeCustomSource.trustedFingerprints.isEmpty()) {
                     item {
                         PersistentStatus(
-                            "未配置信任锚 · 仅目录发现",
-                            "当前自定义来源未登记受信任签名证书指纹，系统不会跳过签名校验；安装任何未信任签名包都会被安全拒绝。",
+                            "未配置签名指纹 · 仅目录发现",
+                            "当前自定义来源未登记受信任签名指纹，系统不会安装未验证扩展。",
                         )
                     }
                 }
             }
             if (blockedBySafeMode) {
                 item {
-                    UIStatePanel(UiState.EMPTY, "安全模式已开启，已禁止访问和下载任意第三方插件源", emptySubject = "插件")
+                    UIStatePanel(UiState.EMPTY, "安全模式已开启，已禁止访问自定义第三方目录", emptySubject = "扩展")
                 }
             } else {
                 item { OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("搜索扩展") }, modifier = Modifier.fillMaxWidth(), singleLine = true) }
@@ -832,11 +992,20 @@ fun PluginRepositoryScreen(sourceType: PluginSourceType, onBack: () -> Unit) {
                                     PluginSourcePolicy.validateCatalogForCustomSource(activeCustomSource, doc)
                                 }
                                 val result = withContext(Dispatchers.IO) {
-                                    platform.install(item.toEntry(doc), activeCustomSource)
+                                    platform.install(item.toEntry(doc), activeCustomSource, enableAfterInstall = true)
                                 }
                                 platformSnapshot = platform.snapshot()
                                 when (result) {
-                                    is PluginInstallResult.Installed -> "${result.manifest.name} 已安装，默认保持停用"
+                                    is PluginInstallResult.Installed -> {
+                                        sync.recordUserPluginChange(
+                                            pluginId = result.manifest.id,
+                                            pluginVersion = result.manifest.version,
+                                            sourceId = result.manifest.sourceId,
+                                            enabled = true,
+                                            deleted = false,
+                                        )
+                                        "${result.manifest.name} 已安装并启用"
+                                    }
                                     is PluginInstallResult.Failed -> "安装失败：${formatPluginInstallError(result.message)}"
                                 }
                             } catch (cancelled: CancellationException) { throw cancelled }
@@ -874,20 +1043,6 @@ private fun CatalogPluginCard(
     onInstall: () -> Unit,
 ) {
     val metadata = formatPluginMetadata(item.author, item.license, item.homepage, item.repository)
-    var showTechDetails by remember { mutableStateOf(false) }
-    if (showTechDetails) {
-        AlertDialog(
-            onDismissRequest = { showTechDetails = false },
-            title = { Text("技术与安全详情") },
-            text = {
-                Text(
-                    "插件标识：${item.id}\n协议版本：v${item.contractVersion}\n来源类型：${sourceType.name}\n校验码：${item.sha256}\n能力标识：${item.requiredCapabilities.joinToString { it.name }.ifBlank { "无" }}",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            },
-            confirmButton = { TextButton(onClick = { showTechDetails = false }) { Text("关闭") } },
-        )
-    }
     PluginCard {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SettingsGlyph(if (sourceType == PluginSourceType.OFFICIAL) "官" else "社", if (sourceType == PluginSourceType.OFFICIAL) InkHue.work else InkHue.amber, size = 38.dp)
@@ -900,10 +1055,9 @@ private fun CatalogPluginCard(
         if (item.description.isNotBlank()) Text(item.description, color = InkTone.soft)
         metadata.author?.let { Text("作者：$it", style = InkText.caption, color = InkTone.soft) }
         Text("所需权限：${item.requiredCapabilities.joinToString("、") { pluginCapabilityLabel(it) }.ifBlank { "无需额外权限" }}", style = InkText.caption, color = InkTone.soft)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { showTechDetails = true }) { Text("技术与安全详情") }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
             Button(onClick = onInstall, enabled = presentation.installAvailable && actionsEnabled) {
-                Text(if (installing) "正在下载并校验…" else presentation.actionLabel)
+                Text(if (installing) "安装中…" else presentation.actionLabel)
             }
         }
     }
@@ -1011,13 +1165,13 @@ private fun AddCustomPluginSourceDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 TextButton(onClick = { showAdvanced = !showAdvanced }) {
-                    Text(if (showAdvanced) "收起高级安全设置" else "高级安全设置（信任锚指纹与来源 ID）")
+                    Text(if (showAdvanced) "收起签名与网络设置" else "签名指纹与内网设置")
                 }
                 if (showAdvanced) {
                     OutlinedTextField(
                         value = sourceIdInput,
                         onValueChange = { sourceIdInput = it; errorMessage = null },
-                        label = { Text("来源 ID（配置信任锚时必填）") },
+                        label = { Text("来源 ID（配置指纹时必填）") },
                         supportingText = { Text("未配指纹留空将自动生成，仅可浏览目录") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -1051,7 +1205,7 @@ private fun AddCustomPluginSourceDialog(
                     }
                     val fingerprints = PluginSourcePolicy.parseFingerprints(fingerprintsInput)
                     if (fingerprints.isNotEmpty() && sourceIdInput.isBlank()) {
-                        throw IllegalArgumentException("配置信任锚时请填写来源 ID（须与目录及签名包中的 sourceId 一致）")
+                        throw IllegalArgumentException("配置签名指纹时请填写来源 ID（须与目录及签名包中的 sourceId 一致）")
                     }
                     PluginSourcePolicy.validateCatalogUrl(
                         raw = trimmedUrl,

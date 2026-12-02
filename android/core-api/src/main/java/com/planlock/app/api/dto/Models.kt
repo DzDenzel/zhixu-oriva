@@ -357,6 +357,8 @@ data class SyncPullResponse(
     val recordCounts: Map<String, Int>? = null,
     val planTypes: List<SyncPlanTypeView>? = null,
     val journals: List<SyncJournalView>? = null,
+    val userPlugins: List<SyncUserPluginView>? = null,
+    val pluginRecords: List<SyncPluginRecordView>? = null,
 )
 
 @Serializable
@@ -422,6 +424,8 @@ data class SyncPushRequest(
     val schedules: List<SyncScheduleItem>? = null,
     val planTypes: List<SyncPlanTypeItem>? = null,
     val journals: List<SyncJournalItem>? = null,
+    val userPlugins: List<SyncUserPluginItem>? = null,
+    val pluginRecords: List<SyncPluginRecordItem>? = null,
 )
 
 @Serializable
@@ -495,3 +499,66 @@ data class SyncItemResult(
 
 @Serializable
 data class SyncPushResponse(val results: List<SyncItemResult>? = null)
+
+@Serializable
+data class SyncUserPluginView(
+    val pluginId: String,
+    val pluginVersion: String,
+    val sourceId: String,
+    val enabled: Boolean = true,
+    val configJson: String? = null,
+    val syncVersion: Long = 0L,
+    val deleted: Boolean = false,
+    val createdAt: String? = null,
+    val updatedAt: String? = null,
+)
+
+@Serializable
+data class SyncUserPluginItem(
+    val pluginId: String,
+    val pluginVersion: String,
+    val sourceId: String,
+    val enabled: Boolean = true,
+    val configJson: String? = null,
+    val baseVersion: Long? = null,
+    val deleted: Boolean = false,
+)
+
+@Serializable
+data class SyncPluginRecordView(
+    val pluginId: String,
+    val recordKey: String,
+    val payloadJson: String,
+    val version: Long = 0L,
+    val deleted: Boolean = false,
+    val clientId: String? = null,
+    val createdAt: String? = null,
+    val updatedAt: String? = null,
+)
+
+@Serializable
+data class SyncPluginRecordItem(
+    val pluginId: String,
+    val recordKey: String,
+    val payloadJson: String,
+    val baseVersion: Long? = null,
+    val deleted: Boolean = false,
+    val clientId: String? = null,
+)
+
+@Serializable
+data class PluginCacheSyncRequest(
+    val sourceId: String,
+    val pluginId: String,
+    val catalogUrl: String? = null,
+)
+
+@Serializable
+data class PluginCacheSyncResponse(
+    val sourceId: String = "",
+    val pluginId: String = "",
+    val version: String = "",
+    val sha256: String = "",
+    val cached: Boolean = false,
+    val downloadUrl: String = "",
+)

@@ -35,6 +35,7 @@ sealed interface AssistantAction {
     data class OpenPage(override val label: String, val destination: AssistantDestination) : AssistantAction
     data class EditSchedule(val draft: AssistantScheduleDraft, override val label: String = "确认日程草稿") : AssistantAction
     data class ChangePlan(override val label: String, val planId: Long, val enabled: Boolean) : AssistantAction
+    data class CreatePlanDraft(val title: String, override val label: String = "转为正式计划") : AssistantAction
 }
 
 data class AssistantReply(val text: String, val actions: List<AssistantAction> = emptyList())

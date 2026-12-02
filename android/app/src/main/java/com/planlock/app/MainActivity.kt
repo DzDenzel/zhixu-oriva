@@ -319,6 +319,9 @@ private fun AppContent(
         // Keep signature verification and Dex I/O off the first-frame/main-thread path.
         withContext(Dispatchers.IO) {
             com.planlock.plugin.PluginHostQueries.provider = CachedPluginQueries(context)
+            com.planlock.plugin.PluginHostStorage.provider = RoomPluginStorageProvider(context)
+            sync.onUserPluginsPulled = { list -> PluginSyncBridge.reconcilePulledUserPlugins(context, list) }
+            sync.onPluginRecordsPulled = { PluginSyncBridge.onPluginRecordsSynced() }
             val configuration = com.planlock.plugin.PluginConfigurationStore(context)
             configuration.registerLegacyOwner(com.planlock.app.api.TokenStore.legacyOwnerScope(context.planLockPreferences.data.first()))
             com.planlock.plugin.PluginHostConfiguration.read = { manifest, planId ->
@@ -392,6 +395,16 @@ private fun AppContent(
     val route = entry?.destination?.route ?: TopLevelDestination.TODAY.route
     val currentRoute by rememberUpdatedState(route)
     val topRoutes = TopLevelDestination.entries.map { it.route }.toSet()
+    val loadedPlugins by com.planlock.plugin.PluginRuntimeRegistry.plugins.collectAsState()
+    val contributionRevision by com.planlock.plugin.PluginRuntimeRegistry.contributionRevision.collectAsState()
+    val hasExtensions = remember(loadedPlugins, contributionRevision) {
+        com.planlock.plugin.projectContributions(loadedPlugins, com.planlock.plugin.PluginSlots.NAV_EXTENSION).isNotEmpty()
+    }
+    LaunchedEffect(route, hasExtensions) {
+        if (route == "extension" && !hasExtensions) {
+            navController.popBackStack(TopLevelDestination.TODAY.route, inclusive = false)
+        }
+    }
 
     LaunchedEffect(Unit) {
         ExecutionFeedback.events.collect { event ->
@@ -413,7 +426,7 @@ private fun AppContent(
             // 输入法弹出时收起墨条，让助理输入台贴住键盘。
             @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
             val imeVisible = androidx.compose.foundation.layout.WindowInsets.Companion.isImeVisible
-            if ((route in topRoutes || route == "assistant") && !imeVisible) {
+            if ((route in topRoutes || route == "assistant" || (route == "extension" && hasExtensions)) && !imeVisible) {
                 NavigationBar(
                     selectedRoute = route,
                     onSelect = { destination ->
@@ -425,6 +438,15 @@ private fun AppContent(
                     },
                     onAssistant = {
                         if (route != "assistant") navController.navigate("assistant") { launchSingleTop = true }
+                    },
+                    showExtension = hasExtensions,
+                    onExtension = {
+                        if (route != "extension") {
+                            navController.navigate("extension") {
+                                popUpTo(TopLevelDestination.TODAY.route) { saveState = true }
+                                launchSingleTop = true
+                            }
+                        }
                     },
                 )
             }
@@ -476,6 +498,9 @@ private fun AppContent(
                     onAsk = { navController.navigate("assistant") { launchSingleTop = true } },
                     onOpenJournal = { compose ->
                         navController.navigate(if (compose) "journal?compose=true" else "journal") { launchSingleTop = true }
+                    },
+                    onCreatePlanDraft = { title ->
+                        navController.navigate("edit/-1?draftTitle=${android.net.Uri.encode(title)}")
                     },
                 )
             }
@@ -590,21 +615,43 @@ private fun AppContent(
             composable("settings/plugins/{pluginId}", arguments = listOf(navArgument("pluginId") { type = NavType.StringType })) { backStack ->
                 PluginDetailScreen(backStack.arguments?.getString("pluginId").orEmpty(), onBack = { navController.popBackStack() })
             }
-            composable("assistant") {
-                AssistantScreen(onBack = {
-                    if (!navController.popBackStack()) navController.navigate(TopLevelDestination.TODAY.route) { launchSingleTop = true }
-                }, onOpenPage = { destination ->
-                    navController.navigate(when (destination) {
-                        com.planlock.app.api.AssistantDestination.TODAY -> "today"
-                        com.planlock.app.api.AssistantDestination.PLANS -> "plans"
-                        com.planlock.app.api.AssistantDestination.STATS -> "stats"
-                    }) { launchSingleTop = true }
-                })
+            composable("extension") {
+                ExtensionScreen(
+                    onCreatePlanDraft = { title ->
+                        navController.navigate("edit/-1?draftTitle=${android.net.Uri.encode(title)}")
+                    },
+                    onBack = { navController.popBackStack() },
+                )
             }
-            composable("edit/{planId}", arguments = listOf(navArgument("planId") { type = NavType.LongType })) { backStack ->
+            composable("assistant") {
+                AssistantScreen(
+                    onBack = {
+                        if (!navController.popBackStack()) navController.navigate(TopLevelDestination.TODAY.route) { launchSingleTop = true }
+                    },
+                    onCreatePlanDraft = { title ->
+                        navController.navigate("edit/-1?draftTitle=${android.net.Uri.encode(title)}")
+                    },
+                    onOpenPage = { destination ->
+                        navController.navigate(when (destination) {
+                            com.planlock.app.api.AssistantDestination.TODAY -> "today"
+                            com.planlock.app.api.AssistantDestination.PLANS -> "plans"
+                            com.planlock.app.api.AssistantDestination.STATS -> "stats"
+                        }) { launchSingleTop = true }
+                    },
+                )
+            }
+            composable(
+                "edit/{planId}?draftTitle={draftTitle}",
+                arguments = listOf(
+                    navArgument("planId") { type = NavType.LongType },
+                    navArgument("draftTitle") { type = NavType.StringType; nullable = true; defaultValue = null },
+                ),
+            ) { backStack ->
                 val id = planIdForEdit(backStack.arguments?.getLong("planId"))
+                val draftTitle = backStack.arguments?.getString("draftTitle")
                 PlanEditScreen(
                     planId = id,
+                    initialTitle = draftTitle,
                     onDone = {
                         lifecycleOwner.lifecycleScope.launch { snackbar.showSnackbar("保存成功") }
                         navController.navigate(TopLevelDestination.PLANS.route) {
@@ -634,6 +681,6 @@ private fun AppContent(
 // -1 is the existing creation route; timestamp-based offline plan ids are negative too.
 internal fun planIdForEdit(routeId: Long?): Long? = routeId?.takeUnless { it == -1L }
 
-private val tabRouteSet = TopLevelDestination.entries.map { it.route }.toSet() + "assistant"
+private val tabRouteSet = TopLevelDestination.entries.map { it.route }.toSet() + "assistant" + "extension"
 
 internal fun isTabRoute(route: String?): Boolean = route in tabRouteSet

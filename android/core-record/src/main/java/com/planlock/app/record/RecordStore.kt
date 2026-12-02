@@ -16,8 +16,10 @@ import com.planlock.app.api.dto.ViolationRecordRequest
 import com.planlock.app.record.entity.JournalSnapshotEntity
 import com.planlock.app.record.entity.PendingRecordEntity
 import com.planlock.app.record.entity.PlanSnapshotEntity
+import com.planlock.app.record.entity.PluginRecordEntity
 import com.planlock.app.record.entity.StrategySnapshotEntity
 import com.planlock.app.record.entity.ScheduleSnapshotEntity
+import com.planlock.app.record.entity.UserPluginEntity
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.withContext
@@ -57,6 +59,8 @@ class RecordStore(private val database: PlanLockDatabase, private val historySco
     internal val pendingDao = ScopedPending(database.pendingRecordDao(), ::dataScope)
     internal val scheduleDao = ScopedSchedules(database.scheduleSnapshotDao(), ::dataScope)
     internal val journalDao = ScopedJournals(database.journalSnapshotDao(), ::dataScope)
+    internal val userPluginDao = ScopedUserPlugins(database.userPluginDao(), ::dataScope)
+    internal val pluginRecordDao = ScopedPluginRecords(database.pluginRecordDao(), ::dataScope)
     private val aggregateDao = ScopedAggregates(database.behaviorAggregateDao(), ::dataScope)
     private val retention = BehaviorRetentionPolicy()
     private val historyDao = database.executionHistoryDao()
@@ -199,7 +203,9 @@ class RecordStore(private val database: PlanLockDatabase, private val historySco
         database.planSnapshotDao().all(source).size +
             database.scheduleSnapshotDao().all(source).size +
             typeDao.all(source).count { !it.deleted } +
-            database.journalSnapshotDao().active(source).size
+            database.journalSnapshotDao().active(source).size +
+            database.userPluginDao().active(source).size +
+            database.pluginRecordDao().all(source).count { !it.deleted }
     }
 
     /** Session owner invokes this only after a successful server merge (including local-only guests). */
@@ -215,6 +221,16 @@ class RecordStore(private val database: PlanLockDatabase, private val historySco
                 if (existing == null || type.deleted && !existing.deleted) typeDao.upsert(listOf(type.copy(scope = destination)))
             }
             typeDao.clear(source)
+            val destPlugins = userPluginDao.all().associateBy { it.pluginId }
+            database.userPluginDao().all(source).forEach { row ->
+                if (row.pluginId !in destPlugins) userPluginDao.upsertAll(listOf(row.copy(scope = destination)))
+            }
+            database.userPluginDao().deleteScope(source)
+            val destRecords = pluginRecordDao.all().associateBy { it.pluginId to it.recordKey }
+            database.pluginRecordDao().all(source).forEach { row ->
+                if ((row.pluginId to row.recordKey) !in destRecords) pluginRecordDao.upsertAll(listOf(row.copy(scope = destination)))
+            }
+            database.pluginRecordDao().deleteScope(source)
             check(sourcePlans.none { row -> planDao.all().any { it.id == row.id } } &&
                 sourceSchedules.none { row -> scheduleDao.all().any { it.id == row.id } }) { "合并身份冲突，游客内容已保留" }
             reconcileGuestJournalsBeforeMove(source, destination)
@@ -454,6 +470,8 @@ class RecordStore(private val database: PlanLockDatabase, private val historySco
         schedules: List<SyncScheduleView> = emptyList(),
         planTypes: List<SyncPlanTypeView> = emptyList(),
         journals: List<SyncJournalView>? = emptyList(),
+        userPlugins: List<SyncUserPluginView>? = null,
+        pluginRecords: List<SyncPluginRecordView>? = null,
     ) =
         scopedTransaction {
             val knownIds=planDao.all().mapTo(mutableSetOf()) { it.id }
@@ -462,6 +480,8 @@ class RecordStore(private val database: PlanLockDatabase, private val historySco
             if(plans.any { it.id !in knownIds }) historyDao.saveCursor(com.planlock.app.record.entity.RecordHistoryCursor(dataScope()))
             reconciler.reconcile(plans, strategies, schedules, journals)
             mergePlanTypes(planTypes)
+            if (userPlugins != null) mergeUserPlugins(userPlugins)
+            if (pluginRecords != null) mergePluginRecords(pluginRecords)
         }
 
     suspend fun enqueueExecution(req: ExecutionRecordRequest) {
@@ -1150,7 +1170,354 @@ class RecordStore(private val database: PlanLockDatabase, private val historySco
         return JournalRules.exportMarkdown(items, scopeLabel = scopeLabel)
     }
 
+    // ---- 跨端插件清单与通用键值存储（v2.6 Room v13）：dataScope + pluginId 双重隔离 ----
+
+    suspend fun userPlugins(): List<UserPluginEntity> = scopedTransaction { userPluginDao.active() }
+
+    suspend fun allUserPlugins(): List<UserPluginEntity> = scopedTransaction { userPluginDao.all() }
+
+    suspend fun userPlugin(pluginId: String): UserPluginEntity? = scopedTransaction { userPluginDao.byPluginId(pluginId) }
+
+    suspend fun saveUserPlugin(
+        pluginId: String,
+        pluginVersion: String,
+        sourceId: String,
+        enabled: Boolean,
+        configJson: String? = null,
+        deleted: Boolean = false,
+    ) = scopedTransaction {
+        require(pluginId.isNotBlank() && pluginId.length <= 128) { "插件标识无效" }
+        require(pluginVersion.isNotBlank() && pluginVersion.length <= 64) { "插件版本无效" }
+        require(sourceId.isNotBlank() && sourceId.length <= 64) { "插件来源无效" }
+        configJson?.let {
+            require(it.toByteArray(Charsets.UTF_8).size <= MAX_PLUGIN_RECORD_JSON_BYTES) { "插件配置超出大小上限" }
+        }
+        val existing = userPluginDao.byPluginId(pluginId)
+        val pendingRows = pendingDao.all().filter {
+            it.type == "user_plugin_upsert" && Json.decodeFromString<UserPluginPendingUpsert>(it.payload.orEmpty()).item.pluginId == pluginId
+        }
+        if (deleted && (existing == null || !existing.synced)) {
+            pendingDao.delete(pendingRows.map { it.id })
+            if (existing != null) userPluginDao.delete(pluginId)
+            return@scopedTransaction
+        }
+        val synced = existing?.synced == true
+        val baseVersion = if (synced) existing?.syncVersion else null
+        userPluginDao.upsertAll(
+            listOf(
+                UserPluginEntity(
+                    pluginId = pluginId,
+                    pluginVersion = pluginVersion,
+                    sourceId = sourceId,
+                    enabled = enabled,
+                    configJson = configJson,
+                    syncVersion = existing?.syncVersion ?: 0L,
+                    deleted = deleted,
+                    createdAt = existing?.createdAt,
+                    updatedAt = existing?.updatedAt,
+                    synced = synced,
+                    scope = dataScope(),
+                )
+            )
+        )
+        val syncItem = SyncUserPluginItem(
+            pluginId = pluginId,
+            pluginVersion = pluginVersion,
+            sourceId = sourceId,
+            enabled = enabled,
+            configJson = configJson,
+            baseVersion = baseVersion,
+            deleted = deleted,
+        )
+        val latest = pendingRows.lastOrNull()
+        if (latest != null) {
+            if (pendingRows.size > 1) pendingDao.delete(pendingRows.dropLast(1).map { it.id })
+            val prevQueued = Json.decodeFromString<UserPluginPendingUpsert>(latest.payload.orEmpty())
+            val mergedItem = syncItem.copy(baseVersion = prevQueued.item.baseVersion ?: baseVersion)
+            pendingDao.update(latest.copy(payload = Json.encodeToString(UserPluginPendingUpsert(mergedItem))))
+        } else {
+            pendingDao.insert(
+                PendingRecordEntity(
+                    type = "user_plugin_upsert",
+                    planId = null,
+                    clientId = "user-plugin-${UUID.randomUUID()}",
+                    payload = Json.encodeToString(UserPluginPendingUpsert(syncItem)),
+                )
+            )
+        }
+    }
+
+    suspend fun acknowledgeUserPlugin(sent: PendingRecordEntity, version: Long) = scopedTransaction {
+        check(sent.scope == dataScope()) { "上传身份已变化" }
+        require(version >= 0)
+        val queued = Json.decodeFromString<UserPluginPendingUpsert>(sent.payload.orEmpty())
+        val current = userPluginDao.byPluginId(queued.item.pluginId)
+        if (current != null) {
+            userPluginDao.upsertAll(listOf(current.copy(syncVersion = version, synced = true)))
+        }
+        pendingDao.delete(listOf(sent.id))
+        pendingDao.all().filter { it.type == "user_plugin_upsert" }.forEach { row ->
+            val later = Json.decodeFromString<UserPluginPendingUpsert>(row.payload.orEmpty())
+            if (later.item.pluginId == queued.item.pluginId) {
+                pendingDao.update(row.copy(payload = Json.encodeToString(later.copy(item = later.item.copy(baseVersion = version)))))
+            }
+        }
+    }
+
+    suspend fun rebaseUserPluginPending(sent: PendingRecordEntity, remote: SyncUserPluginView?) = scopedTransaction {
+        check(sent.scope == dataScope()) { "上传身份已变化" }
+        val queued = Json.decodeFromString<UserPluginPendingUpsert>(sent.payload.orEmpty())
+        val pluginId = queued.item.pluginId
+        val nextBase = remote?.syncVersion
+        userPluginDao.byPluginId(pluginId)?.let { current ->
+            userPluginDao.upsertAll(listOf(current.copy(syncVersion = nextBase ?: 0L, synced = remote != null)))
+        }
+        pendingDao.all().filter { it.type == "user_plugin_upsert" }.forEach { row ->
+            val item = Json.decodeFromString<UserPluginPendingUpsert>(row.payload.orEmpty()).item
+            if (item.pluginId == pluginId) {
+                pendingDao.update(row.copy(payload = Json.encodeToString(UserPluginPendingUpsert(item.copy(baseVersion = nextBase)))))
+            }
+        }
+    }
+
+    private suspend fun mergeUserPlugins(remote: List<SyncUserPluginView>) {
+        val pendingIds = pendingDao.all()
+            .filter { it.type == "user_plugin_upsert" }
+            .map { Json.decodeFromString<UserPluginPendingUpsert>(it.payload.orEmpty()).item.pluginId }
+            .toSet()
+        val existing = userPluginDao.all().associateBy { it.pluginId }
+        remote.forEach { row ->
+            if (row.pluginId !in pendingIds) {
+                val old = existing[row.pluginId]
+                if (old == null || !old.synced || row.syncVersion >= old.syncVersion) {
+                    userPluginDao.upsertAll(
+                        listOf(
+                            UserPluginEntity(
+                                pluginId = row.pluginId,
+                                pluginVersion = row.pluginVersion,
+                                sourceId = row.sourceId,
+                                enabled = row.enabled,
+                                configJson = row.configJson,
+                                syncVersion = row.syncVersion,
+                                deleted = row.deleted,
+                                createdAt = row.createdAt,
+                                updatedAt = row.updatedAt,
+                                synced = true,
+                                scope = dataScope(),
+                            )
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun getPluginRecord(pluginId: String, recordKey: String): String? = scopedTransaction {
+        validatePluginStorageKey(pluginId, recordKey)
+        pluginRecordDao.byKey(pluginId, recordKey)?.takeIf { !it.deleted }?.payloadJson
+    }
+
+    suspend fun listPluginRecords(pluginId: String, prefix: String? = null): List<Pair<String, String>> = scopedTransaction {
+        require(pluginId.isNotBlank() && pluginId.length <= 128 && pluginId.none { it.isISOControl() }) { "插件标识无效" }
+        val p = prefix?.takeIf { it.isNotEmpty() }
+        pluginRecordDao.activeForPlugin(pluginId)
+            .filter { p == null || it.recordKey.startsWith(p) }
+            .map { it.recordKey to it.payloadJson }
+    }
+
+    suspend fun setPluginRecord(pluginId: String, recordKey: String, payloadJson: String) = scopedTransaction {
+        validatePluginStorageKey(pluginId, recordKey)
+        require(payloadJson.toByteArray(Charsets.UTF_8).size <= MAX_PLUGIN_RECORD_JSON_BYTES) {
+            "单条插件数据不得超过 16 KiB"
+        }
+        val existing = pluginRecordDao.byKey(pluginId, recordKey)
+        if (existing == null || existing.deleted) {
+            val activeCount = pluginRecordDao.countActiveForPlugin(pluginId)
+            require(activeCount < MAX_PLUGIN_RECORDS_PER_PLUGIN) {
+                "单插件存储键数量已达上限（200 条）"
+            }
+        }
+        val synced = existing?.synced == true
+        val baseVersion = if (synced) existing?.version else null
+        val mutationClientId = "prec-${UUID.randomUUID()}"
+        val pendingRows = pendingDao.all().filter { row ->
+            row.type == "plugin_record_upsert" &&
+                Json.decodeFromString<PluginRecordPendingUpsert>(row.payload.orEmpty()).item.let {
+                    it.pluginId == pluginId && it.recordKey == recordKey
+                }
+        }
+        pluginRecordDao.upsertAll(
+            listOf(
+                PluginRecordEntity(
+                    pluginId = pluginId,
+                    recordKey = recordKey,
+                    payloadJson = payloadJson,
+                    version = existing?.version ?: 0L,
+                    deleted = false,
+                    clientId = mutationClientId,
+                    createdAt = existing?.createdAt,
+                    updatedAt = existing?.updatedAt,
+                    synced = synced,
+                    scope = dataScope(),
+                )
+            )
+        )
+        val syncItem = SyncPluginRecordItem(
+            pluginId = pluginId,
+            recordKey = recordKey,
+            payloadJson = payloadJson,
+            baseVersion = baseVersion,
+            deleted = false,
+            clientId = mutationClientId,
+        )
+        val latest = pendingRows.lastOrNull()
+        if (latest != null) {
+            if (pendingRows.size > 1) pendingDao.delete(pendingRows.dropLast(1).map { it.id })
+            val prevQueued = Json.decodeFromString<PluginRecordPendingUpsert>(latest.payload.orEmpty())
+            val mergedItem = syncItem.copy(baseVersion = prevQueued.item.baseVersion ?: baseVersion)
+            pendingDao.update(latest.copy(clientId = mutationClientId, payload = Json.encodeToString(PluginRecordPendingUpsert(mergedItem))))
+        } else {
+            pendingDao.insert(
+                PendingRecordEntity(
+                    type = "plugin_record_upsert",
+                    planId = null,
+                    clientId = mutationClientId,
+                    payload = Json.encodeToString(PluginRecordPendingUpsert(syncItem)),
+                )
+            )
+        }
+    }
+
+    suspend fun removePluginRecord(pluginId: String, recordKey: String) = scopedTransaction {
+        validatePluginStorageKey(pluginId, recordKey)
+        val existing = pluginRecordDao.byKey(pluginId, recordKey) ?: return@scopedTransaction
+        val pendingRows = pendingDao.all().filter { row ->
+            row.type == "plugin_record_upsert" &&
+                Json.decodeFromString<PluginRecordPendingUpsert>(row.payload.orEmpty()).item.let {
+                    it.pluginId == pluginId && it.recordKey == recordKey
+                }
+        }
+        if (!existing.synced) {
+            pendingDao.delete(pendingRows.map { it.id })
+            pluginRecordDao.delete(pluginId, recordKey)
+            return@scopedTransaction
+        }
+        if (existing.deleted && pendingRows.any { Json.decodeFromString<PluginRecordPendingUpsert>(it.payload.orEmpty()).item.deleted }) {
+            return@scopedTransaction
+        }
+        val mutationClientId = "prec-del-${UUID.randomUUID()}"
+        pluginRecordDao.upsertAll(
+            listOf(
+                existing.copy(
+                    payloadJson = "{}",
+                    deleted = true,
+                    clientId = mutationClientId,
+                )
+            )
+        )
+        val syncItem = SyncPluginRecordItem(
+            pluginId = pluginId,
+            recordKey = recordKey,
+            payloadJson = "{}",
+            baseVersion = existing.version,
+            deleted = true,
+            clientId = mutationClientId,
+        )
+        val latest = pendingRows.lastOrNull()
+        if (latest != null) {
+            if (pendingRows.size > 1) pendingDao.delete(pendingRows.dropLast(1).map { it.id })
+            val prevQueued = Json.decodeFromString<PluginRecordPendingUpsert>(latest.payload.orEmpty())
+            val mergedItem = syncItem.copy(baseVersion = prevQueued.item.baseVersion ?: existing.version)
+            pendingDao.update(latest.copy(clientId = mutationClientId, payload = Json.encodeToString(PluginRecordPendingUpsert(mergedItem))))
+        } else {
+            pendingDao.insert(
+                PendingRecordEntity(
+                    type = "plugin_record_upsert",
+                    planId = null,
+                    clientId = mutationClientId,
+                    payload = Json.encodeToString(PluginRecordPendingUpsert(syncItem)),
+                )
+            )
+        }
+    }
+
+    suspend fun acknowledgePluginRecord(sent: PendingRecordEntity, version: Long) = scopedTransaction {
+        check(sent.scope == dataScope()) { "上传身份已变化" }
+        require(version >= 0)
+        val queued = Json.decodeFromString<PluginRecordPendingUpsert>(sent.payload.orEmpty())
+        val current = pluginRecordDao.byKey(queued.item.pluginId, queued.item.recordKey)
+        if (current != null) {
+            pluginRecordDao.upsertAll(listOf(current.copy(version = version, synced = true)))
+        }
+        pendingDao.delete(listOf(sent.id))
+        pendingDao.all().filter { it.type == "plugin_record_upsert" }.forEach { row ->
+            val later = Json.decodeFromString<PluginRecordPendingUpsert>(row.payload.orEmpty())
+            if (later.item.pluginId == queued.item.pluginId && later.item.recordKey == queued.item.recordKey) {
+                pendingDao.update(row.copy(payload = Json.encodeToString(later.copy(item = later.item.copy(baseVersion = version)))))
+            }
+        }
+    }
+
+    suspend fun rebasePluginRecordPending(sent: PendingRecordEntity, remote: SyncPluginRecordView?) = scopedTransaction {
+        check(sent.scope == dataScope()) { "上传身份已变化" }
+        val queued = Json.decodeFromString<PluginRecordPendingUpsert>(sent.payload.orEmpty())
+        val pluginId = queued.item.pluginId
+        val recordKey = queued.item.recordKey
+        val nextBase = remote?.version
+        pluginRecordDao.byKey(pluginId, recordKey)?.let { current ->
+            pluginRecordDao.upsertAll(listOf(current.copy(version = nextBase ?: 0L, synced = remote != null)))
+        }
+        pendingDao.all().filter { it.type == "plugin_record_upsert" }.forEach { row ->
+            val item = Json.decodeFromString<PluginRecordPendingUpsert>(row.payload.orEmpty()).item
+            if (item.pluginId == pluginId && item.recordKey == recordKey) {
+                pendingDao.update(row.copy(payload = Json.encodeToString(PluginRecordPendingUpsert(item.copy(baseVersion = nextBase)))))
+            }
+        }
+    }
+
+    private suspend fun mergePluginRecords(remote: List<SyncPluginRecordView>) {
+        val pendingKeys = pendingDao.all()
+            .filter { it.type == "plugin_record_upsert" }
+            .map {
+                val item = Json.decodeFromString<PluginRecordPendingUpsert>(it.payload.orEmpty()).item
+                item.pluginId to item.recordKey
+            }
+            .toSet()
+        val existing = pluginRecordDao.all().associateBy { it.pluginId to it.recordKey }
+        remote.forEach { row ->
+            val key = row.pluginId to row.recordKey
+            if (key !in pendingKeys) {
+                val old = existing[key]
+                if (old == null || !old.synced || row.version >= old.version) {
+                    pluginRecordDao.upsertAll(
+                        listOf(
+                            PluginRecordEntity(
+                                pluginId = row.pluginId,
+                                recordKey = row.recordKey,
+                                payloadJson = row.payloadJson,
+                                version = row.version,
+                                deleted = row.deleted,
+                                clientId = row.clientId,
+                                createdAt = row.createdAt,
+                                updatedAt = row.updatedAt,
+                                synced = true,
+                                scope = dataScope(),
+                            )
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun validatePluginStorageKey(pluginId: String, recordKey: String) {
+        require(pluginId.isNotBlank() && pluginId.length <= 128 && pluginId.none { it.isISOControl() }) { "插件标识无效" }
+        require(recordKey.isNotBlank() && recordKey.length <= 128 && recordKey.none { it.isISOControl() }) { "存储键无效" }
+    }
+
     companion object {
+        const val MAX_PLUGIN_RECORD_JSON_BYTES = 16 * 1024
+        const val MAX_PLUGIN_RECORDS_PER_PLUGIN = 200
         private val pendingMutex = Mutex()
         private val METADATA_TYPES = setOf("plan_identity", "schedule_identity", "journal_identity", "journal_attempted", "local_confirmation", "sync_conflict", "bulk_delete", "plan_restoration", "schedule_restoration", "history_seed")
     }
@@ -1161,6 +1528,12 @@ data class SchedulePendingUpsert(val localId: Long, val baseVersion: Long?, val 
 
 @kotlinx.serialization.Serializable
 data class JournalPendingUpsert(val localId: Long, val baseVersion: Long?, val item: SyncJournalItem)
+
+@kotlinx.serialization.Serializable
+data class UserPluginPendingUpsert(val item: SyncUserPluginItem)
+
+@kotlinx.serialization.Serializable
+data class PluginRecordPendingUpsert(val item: SyncPluginRecordItem)
 
 private fun SyncScheduleView.toEntity() = ScheduleSnapshotEntity(
     id, userId, title, startDate, startTime, endDate, endTime, allDay, location, note,

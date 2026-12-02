@@ -19,7 +19,8 @@ class PluginPresentationTest {
         assertEquals("回桌面", pluginCapabilityLabel(PluginCapability.HOME))
         assertEquals("震动", pluginCapabilityLabel(PluginCapability.HAPTIC))
         assertEquals("反馈", pluginCapabilityLabel(PluginCapability.FEEDBACK))
-        assertEquals(12, PluginCapability.entries.map(::pluginCapabilityLabel).distinct().size)
+        assertEquals("插件存储", pluginCapabilityLabel(PluginCapability.STORAGE))
+        assertEquals(13, PluginCapability.entries.map(::pluginCapabilityLabel).distinct().size)
         assertEquals(ids, PluginCapability.entries.map { it.name })
     }
     @Test fun `known platforms use familiar names and unknown platforms retain their identity`() {
@@ -33,7 +34,24 @@ class PluginPresentationTest {
     @Test fun `slot descriptions keep raw identifiers available separately`() {
         assertEquals("计划详情", pluginSlotLabel(PluginSlots.PLAN_DETAIL_PROTECTION))
         assertEquals("计划编辑", pluginSlotLabel(PluginSlots.PLAN_EDIT_CONFIGURATION))
+        assertEquals("今日页", pluginSlotLabel(PluginSlots.TODAY_SECTION))
+        assertEquals("扩展页", pluginSlotLabel(PluginSlots.NAV_EXTENSION))
+        assertEquals("知序助理", pluginSlotLabel(PluginSlots.ASSISTANT_TOOL))
         assertEquals("其他界面位置", pluginSlotLabel("future.slot"))
+    }
+
+    @Test fun `hashless permission confirmation and source badge labels stay human friendly`() {
+        val noCapCopy = formatPermissionConfirmCopy("每日轻单", emptySet())
+        assertTrue(noCapCopy.contains("无需额外系统权限"))
+        assertFalse(noCapCopy.contains("SHA"))
+
+        val withCapCopy = formatPermissionConfirmCopy("每日轻单", setOf(PluginCapability.STORAGE))
+        assertTrue(withCapCopy.contains("插件存储"))
+        assertFalse(withCapCopy.contains("STORAGE"))
+
+        assertEquals("官方精选", pluginSourceBadgeLabel("official", PluginSourceType.OFFICIAL))
+        assertEquals("开源社区", pluginSourceBadgeLabel("oriva-community-examples", PluginSourceType.THIRD_PARTY))
+        assertEquals("第三方扩展", pluginSourceBadgeLabel("custom-1", PluginSourceType.THIRD_PARTY))
     }
     @Test fun `optional metadata filters dangerous schemes and formats safe urls`() {
         val safe = formatPluginMetadata(
@@ -82,6 +100,6 @@ class PluginPresentationTest {
 
         assertFalse(formatPluginNetworkError(ConnectException("Failed to connect to /10.0.2.2:18080")).contains("10.0.2.2"))
         assertTrue(formatPluginNetworkError(SocketTimeoutException("timeout")).contains("超时"))
-        assertEquals(12, PluginCapability.entries.map(::pluginCapabilityExplanation).distinct().size)
+        assertEquals(13, PluginCapability.entries.map(::pluginCapabilityExplanation).distinct().size)
     }
 }

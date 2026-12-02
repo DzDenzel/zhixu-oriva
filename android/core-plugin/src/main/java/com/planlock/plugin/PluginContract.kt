@@ -8,7 +8,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.json.Json
 
-const val CURRENT_PLUGIN_CONTRACT_VERSION = 2
+const val CURRENT_PLUGIN_CONTRACT_VERSION = 3
 
 @Serializable
 enum class PluginType { @SerialName("dex") DEX, @SerialName("js") JS }
@@ -17,7 +17,12 @@ enum class PluginType { @SerialName("dex") DEX, @SerialName("js") JS }
 enum class PluginSourceType { OFFICIAL, THIRD_PARTY }
 
 @Serializable
-enum class PluginCapability { OVERLAY, HOME, HAPTIC, FEEDBACK, USAGE_STATS, ACCESSIBILITY, DND, NOTIFICATIONS, LOCATION, QUERY_TODAY, QUERY_PLAN, QUERY_REPORT }
+enum class PluginCapability {
+    OVERLAY, HOME, HAPTIC, FEEDBACK,
+    USAGE_STATS, ACCESSIBILITY, DND, NOTIFICATIONS, LOCATION,
+    QUERY_TODAY, QUERY_PLAN, QUERY_REPORT,
+    STORAGE,
+}
 
 @Serializable
 data class PluginManifest(
@@ -73,7 +78,9 @@ object PluginManifestCodec {
         require(it.contractVersion in 1..CURRENT_PLUGIN_CONTRACT_VERSION) {
             "Unsupported plugin contract ${it.contractVersion}"
         }
-        require(it.type != PluginType.JS || it.contractVersion == 2) { "JS requires contract v2" }
+        require(it.type != PluginType.JS || it.contractVersion in 2..CURRENT_PLUGIN_CONTRACT_VERSION) {
+            "JS requires contract v2 or v3"
+        }
         if (it.type == PluginType.JS) require(it.entryPoint.matches(Regex("[A-Za-z_$][A-Za-z0-9_$]*"))) { "Invalid JS entry function" }
         validateContributions(it)
         it.copy(

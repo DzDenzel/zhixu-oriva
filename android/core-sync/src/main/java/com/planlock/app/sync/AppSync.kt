@@ -22,6 +22,8 @@ class AppSync private constructor(context: Context) {
     private val records = RecordStore(app)
     var beforePlanMapping: suspend (Long, Long) -> Unit = { _, _ -> }
     var afterGuestMerge: suspend (List<String>, String) -> Unit = { _, _ -> }
+    var onUserPluginsPulled: (suspend (List<SyncUserPluginView>) -> Unit)? = null
+    var onPluginRecordsPulled: (suspend (List<SyncPluginRecordView>) -> Unit)? = null
     private val client = SyncClient(api, records, owner = { TokenStore.userId }) { old, new -> beforePlanMapping(old, new) }
     val cache = SyncOverviewCache(app.planLockPreferences)
     val foregroundGate = ForegroundSyncGate()
@@ -115,6 +117,39 @@ class AppSync private constructor(context: Context) {
     fun localChangesCommitted() {
         coordinator.pendingFeedback("未同步，已保留本机数据")
         uploads.trySend(records.currentScope())
+    }
+
+    suspend fun recordUserPluginChange(
+        pluginId: String,
+        pluginVersion: String,
+        sourceId: String,
+        enabled: Boolean,
+        configJson: String? = null,
+        deleted: Boolean = false,
+    ) {
+        withLocalMutation {
+            records.saveUserPlugin(
+                pluginId = pluginId,
+                pluginVersion = pluginVersion,
+                sourceId = sourceId,
+                enabled = enabled,
+                configJson = configJson,
+                deleted = deleted,
+            )
+        }
+        localChangesCommitted()
+    }
+
+    fun bestEffortCachePlugin(sourceId: String, pluginId: String, catalogUrl: String?) {
+        if (ConnectionStore.state.value.config == null) return
+        scope.launch {
+            runCatching {
+                ensureSession()
+                withTimeout(10_000) {
+                    api.cachePlugin(PluginCacheSyncRequest(sourceId = sourceId, pluginId = pluginId, catalogUrl = catalogUrl))
+                }
+            }
+        }
     }
 
     suspend fun commitLogin(auth: AuthResponse, connection: ConnectionState): Long? = withSessionChange {
@@ -212,7 +247,8 @@ class AppSync private constructor(context: Context) {
             catch (e: Exception) { failures += e }
         }
         part { client.pushPendingRecords() }
-        part { withTimeout(10_000) { client.pull() } }
+        var pulledSnapshot: SyncPullResponse? = null
+        part { pulledSnapshot = withTimeout(10_000) { client.pull() } }
         part { withTimeout(30_000) { client.pullHistory() } }
         part { val r = withTimeout(10_000) { api.today(java.util.TimeZone.getDefault().id) }; check(r.code == 0); overview = overview.copy(today = checkNotNull(r.data)) }
         part {
@@ -232,6 +268,18 @@ class AppSync private constructor(context: Context) {
         } catch (e: CancellationException) { throw e } catch (_: Exception) { }
         // Never assign a response received across an identity change to the new account.
         if (owner == TokenStore.userId) cache.save(owner, overview)
+        pulledSnapshot?.let { pulled ->
+            if (owner == TokenStore.userId) {
+                try {
+                    pulled.userPlugins?.let { onUserPluginsPulled?.invoke(it) }
+                    pulled.pluginRecords?.let { onPluginRecordsPulled?.invoke(it) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Plugin auto-fetch/reload never blocks core plan & schedule synchronization.
+                }
+            }
+        }
         if (failures.isNotEmpty()) throw failures.first()
     }
     fun weatherLocationChanged(): Job = scope.launch {

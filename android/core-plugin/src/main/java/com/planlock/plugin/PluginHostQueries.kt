@@ -8,6 +8,29 @@ object PluginHostQueries : PluginQueryProvider {
     override fun queryReport(period: String): String = provider.queryReport(period)
 }
 
+interface PluginStorageProvider {
+    fun get(pluginId: String, key: String): String?
+    fun set(pluginId: String, key: String, valueJson: String)
+    fun remove(pluginId: String, key: String)
+    fun list(pluginId: String, prefix: String? = null): List<Pair<String, String>>
+}
+
+object EmptyPluginStorageProvider : PluginStorageProvider {
+    override fun get(pluginId: String, key: String): String? = error("Host storage unavailable")
+    override fun set(pluginId: String, key: String, valueJson: String) = error("Host storage unavailable")
+    override fun remove(pluginId: String, key: String) = error("Host storage unavailable")
+    override fun list(pluginId: String, prefix: String?): List<Pair<String, String>> = error("Host storage unavailable")
+}
+
+/** Registered by the application. Storage reads/writes are strictly isolated by host-bound pluginId. */
+object PluginHostStorage : PluginStorageProvider {
+    @Volatile var provider: PluginStorageProvider = EmptyPluginStorageProvider
+    override fun get(pluginId: String, key: String): String? = provider.get(pluginId, key)
+    override fun set(pluginId: String, key: String, valueJson: String) = provider.set(pluginId, key, valueJson)
+    override fun remove(pluginId: String, key: String) = provider.remove(pluginId, key)
+    override fun list(pluginId: String, prefix: String?): List<Pair<String, String>> = provider.list(pluginId, prefix)
+}
+
 object PluginHostConfiguration {
     @Volatile var read: (PluginManifest, Long) -> Map<String, String> = { _, _ -> emptyMap() }
 }

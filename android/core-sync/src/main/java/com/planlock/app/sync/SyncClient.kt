@@ -23,6 +23,8 @@ class SyncClient(private val api: PlanLockApi, private val recordStore: RecordSt
             requireNotNull(data.schedules),
             data.planTypes.orEmpty(),
             data.journals,
+            data.userPlugins,
+            data.pluginRecords,
         )
         data
     }
@@ -163,12 +165,72 @@ class SyncClient(private val api: PlanLockApi, private val recordStore: RecordSt
                 } else confirmConflict(live, result?.code ?: response.code)
             } else false
         }
+        "user_plugin_upsert" -> sendUserPlugin(p, allowRebaseRetry = true)
+        "plugin_record_upsert" -> sendPluginRecord(p, allowRebaseRetry = true)
         else -> if (p.planId?.let { it <= 0 } == true) false else when (val upload = p.toPendingUpload()) {
             is PendingUpload.Execution -> finish(p, api.reportExecution(upload.request).code == 0)
             is PendingUpload.Violation -> finish(p, api.reportViolation(upload.request).code == 0)
             is PendingUpload.Unlock -> finish(p, api.reportUnlock(upload.request).code == 0)
             null -> false
         }
+    }
+
+    private suspend fun sendUserPlugin(p: PendingRecordEntity, allowRebaseRetry: Boolean): Boolean {
+        val queued = Json.decodeFromString<UserPluginPendingUpsert>(p.payload.orEmpty())
+        val response = api.syncPush(SyncPushRequest(userPlugins = listOf(queued.item)))
+        val result = response.data?.results?.singleOrNull()
+        val expectedKey = "userPlugin:${queued.item.pluginId}"
+        val valid = response.code == 0 && result?.ok == true && result.key == expectedKey &&
+            result.version != null && requireNotNull(result.version) >= 0
+        if (valid) {
+            recordStore.acknowledgeUserPlugin(p, requireNotNull(result?.version))
+            return true
+        }
+        val code = result?.code ?: response.code
+        if (code in setOf(1409, 1003)) {
+            val snapshot = remoteSnapshot() ?: return false
+            val remote = snapshot.userPlugins?.firstOrNull { it.pluginId == queued.item.pluginId }
+            if (remote != null && sameUserPlugin(queued.item, remote) && remote.syncVersion >= 0) {
+                recordStore.acknowledgeUserPlugin(p, remote.syncVersion)
+                return true
+            }
+            if (allowRebaseRetry) {
+                recordStore.rebaseUserPluginPending(p, remote)
+                val rebased = recordStore.pendingById(p.id) ?: return false
+                return sendUserPlugin(rebased, allowRebaseRetry = false)
+            }
+        }
+        return false
+    }
+
+    private suspend fun sendPluginRecord(p: PendingRecordEntity, allowRebaseRetry: Boolean): Boolean {
+        val queued = Json.decodeFromString<PluginRecordPendingUpsert>(p.payload.orEmpty())
+        val response = api.syncPush(SyncPushRequest(pluginRecords = listOf(queued.item)))
+        val result = response.data?.results?.singleOrNull()
+        val expectedKey = "pluginRecord:${queued.item.pluginId}:${queued.item.recordKey}"
+        val valid = response.code == 0 && result?.ok == true && result.key == expectedKey &&
+            result.version != null && requireNotNull(result.version) >= 0
+        if (valid) {
+            recordStore.acknowledgePluginRecord(p, requireNotNull(result?.version))
+            return true
+        }
+        val code = result?.code ?: response.code
+        if (code in setOf(1409, 1003)) {
+            val snapshot = remoteSnapshot() ?: return false
+            val remote = snapshot.pluginRecords?.firstOrNull {
+                it.pluginId == queued.item.pluginId && it.recordKey == queued.item.recordKey
+            }
+            if (remote != null && samePluginRecord(queued.item, remote) && remote.version >= 0) {
+                recordStore.acknowledgePluginRecord(p, remote.version)
+                return true
+            }
+            if (allowRebaseRetry) {
+                recordStore.rebasePluginRecordPending(p, remote)
+                val rebased = recordStore.pendingById(p.id) ?: return false
+                return sendPluginRecord(rebased, allowRebaseRetry = false)
+            }
+        }
+        return false
     }
 
     private suspend fun remoteSnapshot(): SyncPullResponse? = api.syncPull().let {
@@ -192,6 +254,14 @@ class SyncClient(private val api: PlanLockApi, private val recordStore: RecordSt
         check(journals.all { it.id > 0 && com.planlock.app.api.JournalRules.isValidIsoDate(it.entryDate) } &&
             journals.map { it.id }.distinct().size == journals.size)
         check(strategies.all { s -> plans.any { it.id == s.planId } } && strategies.map { it.planId }.distinct().size == strategies.size)
+        data.userPlugins?.let { plugins ->
+            check(plugins.all { it.pluginId.isNotBlank() && it.pluginVersion.isNotBlank() && it.sourceId.isNotBlank() && it.syncVersion >= 0 } &&
+                plugins.map { it.pluginId }.distinct().size == plugins.size) { "插件清单快照无效" }
+        }
+        data.pluginRecords?.let { records ->
+            check(records.all { it.pluginId.isNotBlank() && it.recordKey.isNotBlank() && it.version >= 0 } &&
+                records.map { it.pluginId to it.recordKey }.distinct().size == records.size) { "插件存储快照无效" }
+        }
         owner()?.let { user -> check(plans.all { it.userId == user } && schedules.all { it.userId == user } && types.all { it.userId == user } && journals.all { it.userId == user }) { "同步快照账号不匹配" } }
     }
     private suspend fun finish(p: PendingRecordEntity, ok: Boolean): Boolean {
@@ -219,6 +289,18 @@ internal fun sameJournal(sent: SyncJournalItem, remote: SyncJournalView): Boolea
         sent.tags == remote.tags &&
         sent.content == remote.content &&
         sent.status == remote.status
+internal fun sameUserPlugin(sent: SyncUserPluginItem, remote: SyncUserPluginView): Boolean =
+    sent.pluginId == remote.pluginId &&
+        sent.pluginVersion == remote.pluginVersion &&
+        sent.sourceId == remote.sourceId &&
+        sent.enabled == remote.enabled &&
+        sameJson(sent.configJson, remote.configJson) &&
+        sent.deleted == remote.deleted
+internal fun samePluginRecord(sent: SyncPluginRecordItem, remote: SyncPluginRecordView): Boolean =
+    sent.pluginId == remote.pluginId &&
+        sent.recordKey == remote.recordKey &&
+        sent.deleted == remote.deleted &&
+        (sent.deleted || sameJson(sent.payloadJson, remote.payloadJson))
 private fun sameJson(a: String?, b: String?): Boolean = if (a == b) true else try {
     a != null && b != null && Json.parseToJsonElement(a) == Json.parseToJsonElement(b)
 } catch (_: Exception) { false }

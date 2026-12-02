@@ -75,7 +75,9 @@ class PluginInstaller(
             }
             require(verified.manifest.id == entry.manifest.id) { "Plugin id mismatch" }
             require(verified.manifest.sourceType == entry.manifest.sourceType) { "Plugin source type mismatch" }
-            require(verified.sha256.equals(entry.sha256, ignoreCase = true)) { "Plugin checksum mismatch" }
+            if (entry.sha256.isNotBlank()) {
+                require(verified.sha256.equals(entry.sha256, ignoreCase = true)) { "Plugin checksum mismatch" }
+            }
             val installed = artifactStore.persist(temp, verified.manifest)
             PluginInstallResult.Installed(
                 verified.manifest,

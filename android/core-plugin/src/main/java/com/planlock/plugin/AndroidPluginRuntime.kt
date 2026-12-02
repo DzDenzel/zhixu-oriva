@@ -116,12 +116,13 @@ class ExternalPluginLoader(
     }): List<LoadedPlugin> {
         val state = stateStore.snapshot()
         return state.installed.mapNotNull { record ->
+            val effectiveSafeMode = state.safeMode && record.manifest.sourceId !in PluginTrustAnchors.fingerprintsBySource
             if (!PluginLifecycle.isEffective(
                     state.globalEnabled,
                     installed = true,
                     enabled = record.enabled,
                     sourceType = record.manifest.sourceType,
-                    safeMode = state.safeMode,
+                    safeMode = effectiveSafeMode,
                 )
             ) return@mapNotNull null
             runCatching {
@@ -137,7 +138,13 @@ class ExternalPluginLoader(
                         require(entry.size in 1..(1024 * 1024)) { "JS source is too large" }
                         zip.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { it.readText() }
                     }
-                    val instance = JsPluginRuntime(record.manifest, source, PluginHostQueries)
+                    val instance = JsPluginRuntime(
+                        manifest = record.manifest,
+                        source = source,
+                        queries = PluginHostQueries,
+                        storage = PluginHostStorage,
+                        onContributionsUpdated = { PluginRuntimeRegistry.notifyContributionsUpdated() },
+                    )
                     instance.initialize()
                     return@runCatching LoadedPlugin(record.manifest, instance)
                 }
@@ -160,11 +167,25 @@ class ExternalPluginLoader(
 object PluginRuntimeRegistry {
     private val loaded = MutableStateFlow<List<LoadedPlugin>>(emptyList())
     val plugins: StateFlow<List<LoadedPlugin>> = loaded.asStateFlow()
+    private val contributionRevisionFlow = MutableStateFlow(0L)
+    val contributionRevision: StateFlow<Long> = contributionRevisionFlow.asStateFlow()
     private val dispatcher = PluginDispatcher()
     private val actionExecutors = java.util.concurrent.ConcurrentHashMap<String, PluginActionExecutor>()
     private val timedResponses = TimedResponseRegistry()
     private val jsDecisionExecutors = java.util.concurrent.ConcurrentHashMap<String, JsDecisionExecutor>()
     @Volatile private var responseScheduler: PluginResponseScheduler? = null
+
+    fun notifyContributionsUpdated() {
+        contributionRevisionFlow.value = contributionRevisionFlow.value + 1
+    }
+
+    fun refreshLoadedContributions() {
+        loaded.value.forEach { plugin ->
+            val runtime = plugin.instance as? JsPluginRuntime ?: return@forEach
+            runCatching { runtime.initialize() }
+        }
+        notifyContributionsUpdated()
+    }
 
     fun setResponseScheduler(scheduler: PluginResponseScheduler?) {
         responseScheduler = scheduler
@@ -176,6 +197,7 @@ object PluginRuntimeRegistry {
             (it.instance as? java.io.Closeable)?.close()
         }
         loaded.value = plugins.toList()
+        notifyContributionsUpdated()
         val activeIds = plugins.mapTo(mutableSetOf()) { it.manifest.id }
         jsDecisionExecutors.entries.forEach { (id, executor) ->
             if (id !in activeIds && jsDecisionExecutors.remove(id, executor)) executor.close()
