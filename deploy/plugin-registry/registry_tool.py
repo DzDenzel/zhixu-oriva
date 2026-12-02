@@ -27,7 +27,7 @@ import time
 import urllib.parse
 import zipfile
 
-CURRENT_PLUGIN_CONTRACT_VERSION = 2
+CURRENT_PLUGIN_CONTRACT_VERSION = 3
 MAX_JAVA_INT = 2_147_483_647
 RESERVED_SOURCE_IDS = frozenset({"official", "third-party"})
 VALID_CAPABILITIES = frozenset(
@@ -44,13 +44,17 @@ VALID_CAPABILITIES = frozenset(
         "QUERY_TODAY",
         "QUERY_PLAN",
         "QUERY_REPORT",
+        "STORAGE",
     }
 )
 SYSTEM_CAPABILITIES = frozenset(
     {"USAGE_STATS", "ACCESSIBILITY", "DND", "NOTIFICATIONS", "LOCATION"}
 )
 VALID_PLUGIN_TYPES = frozenset({"dex", "js"})
-REGISTERED_SLOTS = frozenset({"plan.detail.protection", "plan.edit.configuration"})
+EXTENSION_SLOTS = frozenset({"today.section", "nav.extension"})
+V3_SLOTS = EXTENSION_SLOTS | {"assistant.tool"}
+REGISTERED_SLOTS = V3_SLOTS | {"plan.detail.protection", "plan.edit.configuration"}
+EXTENSION_KINDS = ("Checklist", "QuickCapture", "NoteCards", "Badge")
 CONTRIBUTION_TONES = frozenset({"neutral", "active", "warn"})
 CONTRIBUTION_INPUTS = frozenset({"NONE", "APPLICATION_SINGLE"})
 
@@ -158,7 +162,7 @@ class ValidatedRegistry:
 
 def utf16_len(value: str) -> int:
     """Return JVM/Kotlin String.length (UTF-16 code unit count)."""
-    return len(value.encode("utf-16-le")) // 2
+    return len(value.encode("utf-16-le", errors="surrogatepass")) // 2
 
 
 def has_control_chars(value: str) -> bool:
@@ -1034,13 +1038,15 @@ def verify_jar_cryptographic_signers(
     return report
 
 
-def _validate_capabilities(raw: object, field: str = "requiredCapabilities") -> tuple[str, ...]:
+def _validate_capabilities(raw: object, field: str, contract_version: int) -> tuple[str, ...]:
     if not isinstance(raw, list):
         raise RegistryValidationError(f"{field} must be a JSON array")
     result: list[str] = []
     for cap in raw:
         if not isinstance(cap, str) or cap not in VALID_CAPABILITIES:
             raise RegistryValidationError(f"Unsupported plugin capability: {cap!r}")
+        if cap == "STORAGE" and contract_version < 3:
+            raise RegistryValidationError("STORAGE requires contractVersion 3")
         if cap not in result:
             result.append(cap)
     return tuple(result)
@@ -1063,11 +1069,69 @@ def _validate_plugin_type_and_contract(
             f"{context_label}: unsupported contractVersion {contract_version} (max {CURRENT_PLUGIN_CONTRACT_VERSION})"
         )
     if plugin_type == "js":
-        if contract_version != 2:
-            raise RegistryValidationError(f"{context_label}: js plugin requires contractVersion == 2")
+        if contract_version not in (2, 3):
+            raise RegistryValidationError(f"{context_label}: js plugin requires contractVersion 2 or 3")
         if not JS_ENTRY_PATTERN.fullmatch(entry_point):
             raise RegistryValidationError(f"{context_label}: invalid JS entryPoint {entry_point!r}")
     return plugin_type
+
+
+def _contribution_text(item: dict[str, object], required: tuple[str, ...], optional: tuple[str, ...] = ()) -> None:
+    for field in (*required, *(field for field in optional if field in item)):
+        require_raw_non_blank_str(item, field)
+
+
+def _validate_badge(badge: object) -> None:
+    if not isinstance(badge, dict):
+        raise RegistryValidationError("Badge must be a JSON object")
+    if utf16_len(require_raw_non_blank_str(badge, "text")) > 64:
+        raise RegistryValidationError("Badge text exceeds 64 UTF-16 units")
+    tone = badge.get("tone", "neutral")
+    if not isinstance(tone, str) or tone not in CONTRIBUTION_TONES:
+        raise RegistryValidationError(f"Unsupported Badge tone: {tone!r}")
+
+
+def _validate_extension(item: dict[str, object], kind: str, slot: str) -> None:
+    if slot not in EXTENSION_SLOTS:
+        raise RegistryValidationError(f"Unsupported {kind} slot: {slot!r}")
+    if kind == "Badge":
+        _validate_badge(item)
+        return
+    if kind == "QuickCapture":
+        _contribution_text(item, ("placeholder", "submitLabel", "submitEvent"))
+        return
+
+    checklist = kind == "Checklist"
+    rows = item.get("items" if checklist else "notes")
+    if checklist:
+        _contribution_text(item, ("title", "toggleEvent", "addEvent"), ("deleteEvent", "itemActionEvent"))
+        if not isinstance(item.get("allowAdd"), bool):
+            raise RegistryValidationError("Checklist allowAdd must be boolean")
+        if item.get("badge") is not None:
+            _validate_badge(item["badge"])
+    else:
+        _contribution_text(item, (), ("title", "pinEvent", "deleteEvent", "itemActionEvent"))
+    if not isinstance(rows, list):
+        raise RegistryValidationError(f"{kind} rows must be a JSON array")
+    if len(rows) > 200:
+        raise RegistryValidationError(f"{kind} exceeds 200 rows")
+
+    row_ids: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise RegistryValidationError(f"{kind} row must be a JSON object")
+        rid = require_raw_non_blank_str(row, "id")
+        if rid in row_ids:
+            raise RegistryValidationError(f"Duplicate {kind} row id: {rid!r}")
+        row_ids.add(rid)
+        optional = ("actionLabel", "actionPayload") if checklist else ("actionLabel", "actionPayload", "meta")
+        if utf16_len(require_raw_non_blank_str(row, "text")) > (512 if checklist else 2048):
+            raise RegistryValidationError(f"{kind} row text is too long")
+        _contribution_text(row, (), optional)
+        if checklist and not isinstance(row.get("checked"), bool):
+            raise RegistryValidationError("Checklist checked must be boolean")
+        if not checklist and "pinned" in row and not isinstance(row["pinned"], bool):
+            raise RegistryValidationError("NoteCards pinned must be boolean")
 
 
 def validate_contributions(
@@ -1075,7 +1139,7 @@ def validate_contributions(
     contract_version: int,
     declared_capabilities: set[str],
 ) -> None:
-    """Validate manifest contributions aligned 1:1 with Android PluginContribution.kt."""
+    """Validate the closed set of v2/v3 manifest contributions."""
     if not isinstance(raw_contributions, list):
         raise RegistryValidationError("plugin.json contributions must be a JSON array")
 
@@ -1099,7 +1163,22 @@ def validate_contributions(
             raise RegistryValidationError(f"Unsupported contribution shapeVersion: {shape_version!r}")
 
         kind = item.get("kind")
-        if kind == "FormSection":
+        if (slot in V3_SLOTS or kind in EXTENSION_KINDS or kind == "AssistantTool") and contract_version < 3:
+            raise RegistryValidationError("Extension contributions require contractVersion 3")
+        if isinstance(kind, str) and kind in EXTENSION_KINDS:
+            _validate_extension(item, kind, slot)
+        elif slot == "assistant.tool":
+            if kind != "AssistantTool":
+                raise RegistryValidationError("assistant.tool requires an AssistantTool")
+            _contribution_text(item, ("toolName", "label", "description", "actionId"))
+            if "hints" in item:
+                hints = item["hints"]
+                if not isinstance(hints, list) or len(hints) > 16:
+                    raise RegistryValidationError("AssistantTool hints must be a JSON array of at most 16 entries")
+                for hint in hints:
+                    if utf16_len(require_raw_non_blank_str({"hint": hint}, "hint")) > 80:
+                        raise RegistryValidationError("AssistantTool hint exceeds 80 UTF-16 units")
+        elif kind == "FormSection":
             if contract_version < 2 or slot != "plan.edit.configuration":
                 raise RegistryValidationError(f"FormSection {cid!r} requires contractVersion >= 2 and plan.edit.configuration slot")
             require_non_blank_str(item, "title")
@@ -1157,7 +1236,7 @@ def validate_contributions(
                 else:
                     raise RegistryValidationError(f"Invalid form field kind {fkind!r} in {fid!r}")
 
-        elif kind == "StatusLine":
+        elif kind == "StatusLine" and slot not in V3_SLOTS:
             require_non_blank_str(item, "text")
             tone = item["tone"] if "tone" in item else "neutral"
             if not isinstance(tone, str) or tone not in CONTRIBUTION_TONES:
@@ -1172,14 +1251,14 @@ def validate_contributions(
                     raise RegistryValidationError(f"Undeclared StatusLine capability: {req_cap!r}")
                 require_non_blank_str(item, "unavailableText")
 
-        elif kind == "ActionRow":
+        elif kind == "ActionRow" and slot not in V3_SLOTS:
             require_non_blank_str(item, "label")
             require_non_blank_str(item, "actionId")
             inp = item["input"] if "input" in item else "NONE"
             if not isinstance(inp, str) or inp not in CONTRIBUTION_INPUTS:
                 raise RegistryValidationError(f"Unsupported ActionRow input: {inp!r}")
 
-        elif kind == "CapabilityRequest":
+        elif kind == "CapabilityRequest" and slot not in V3_SLOTS:
             require_non_blank_str(item, "reason")
             require_non_blank_str(item, "actionId")
             cap_id = item.get("capabilityId")
@@ -1225,7 +1304,7 @@ def validate_package_against_entry(
         )
 
     raw_caps = pkg_manifest["requiredCapabilities"] if "requiredCapabilities" in pkg_manifest else []
-    pkg_caps = _validate_capabilities(raw_caps, "plugin.json requiredCapabilities")
+    pkg_caps = _validate_capabilities(raw_caps, "plugin.json requiredCapabilities", pkg_contract)
     if "contributions" in pkg_manifest:
         validate_contributions(pkg_manifest["contributions"], pkg_contract, set(pkg_caps))
 
@@ -1347,7 +1426,9 @@ def validate_registry(
         plugin_type = _validate_plugin_type_and_contract(
             entry, contract_version, entry_point, f"registry({plugin_id})"
         )
-        required_caps = _validate_capabilities(entry.get("requiredCapabilities"), f"{plugin_id}.requiredCapabilities")
+        required_caps = _validate_capabilities(
+            entry.get("requiredCapabilities"), f"{plugin_id}.requiredCapabilities", contract_version
+        )
 
         description = entry.get("description")
         if not isinstance(description, str) or has_control_chars(description):

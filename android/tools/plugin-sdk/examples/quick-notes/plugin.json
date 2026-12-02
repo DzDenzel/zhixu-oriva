@@ -1,0 +1,55 @@
+{
+  "id": "quick-notes",
+  "name": "无闹钟便签与每日轻单",
+  "version": "0.1.0",
+  "contractVersion": 3,
+  "type": "js",
+  "entryPoint": "entryPoint",
+  "sourceId": "official",
+  "sourceType": "OFFICIAL",
+  "requiredCapabilities": ["STORAGE", "QUERY_TODAY"],
+  "description": "随手记便签、勾选每日轻单，或把条目带入正式计划草稿。",
+  "contributions": [
+    {
+      "kind": "Checklist", "id": "today-checklist", "slot": "today.section", "title": "每日轻单",
+      "items": [], "allowAdd": true, "toggleEvent": "tasks.toggle", "addEvent": "tasks.add",
+      "deleteEvent": "tasks.delete", "itemActionEvent": "draft.open", "badge": { "text": "0/0 项已完成" }
+    },
+    {
+      "kind": "QuickCapture", "id": "today-capture", "slot": "today.section",
+      "placeholder": "写一条便签", "submitLabel": "记便签", "submitEvent": "notes.add"
+    },
+    {
+      "kind": "NoteCards", "id": "today-notes", "slot": "today.section", "title": "最近便签",
+      "notes": [], "pinEvent": "notes.pin", "deleteEvent": "notes.delete", "itemActionEvent": "draft.open"
+    },
+    {
+      "kind": "Checklist", "id": "extension-checklist", "slot": "nav.extension", "title": "每日轻单",
+      "items": [], "allowAdd": true, "toggleEvent": "tasks.toggle", "addEvent": "tasks.add",
+      "deleteEvent": "tasks.delete", "itemActionEvent": "draft.open", "badge": { "text": "0/0 项已完成" }
+    },
+    {
+      "kind": "QuickCapture", "id": "extension-capture", "slot": "nav.extension",
+      "placeholder": "写一条便签", "submitLabel": "记便签", "submitEvent": "notes.add"
+    },
+    {
+      "kind": "NoteCards", "id": "extension-notes", "slot": "nav.extension", "title": "全部便签",
+      "notes": [], "pinEvent": "notes.pin", "deleteEvent": "notes.delete", "itemActionEvent": "draft.open"
+    },
+    {
+      "kind": "Checklist", "id": "reset-settings", "slot": "nav.extension", "title": "轻单设置",
+      "items": [{ "id": "daily-reset", "text": "每日自动重置勾选", "checked": false }],
+      "allowAdd": false, "toggleEvent": "tasks.resetPreference", "addEvent": "tasks.resetPreference"
+    },
+    {
+      "kind": "AssistantTool", "id": "assistant-note", "slot": "assistant.tool",
+      "toolName": "quick_notes_capture", "label": "记便签", "description": "把指令后的文字保存为便签。",
+      "actionId": "notes.add", "hints": ["记便签"]
+    },
+    {
+      "kind": "AssistantTool", "id": "assistant-checklist", "slot": "assistant.tool",
+      "toolName": "quick_notes_checklist", "label": "查看今天轻单", "description": "查看每日轻单和完成状态。",
+      "actionId": "tasks.show", "hints": ["查看今天轻单", "查看轻单"]
+    }
+  ]
+}
