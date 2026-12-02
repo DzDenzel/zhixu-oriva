@@ -15,6 +15,8 @@ import java.util.List;
 @RequiredArgsConstructor
 public class WebConfig implements WebMvcConfigurer {
 
+    public static final String PLUGIN_CACHE_SYNC_PATH = "/api/v1/plugins/cache/sync";
+
     /**
      * 全应用唯一公开路由白名单，由认证拦截器与前置请求体过滤器共享。
      * 仅放行真实存在的公开端点，绝不使用宽泛的 {@code /api/v1/plugins/**} 通配，
@@ -39,7 +41,7 @@ public class WebConfig implements WebMvcConfigurer {
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(authInterceptor)
-                .addPathPatterns("/api/**")
+                .addPathPatterns(PLUGIN_CACHE_SYNC_PATH, "/api/**")
                 .excludePathPatterns(PUBLIC_API_PATTERNS);
     }
 }

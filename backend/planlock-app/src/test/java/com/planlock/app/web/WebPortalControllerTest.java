@@ -120,7 +120,7 @@ class WebPortalControllerTest {
 
     @Test
     void uninitializedDeploymentRedirectsExplicitSpaRoutesToSetupWithNoStore() throws Exception {
-        for (String route : List.of("/", "/today", "/plans", "/schedules", "/journal", "/rhythm", "/devices", "/plugins", "/login")) {
+        for (String route : List.of("/", "/today", "/plans", "/schedules", "/journal", "/rhythm", "/devices", "/plugins", "/extension", "/login")) {
             mvc.perform(get(route))
                     .andExpect(status().isFound())
                     .andExpect(header().string("Location", "/setup"))
@@ -136,7 +136,7 @@ class WebPortalControllerTest {
         deploymentRow.put("initialized", true);
         deploymentRow.put("instance_label", "我的个人知序");
 
-        for (String route : List.of("/", "/plans", "/journal", "/rhythm", "/plugins", "/login")) {
+        for (String route : List.of("/", "/plans", "/journal", "/rhythm", "/plugins", "/extension", "/login")) {
             var result = mvc.perform(get(route))
                     .andExpect(status().isOk())
                     .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_HTML))
@@ -147,6 +147,9 @@ class WebPortalControllerTest {
                     .andExpect(header().string("Content-Security-Policy", WebPortalController.STRICT_CSP))
                     .andReturn();
             String html = result.getResponse().getContentAsString(StandardCharsets.UTF_8);
+            assertThat(result.getResponse().getHeader("Content-Security-Policy"))
+                    .contains("frame-src 'self'")
+                    .doesNotContain("'unsafe-eval'", "'unsafe-inline'", "blob:");
             assertThat(html)
                     .contains("知序 ORIVA")
                     .doesNotContain("portal-test-secret", "cdn.", "https://", "http://", "<script");
@@ -163,6 +166,22 @@ class WebPortalControllerTest {
                     .andExpect(header().string("Cache-Control", "no-store"))
                     .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON));
         }
+    }
+
+    @Test
+    void pluginSandboxHasIndependentNetworkIsolationAndServesSafeFallback() throws Exception {
+        var response = mvc.perform(get("/plugin-sandbox.html"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_HTML))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(header().string("Content-Security-Policy", "default-src 'none'; "
+                        + "script-src 'self' blob:; worker-src blob:; connect-src 'none'; "
+                        + "frame-ancestors 'self'; form-action 'none'; base-uri 'none'"))
+                .andReturn().getResponse();
+        assertThat(response.getContentAsString(StandardCharsets.UTF_8))
+                .contains("<!doctype html>", "<script src=\"/web-assets/plugin-sandbox.js\" defer></script>")
+                .doesNotContain("<script>", "https://");
     }
 
     @Test

@@ -17,6 +17,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.planlock.common.ApiResponse;
 import com.planlock.common.ErrorCode;
+import com.planlock.common.BusinessException;
+import com.planlock.common.auth.UserContext;
+import com.planlock.common.web.WebConfig;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
@@ -27,18 +31,35 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
 /** Public catalogs describe external signed artifacts; plugin bytecode is never packaged in the Android APK. */
 @RestController
-@RequestMapping("/api/v1/plugins")
 public class PluginCatalogController {
     private final Path pluginDirectory;
     private final ObjectMapper mapper = new ObjectMapper();
+    private final PluginCacheService cache;
 
-    public PluginCatalogController(@Value("${planlock.plugins.directory:plugins}") String pluginDirectory) {
+    public PluginCatalogController(String pluginDirectory) {
+        this(pluginDirectory, new PluginCacheService(Path.of(pluginDirectory), Map.of(), new ObjectMapper(),
+                PublicPluginDownloads::fetch));
+    }
+
+    @Autowired
+    public PluginCatalogController(@Value("${planlock.plugins.directory:plugins}") String pluginDirectory,
+                                   PluginCacheService cache) {
         this.pluginDirectory = Path.of(pluginDirectory).toAbsolutePath().normalize();
+        this.cache = cache;
+    }
+
+    @PostMapping(WebConfig.PLUGIN_CACHE_SYNC_PATH)
+    public ApiResponse<PluginCacheService.Result> syncCache(@RequestBody PluginCacheService.Request request) {
+        if (UserContext.userId() == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        return ApiResponse.ok(cache.sync(request));
     }
 
     /** 不支持的插件目录来源（继承 IllegalArgumentException 以兼容既有直调单测，HTTP 层由局部异常处理器映射为明确 404/1003）。 */
@@ -48,7 +69,7 @@ public class PluginCatalogController {
         }
     }
 
-    @GetMapping("/catalog/{source}")
+    @GetMapping("/api/v1/plugins/catalog/{source}")
     public Map<String, Object> catalog(@PathVariable String source) {
         String sourceType = switch (source) {
             case "official" -> "OFFICIAL";
@@ -105,6 +126,7 @@ public class PluginCatalogController {
                     String license = optionalText(entry, "license", 200);
                     Path artifact = sourceRoot.resolve(fileName).normalize();
                     if (!artifact.startsWith(sourceRoot) || !Files.isRegularFile(artifact)) continue;
+                    if (fileName.endsWith(".pljs") && !isTrustedSignedPljs(artifact, source, false)) continue;
                     Map<String, Object> item = new LinkedHashMap<>();
                     item.put("id", id);
                     item.put("name", name);
@@ -195,16 +217,32 @@ public class PluginCatalogController {
                 .body(ApiResponse.error(ErrorCode.NOT_FOUND.getCode(), ErrorCode.NOT_FOUND.getDefaultMessage()));
     }
 
-    @GetMapping("/artifacts/{source}/{fileName:.+}")
+    @GetMapping("/api/v1/plugins/artifacts/{source}/{fileName:.+}")
     public ResponseEntity<Resource> artifact(@PathVariable String source, @PathVariable String fileName) {
         if (!source.equals("official") && !source.equals("third-party")) return ResponseEntity.notFound().build();
         if (!fileName.matches("[A-Za-z0-9._-]+")) return ResponseEntity.badRequest().build();
         Path sourceRoot = pluginDirectory.resolve(source).normalize();
         Path file = sourceRoot.resolve(fileName).normalize();
         if (!file.startsWith(sourceRoot) || !Files.isRegularFile(file)) return ResponseEntity.notFound().build();
+        if (fileName.endsWith(".pljs") && !isTrustedSignedPljs(file, source, true)) return ResponseEntity.notFound().build();
         return ResponseEntity.ok()
                 .contentType(MediaType.APPLICATION_OCTET_STREAM)
                 .body(new FileSystemResource(file));
+    }
+
+    private static boolean isTrustedSignedPljs(Path file, String source, boolean allowBucketSources) {
+        try {
+            var signers = JarSignerVerifier.verify(file);
+            if (!allowBucketSources) {
+                var anchor = PluginTrustAnchors.SOURCES.get(source);
+                return anchor != null && signers.stream().anyMatch(anchor::trusts);
+            }
+            return PluginTrustAnchors.SOURCES.values().stream()
+                    .filter(anchor -> anchor.bucket().equals(source))
+                    .anyMatch(anchor -> signers.stream().anyMatch(anchor::trusts));
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private static String sha256(Path file) {

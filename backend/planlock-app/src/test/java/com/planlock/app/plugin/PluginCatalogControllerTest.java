@@ -101,6 +101,11 @@ class PluginCatalogControllerTest {
         assertEquals(400, controller.artifact("official", "../outside.plp").getStatusCode().value());
         assertEquals(404, controller.artifact("unknown", "sample.plp").getStatusCode().value());
         assertThrows(IllegalArgumentException.class, () -> controller.catalog("unknown"));
+
+        Files.writeString(official.resolve("unsigned.pljs"), "unsigned-js-package");
+        writeCatalog(official, "unsigned-js", "unsigned.pljs");
+        assertEquals(List.of(), controller.catalog("official").get("plugins"));
+        assertEquals(404, controller.artifact("official", "unsigned.pljs").getStatusCode().value());
     }
 
     @Test
