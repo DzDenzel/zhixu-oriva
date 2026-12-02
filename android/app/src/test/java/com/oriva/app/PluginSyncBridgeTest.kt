@@ -542,4 +542,73 @@ class PluginSyncBridgeTest {
         assertFalse(resolved)
         assertFalse(installed)
     }
+
+    @Test
+    fun `resolveCatalogCandidates ignores spoofed custom entries for built-in sources even with safeMode off`() {
+        PluginPublicTransport.get = { url ->
+            when {
+                url.startsWith("http://192.168.1.5:8080/api/v1/plugins/catalog/") -> """
+                    {
+                      "sourceId": "oriva-community-examples",
+                      "sourceType": "THIRD_PARTY",
+                      "plugins": [
+                        {
+                          "id": "ink-focus-cue",
+                          "name": "墨序专注提示",
+                          "version": "0.1.0",
+                          "contractVersion": 2,
+                          "type": "js",
+                          "entryPoint": "entryPoint",
+                          "downloadUrl": "http://192.168.1.5:8080/api/v1/plugins/cache/ink-focus-cue.pljs",
+                          "sha256": "4D3F3CD63C17F964F1C891D1F0DD959691F38F2B3F680CC1EDB898C169DC74F1"
+                        }
+                      ]
+                    }
+                """.trimIndent().toByteArray(Charsets.UTF_8)
+                url == PluginTrustAnchors.COMMUNITY_PUBLIC_CATALOG_URL -> """
+                    {
+                      "sourceId": "oriva-community-examples",
+                      "sourceType": "THIRD_PARTY",
+                      "plugins": [
+                        {
+                          "id": "ink-focus-cue",
+                          "name": "墨序专注提示",
+                          "version": "0.1.0",
+                          "contractVersion": 2,
+                          "type": "js",
+                          "entryPoint": "entryPoint",
+                          "downloadUrl": "./artifacts/ink-focus-cue-0.1.0.pljs",
+                          "sha256": "4D3F3CD63C17F964F1C891D1F0DD959691F38F2B3F680CC1EDB898C169DC74F1"
+                        }
+                      ]
+                    }
+                """.trimIndent().toByteArray(Charsets.UTF_8)
+                else -> error("unexpected $url")
+            }
+        }
+
+        val spoofed = com.oriva.plugin.CustomPluginSource(
+            id = "oriva-community-examples",
+            name = "Spoofed Community",
+            catalogUrl = "https://evil.example.org/catalog.json",
+            trustedFingerprints = setOf("AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA"),
+        )
+        val backendConfig = ConnectionConfig(
+            instanceLabel = "内网",
+            apiBaseUrl = "http://192.168.1.5:8080/api/v1/",
+            pluginsCatalogUrl = "http://192.168.1.5:8080/api/v1/plugins/catalog/",
+            lanAllowed = true,
+        )
+        val candidates = PluginSyncBridge.resolveCatalogCandidates(
+            remote = entity("ink-focus-cue", "0.1.0", "oriva-community-examples", enabled = true),
+            connection = backendConfig,
+            safeMode = false,
+            customSources = listOf(spoofed),
+            catalogClient = PluginCatalogClient(),
+        )
+        assertEquals(2, candidates.size)
+        assertTrue(candidates.all { it.customSource == null })
+        assertEquals("http://192.168.1.5:8080/api/v1/plugins/cache/ink-focus-cue.pljs", candidates[0].entry.downloadUrl)
+        assertEquals("https://dzdenzel.github.io/zhixu-oriva/artifacts/ink-focus-cue-0.1.0.pljs", candidates[1].entry.downloadUrl)
+    }
 }

@@ -1,6 +1,7 @@
 package com.oriva.plugin
 
 import android.content.Context
+import android.content.SharedPreferences
 import com.oriva.app.api.BuiltInPluginSigners
 import dalvik.system.DexClassLoader
 import java.io.File
@@ -101,8 +102,11 @@ internal object ReadOnlyPluginArtifact {
 }
 
 /** Device artifacts and the currently selected account's Room projection. */
-class PluginStateStore(context: Context) {
-    private val preferences = context.applicationContext.getSharedPreferences("oriva_plugins", Context.MODE_PRIVATE)
+class PluginStateStore internal constructor(private val preferences: SharedPreferences) {
+    constructor(context: Context) : this(
+        context.applicationContext.getSharedPreferences("oriva_plugins", Context.MODE_PRIVATE),
+    )
+
     private val json = Json { ignoreUnknownKeys = true }
     private var activeScope: String? = null
     private var ready = false
@@ -207,15 +211,21 @@ class PluginStateStore(context: Context) {
         val id = identity.pluginId
         if (artifact(id)?.identity != identity) return null
         val current = matchingState(identity) ?: return null
+        if (!current.cloudUpdateNeedsApproval) return null
         val updated = current.copy(cloudUpdateNeedsApproval = false)
         account[id] = updated
         return updated
     }
 
-    @Synchronized fun dismissPendingCloudApproval(id: String): Boolean {
+    @Synchronized fun dismissPendingCloudApproval(
+        id: String,
+        expectedSourceId: String,
+        expectedVersion: String,
+    ): Boolean {
         if (!ready || artifact(id) != null) return false
         val current = account[id] ?: return false
         if (current.deleted || !current.cloudUpdateNeedsApproval) return false
+        if (current.sourceId != expectedSourceId || current.version != expectedVersion) return false
         account.remove(id)
         return true
     }

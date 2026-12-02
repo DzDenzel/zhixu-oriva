@@ -32,24 +32,26 @@ suspend fun AppSync.confirmLocalPluginSettings(
     platform: PluginPlatform,
     artifact: PluginArtifactIdentity,
     identity: AppSync.UserPluginWriteIdentity,
-): Boolean {
-    var confirmed = false
-    withUserPluginWriteIdentity(identity) {
-        check(platform.snapshot().activeScope == identity.scope)
-        confirmed = platform.confirmCloudUpdateApproval(artifact, expectedScope = identity.scope) { state ->
-            recordUserPluginChangePersistent(
-                pluginId = artifact.pluginId,
-                pluginVersion = artifact.version,
-                sourceId = artifact.sourceId,
-                enabled = state.enabled,
-                configJson = state.configJson,
-                preserveConfigWhenNull = false,
-                identity = identity,
-                signerSha256 = artifact.signerSha256,
-            )
-        }
+): Boolean = withPendingCloudApprovalWrite(
+    identity = identity,
+    pluginId = artifact.pluginId,
+    expectedSourceId = artifact.sourceId,
+    expectedVersion = artifact.version,
+    expectedSignerSha256 = artifact.signerSha256,
+) {
+    check(platform.snapshot().activeScope == identity.scope)
+    platform.confirmCloudUpdateApproval(artifact, expectedScope = identity.scope) { state ->
+        recordUserPluginChangePersistent(
+            pluginId = artifact.pluginId,
+            pluginVersion = artifact.version,
+            sourceId = artifact.sourceId,
+            enabled = state.enabled,
+            configJson = state.configJson,
+            preserveConfigWhenNull = false,
+            identity = identity,
+            signerSha256 = artifact.signerSha256,
+        )
     }
-    return confirmed
 }
 
 suspend fun AppSync.dismissPendingCloudPlugin(
@@ -58,23 +60,29 @@ suspend fun AppSync.dismissPendingCloudPlugin(
     version: String,
     sourceId: String,
     identity: AppSync.UserPluginWriteIdentity,
-): Boolean {
-    var dismissed = false
-    withUserPluginWriteIdentity(identity) {
-        check(platform.snapshot().activeScope == identity.scope)
-        dismissed = platform.dismissPendingCloudApproval(pluginId, expectedScope = identity.scope) {
-            recordUserPluginChangePersistent(
-                pluginId = pluginId,
-                pluginVersion = version,
-                sourceId = sourceId,
-                enabled = false,
-                deleted = true,
-                preserveConfigWhenNull = false,
-                identity = identity,
-            )
-        }
+): Boolean = withPendingCloudApprovalWrite(
+    identity = identity,
+    pluginId = pluginId,
+    expectedSourceId = sourceId,
+    expectedVersion = version,
+) {
+    check(platform.snapshot().activeScope == identity.scope)
+    platform.dismissPendingCloudApproval(
+        pluginId = pluginId,
+        expectedSourceId = sourceId,
+        expectedVersion = version,
+        expectedScope = identity.scope,
+    ) {
+        recordUserPluginChangePersistent(
+            pluginId = pluginId,
+            pluginVersion = version,
+            sourceId = sourceId,
+            enabled = false,
+            deleted = true,
+            preserveConfigWhenNull = false,
+            identity = identity,
+        )
     }
-    return dismissed
 }
 
 suspend fun AppSync.installAccountPlugin(

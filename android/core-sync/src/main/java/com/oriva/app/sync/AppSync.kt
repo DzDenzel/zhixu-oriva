@@ -254,6 +254,25 @@ class AppSync private constructor(context: Context) {
         }
     }
 
+    suspend fun withPendingCloudApprovalWrite(
+        identity: UserPluginWriteIdentity,
+        pluginId: String,
+        expectedSourceId: String,
+        expectedVersion: String,
+        expectedSignerSha256: String? = null,
+        commit: () -> Boolean,
+    ): Boolean {
+        pluginWriteQueue.awaitIdle()
+        return localIdentityLock.withLock {
+            checkPluginWriteIdentity(identity)
+            val row = records.forScope(identity.scope).userPlugin(pluginId) ?: return@withLock false
+            if (row.deleted || !row.cloudUpdateNeedsApproval) return@withLock false
+            if (row.sourceId != expectedSourceId || row.pluginVersion != expectedVersion) return@withLock false
+            if (expectedSignerSha256 != null && row.signerSha256 != expectedSignerSha256) return@withLock false
+            commit()
+        }
+    }
+
     private fun checkPluginWriteIdentity(identity: UserPluginWriteIdentity) {
         check(identity == captureUserPluginWriteIdentity()) { "账号或连接已切换，请重试扩展操作" }
     }

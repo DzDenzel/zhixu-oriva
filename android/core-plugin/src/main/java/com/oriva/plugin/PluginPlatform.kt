@@ -297,9 +297,8 @@ class PluginPlatform private constructor(context: Context) {
     ): Boolean = synchronized(reloadLock) {
         val scope = expectedScope ?: stateStore.snapshot().activeScope ?: return@synchronized false
         if (!matchesScope(scope) || !hasMatchingArtifact(scope, identity)) return@synchronized false
-        val id = identity.pluginId
-        bumpIntentEpoch(id)
         val updated = stateStore.clearCloudUpdateApproval(identity) ?: return@synchronized false
+        bumpIntentEpoch(identity.pluginId)
         onCommitted(updated)
         currentSnapshot.value = stateStore.snapshot()
         true
@@ -307,13 +306,15 @@ class PluginPlatform private constructor(context: Context) {
 
     fun dismissPendingCloudApproval(
         pluginId: String,
+        expectedSourceId: String,
+        expectedVersion: String,
         expectedScope: String? = null,
         onCommitted: () -> Unit = {},
     ): Boolean = synchronized(reloadLock) {
         if (!matchesScope(expectedScope)) return@synchronized false
-        bumpIntentEpoch(pluginId)
-        stateStore.dismissPendingCloudApproval(pluginId).also { changed ->
+        stateStore.dismissPendingCloudApproval(pluginId, expectedSourceId, expectedVersion).also { changed ->
             if (changed) {
+                bumpIntentEpoch(pluginId)
                 onCommitted()
                 currentSnapshot.value = stateStore.snapshot()
             }

@@ -237,4 +237,61 @@ class PluginLoadStateInstrumentedTest {
             dirB.deleteRecursively()
         }
     }
+
+    @Test fun confirmAndDismissApprovalRejectStaleIdentityAndMissingPendingFlag() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val platform = PluginPlatform.get(context)
+        val store = platform.stateStore
+        val id = "approval-guard-fixture"
+        val scope = "approval-guard-scope"
+        val customSource = CustomPluginSource(
+            id = "custom-s",
+            name = "Custom",
+            catalogUrl = "https://example.com/custom.json",
+            trustedFingerprints = setOf(officialSigner),
+        )
+        val manifest = PluginManifest(id, "Approval", "1", 3, "main", "custom-s", PluginSourceType.THIRD_PARTY, type = PluginType.JS)
+        val artifact = PluginArtifactIdentity(id, "custom-s", "1", officialSigner)
+        try {
+            platform.addCustomSource(customSource)
+            platform.setActiveScope(scope)
+            platform.projectAccount(
+                scope,
+                checkNotNull(platform.accountProjectionEpoch(scope)),
+                mapOf(
+                    id to PluginAccountState(
+                        sourceId = "custom-s",
+                        version = "2",
+                        enabled = false,
+                        deleted = false,
+                        signerSha256 = null,
+                        cloudUpdateNeedsApproval = true,
+                    ),
+                ),
+            )
+            assertFalse(platform.dismissPendingCloudApproval(id, expectedSourceId = "other-s", expectedVersion = "2", expectedScope = scope))
+            assertFalse(platform.dismissPendingCloudApproval(id, expectedSourceId = "custom-s", expectedVersion = "1", expectedScope = scope))
+            assertTrue(platform.dismissPendingCloudApproval(id, expectedSourceId = "custom-s", expectedVersion = "2", expectedScope = scope))
+            assertFalse(platform.dismissPendingCloudApproval(id, expectedSourceId = "custom-s", expectedVersion = "2", expectedScope = scope))
+
+            store.save(
+                InstalledPluginRecord(
+                    manifest = manifest,
+                    path = java.io.File(context.filesDir, "approval-unused.pljs").path,
+                    sha256 = "abc",
+                    signerFingerprint = officialSigner,
+                    enabled = true,
+                    configJson = """{"k":"v"}""",
+                    cloudUpdateNeedsApproval = true,
+                ),
+            )
+            assertFalse(platform.confirmCloudUpdateApproval(artifact.copy(sourceId = "other-s"), expectedScope = scope))
+            assertFalse(platform.confirmCloudUpdateApproval(artifact.copy(version = "9"), expectedScope = scope))
+            assertTrue(platform.confirmCloudUpdateApproval(artifact, expectedScope = scope))
+            assertFalse(platform.confirmCloudUpdateApproval(artifact, expectedScope = scope))
+        } finally {
+            platform.uninstall(id)
+            platform.removeCustomSource(customSource.id)
+        }
+    }
 }

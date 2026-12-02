@@ -710,20 +710,25 @@ class PluginRegistryCompatibilityTest {
             assertEquals(listOf("ink-focus-cue", "quiet-rhythm-tip"), document.plugins.map { it.id })
 
             val catalogUrl = "https://community.example.org/oriva-plugins/catalog.json"
-            val customSource = CustomPluginSource(
+            assertTrue(PluginSourcePolicy.isReservedSourceId(sourceId))
+            assertEquals(fingerprints, PluginTrustAnchors.fingerprintsBySource[sourceId])
+            val forgedCustomSource = CustomPluginSource(
                 id = sourceId,
-                name = "ORIVA Community Examples",
+                name = "Forged Community Examples",
                 catalogUrl = catalogUrl,
-                trustedFingerprints = fingerprints,
+                trustedFingerprints = setOf("AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA"),
             )
-            PluginSourcePolicy.validateCatalogForCustomSource(customSource, document)
+            assertThrows(IllegalArgumentException::class.java) {
+                PluginSourcePolicy.validateCatalogForCustomSource(forgedCustomSource, document)
+            }
 
             val mergedAnchors = PluginSourcePolicy.mergeTrustAnchors(
                 PluginTrustAnchors.fingerprintsBySource,
-                listOf(customSource),
+                listOf(forgedCustomSource),
             )
             assertEquals(PluginTrustAnchors.fingerprintsBySource["official"], mergedAnchors["official"])
             assertEquals(PluginTrustAnchors.fingerprintsBySource["third-party"], mergedAnchors["third-party"])
+            assertEquals(PluginTrustAnchors.fingerprintsBySource[sourceId], mergedAnchors[sourceId])
 
             val verifier = SignedJarPluginPackageVerifier { mergedAnchors }
             val installRoot = File(tempDir, "installed").apply { mkdirs() }
@@ -753,7 +758,7 @@ class PluginRegistryCompatibilityTest {
             for (item in document.plugins) {
                 val resolvedDownload = java.net.URL(java.net.URL(catalogUrl), item.downloadUrl).toString()
                 val entry = item.copy(downloadUrl = resolvedDownload).toEntry(document)
-                val result = installer.install(entry, safeMode = false, customSource = customSource)
+                val result = installer.install(entry, safeMode = false)
                 assertTrue("Expected install success for ${item.id}, got $result", result is PluginInstallResult.Installed)
                 val installed = result as PluginInstallResult.Installed
                 assertEquals(item.sha256, installed.sha256)

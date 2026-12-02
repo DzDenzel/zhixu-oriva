@@ -89,7 +89,7 @@ class PluginSyncMigrationInstrumentedTest {
     }
 
     @Test
-    fun migration14To15PreservesSignersAndDefaultsCloudApprovalToFalse() = runBlocking {
+    fun migration14To15PreservesBuiltInSignersAndQuarantinesCustomAuthorizations() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val name = "plugin-approval-migration-${UUID.randomUUID()}.db"
@@ -109,14 +109,19 @@ class PluginSyncMigrationInstrumentedTest {
                     legacy.execSQL(indices.getJSONObject(j).getString("createSql").replace("\${TABLE_NAME}", table))
                 }
             }
-            val officialSigner = PluginTrustAnchors.fingerprintsBySource.getValue("official").single()
-            legacy.execSQL(
-                "INSERT INTO user_plugins (scope, pluginId, pluginVersion, sourceId, enabled, configJson, syncVersion, deleted, synced, signerSha256) VALUES (?, ?, '1', 'official', 1, '{\"a\":1}', 5, 0, 1, ?)",
-                arrayOf("fixture\n1", "official-plugin", officialSigner),
-            )
+            for ((source, fingerprints) in PluginTrustAnchors.fingerprintsBySource) {
+                legacy.execSQL(
+                    "INSERT INTO user_plugins (scope, pluginId, pluginVersion, sourceId, enabled, configJson, syncVersion, deleted, synced, signerSha256) VALUES (?, ?, '1', ?, 1, ?, 5, 0, 1, ?)",
+                    arrayOf("fixture\n1", "built-in-$source", source, """{"src":"$source"}""", fingerprints.single()),
+                )
+            }
             legacy.execSQL(
                 "INSERT INTO user_plugins (scope, pluginId, pluginVersion, sourceId, enabled, configJson, syncVersion, deleted, synced, signerSha256) VALUES (?, ?, '2', 'custom-s', 1, '{\"b\":2}', 8, 0, 1, ?)",
                 arrayOf("fixture\n1", "custom-plugin", customSigner),
+            )
+            legacy.execSQL(
+                "INSERT INTO user_plugins (scope, pluginId, pluginVersion, sourceId, enabled, configJson, syncVersion, deleted, synced, signerSha256) VALUES (?, ?, '2', 'custom-s', 0, NULL, 9, 1, 1, NULL)",
+                arrayOf("fixture\n1", "custom-deleted"),
             )
             legacy.version = 14
         } finally {
@@ -126,15 +131,25 @@ class PluginSyncMigrationInstrumentedTest {
         val db = Room.databaseBuilder(context, OrivaDatabase::class.java, name).build()
         try {
             val records = RecordStore(db, { "fixture\n1" })
-            val official = checkNotNull(records.userPlugin("official-plugin"))
-            assertEquals(PluginTrustAnchors.fingerprintsBySource.getValue("official").single(), official.signerSha256)
-            assertEquals("""{"a":1}""", official.configJson)
-            assertFalse(official.cloudUpdateNeedsApproval)
+            for ((source, fingerprints) in PluginTrustAnchors.fingerprintsBySource) {
+                val builtIn = checkNotNull(records.userPlugin("built-in-$source"))
+                assertTrue(builtIn.enabled)
+                assertEquals(fingerprints.single(), builtIn.signerSha256)
+                assertEquals("""{"src":"$source"}""", builtIn.configJson)
+                assertFalse(builtIn.cloudUpdateNeedsApproval)
+            }
             val custom = checkNotNull(records.userPlugin("custom-plugin"))
-            assertEquals(customSigner, custom.signerSha256)
-            assertEquals("""{"b":2}""", custom.configJson)
+            assertFalse(custom.enabled)
+            assertNull(custom.configJson)
+            assertNull(custom.signerSha256)
             assertEquals(8L, custom.syncVersion)
-            assertFalse(custom.cloudUpdateNeedsApproval)
+            assertFalse(custom.deleted)
+            assertTrue(custom.cloudUpdateNeedsApproval)
+
+            val deleted = checkNotNull(records.userPlugin("custom-deleted"))
+            assertTrue(deleted.deleted)
+            assertNull(deleted.signerSha256)
+            assertFalse(deleted.cloudUpdateNeedsApproval)
         } finally {
             db.close()
             context.deleteDatabase(name)

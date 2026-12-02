@@ -315,6 +315,7 @@ fun PluginSettingsScreen(
                 refreshSnapshot()
                 feedback(if (ok) "已确认保留本机设置并加入同步队列" else "扩展制品或授权已变更，请刷新后重试")
             } catch (stale: IllegalStateException) {
+                refreshSnapshot()
                 feedback(stale.message ?: "确认失败，请重试")
             }
         }
@@ -327,8 +328,9 @@ fun PluginSettingsScreen(
                 check(snapshot.activeScope == identity.scope) { "账号已切换，请重试" }
                 val ok = sync.dismissPendingCloudPlugin(platform, pending.pluginId, pending.version, pending.sourceId, identity)
                 refreshSnapshot()
-                if (ok) feedback("已移除云端待确认记录")
+                feedback(if (ok) "已移除云端待确认记录" else "云端待确认记录已变更，请刷新后重试")
             } catch (stale: IllegalStateException) {
+                refreshSnapshot()
                 feedback(stale.message ?: "移除失败，请重试")
             }
         }

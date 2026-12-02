@@ -258,6 +258,7 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                                                     if (ok) "已确认保留本机设置并加入同步队列" else "扩展制品或授权已变更，请刷新后重试",
                                                 )
                                             } catch (stale: IllegalStateException) {
+                                                snapshot = platform.snapshot()
                                                 snackbar.showSnackbar(stale.message ?: "确认失败，请重试")
                                             }
                                         }

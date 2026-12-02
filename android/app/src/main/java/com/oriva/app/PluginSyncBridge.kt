@@ -1,6 +1,7 @@
 package com.oriva.app
 
 import android.content.Context
+import com.oriva.app.api.BuiltInPluginSigners
 import com.oriva.app.api.ConnectionConfig
 import com.oriva.app.api.ConnectionStore
 import com.oriva.app.record.RecordStore
@@ -239,7 +240,17 @@ internal object PluginSyncBridge {
         catalogClient: PluginCatalogClient,
     ): List<ResolvedPluginCatalogCandidate> {
         val candidates = mutableListOf<ResolvedPluginCatalogCandidate>()
-        val custom = customSources.firstOrNull { !safeMode && it.id == remote.sourceId && it.trustedFingerprints.isNotEmpty() }
+        val isBuiltInSource = remote.sourceId in BuiltInPluginSigners.bySource
+        val custom = if (isBuiltInSource || PluginSourcePolicy.isReservedSourceId(remote.sourceId)) {
+            null
+        } else {
+            customSources.firstOrNull {
+                !safeMode &&
+                    !PluginSourcePolicy.isReservedSourceId(it.id) &&
+                    it.id == remote.sourceId &&
+                    it.trustedFingerprints.isNotEmpty()
+            }
+        }
         fun addMatching(doc: PluginCatalogDocument?, custom: CustomPluginSource? = null) {
             if (doc == null || doc.sourceId != remote.sourceId) return
             val signers = custom?.trustedFingerprints ?: PluginTrustAnchors.fingerprintsBySource[doc.sourceId].orEmpty()
@@ -280,7 +291,7 @@ internal object PluginSyncBridge {
                 }.onFailure { if (it is CancellationException) throw it }.getOrNull()
                 addMatching(doc)
             }
-            else -> if (custom != null) {
+            else -> if (!isBuiltInSource && custom != null) {
                 val doc = runCatching {
                     val fetched = catalogClient.fetch(custom.catalogUrl, lanAllowed = custom.lanAllowed)
                     PluginSourcePolicy.validateCatalogForCustomSource(custom, fetched)

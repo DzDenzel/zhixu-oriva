@@ -1,9 +1,11 @@
 package com.oriva.plugin
 
 import android.content.Context
+import com.oriva.app.api.BuiltInPluginSigners
 import java.net.InetAddress
 import java.net.URI
 import java.security.MessageDigest
+import java.util.Collections
 import java.util.Locale
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -20,7 +22,9 @@ data class CustomPluginSource(
 
 /** Validates third-party source URLs, trust anchor isolation, and safe-mode download gates. */
 object PluginSourcePolicy {
-    val reservedSourceIds: Set<String> = setOf("official", "third-party")
+    val reservedSourceIds: Set<String> = Collections.unmodifiableSet(
+        BuiltInPluginSigners.bySource.keys.mapTo(linkedSetOf()) { it.lowercase(Locale.ROOT) },
+    )
     private val idPattern = Regex("[A-Za-z0-9._-]+")
     private val hex64Pattern = Regex("[0-9A-F]{64}")
 
