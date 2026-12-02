@@ -20,10 +20,10 @@ public class DeploymentMetadataService implements DeploymentMetadataProvider {
     public DeploymentMetadataService(
             JdbcTemplate jdbc,
             @Value("${planlock.deployment.enabled:false}") boolean deploymentEnabled,
-            @Value("${planlock.version:2.2.0}") String version) {
+            @Value("${planlock.version:2.5.0}") String version) {
         this.jdbc = jdbc;
         this.deploymentEnabled = deploymentEnabled;
-        this.version = (version == null || version.isBlank()) ? "2.2.0" : version;
+        this.version = (version == null || version.isBlank()) ? "2.5.0" : version;
     }
 
     @Override

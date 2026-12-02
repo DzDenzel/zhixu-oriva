@@ -63,7 +63,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestPropertySource(properties = {
         "planlock.deployment.enabled=true",
         "planlock.deployment.setup-token=portal-test-secret",
-        "planlock.version=2.2.0",
+        "planlock.version=2.5.0",
         "planlock.jwt.secret=planlock-portal-integration-test-secret-32b",
         "planlock.jwt.expire-minutes=60"
 })
@@ -247,7 +247,7 @@ class WebPortalControllerTest {
                 .andExpect(jsonPath("$.data.guest").value(false))
                 .andExpect(jsonPath("$.data.instanceLabel").value("书房服务器"))
                 .andExpect(jsonPath("$.data.deploymentEnabled").value(true))
-                .andExpect(jsonPath("$.data.version").value("2.2.0"));
+                .andExpect(jsonPath("$.data.version").value("2.5.0"));
     }
 
     @Test
@@ -258,7 +258,7 @@ class WebPortalControllerTest {
         assertThat(meta.instanceLabel()).isNull();
         assertThat(meta.initialized()).isFalse();
         assertThat(meta.deploymentEnabled()).isTrue();
-        assertThat(meta.version()).isEqualTo("2.2.0");
+        assertThat(meta.version()).isEqualTo("2.5.0");
 
         var res = mvc.perform(get("/"))
                 .andExpect(status().isServiceUnavailable())

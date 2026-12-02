@@ -52,7 +52,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.flyway.enabled=false",
         "planlock.deployment.enabled=true",
         "planlock.deployment.setup-token=login-me-secret",
-        "planlock.version=2.2.0",
+        "planlock.version=2.5.0",
         "planlock.jwt.secret=planlock-login-to-me-boot-secret-32b",
         "planlock.jwt.expire-minutes=60"
 })

@@ -70,7 +70,7 @@ class MeControllerTest {
                 deploymentAuthLimiter
         );
         DeploymentMetadataProvider provider = () -> new DeploymentMetadataProvider.DeploymentMetadata(
-                "测试个人后端", true, true, 1L, "2.2.0");
+                "测试个人后端", true, true, 1L, "2.5.0");
         ReflectionTestUtils.setField(authService, "deploymentMetadataProvider", provider);
 
         mvc = MockMvcBuilders.standaloneSetup(new MeController(authService))
@@ -126,7 +126,7 @@ class MeControllerTest {
                 .andExpect(jsonPath("$.data.devicePlatform").value("web"))
                 .andExpect(jsonPath("$.data.instanceLabel").value("测试个人后端"))
                 .andExpect(jsonPath("$.data.deploymentEnabled").value(true))
-                .andExpect(jsonPath("$.data.version").value("2.2.0"))
+                .andExpect(jsonPath("$.data.version").value("2.5.0"))
                 .andReturn()
                 .getResponse()
                 .getContentAsString();

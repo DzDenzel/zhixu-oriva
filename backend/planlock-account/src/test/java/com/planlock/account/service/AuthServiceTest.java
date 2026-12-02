@@ -438,7 +438,7 @@ class AuthServiceTest {
         when(userMapper.findById(10L)).thenReturn(owner);
         when(deviceMapper.findById(77L)).thenReturn(webDevice);
         DeploymentMetadataProvider provider = () -> new DeploymentMetadataProvider.DeploymentMetadata(
-                "我的知序", true, true, 10L, "2.2.0");
+                "我的知序", true, true, 10L, "2.5.0");
         ReflectionTestUtils.setField(authService, "deploymentMetadataProvider", provider);
 
         MeResponse ownerProfile = authService.getCurrentProfile(10L, 77L);
@@ -451,7 +451,7 @@ class AuthServiceTest {
         assertThat(ownerProfile.getDevicePlatform()).isEqualTo("web");
         assertThat(ownerProfile.getInstanceLabel()).isEqualTo("我的知序");
         assertThat(ownerProfile.isDeploymentEnabled()).isTrue();
-        assertThat(ownerProfile.getVersion()).isEqualTo("2.2.0");
+        assertThat(ownerProfile.getVersion()).isEqualTo("2.5.0");
 
         // Non-owner account in initialized deployment mode must NOT be marked OWNER.
         User nonOwner = new User();
@@ -464,7 +464,7 @@ class AuthServiceTest {
 
         // Existing user before deployment initialization must NOT be marked OWNER.
         DeploymentMetadataProvider pendingProvider = () -> new DeploymentMetadataProvider.DeploymentMetadata(
-                null, true, false, 10L, "2.2.0");
+                null, true, false, 10L, "2.5.0");
         ReflectionTestUtils.setField(authService, "deploymentMetadataProvider", pendingProvider);
         assertThat(authService.getCurrentProfile(10L, 77L).getUserType()).isEqualTo("STANDARD");
         ReflectionTestUtils.setField(authService, "deploymentMetadataProvider", provider);
@@ -498,7 +498,7 @@ class AuthServiceTest {
         assertThat(guestProfile.getAccountMasked()).isNull();
         assertThat(guestProfile.getInstanceLabel()).isNull();
         assertThat(guestProfile.isDeploymentEnabled()).isFalse();
-        assertThat(guestProfile.getVersion()).isEqualTo("2.2.0");
+        assertThat(guestProfile.getVersion()).isEqualTo("2.5.0");
 
         // Masking edge cases (R4): normal, 8-digit phone, Unicode/Emoji, format controls, NBSP, domain labels, separator-dense phone.
         assertThat(AuthService.maskAccount("a@b.co", null)).isEqualTo("*@b.co");

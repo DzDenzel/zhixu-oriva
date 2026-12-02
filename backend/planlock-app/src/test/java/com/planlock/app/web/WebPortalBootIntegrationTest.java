@@ -77,7 +77,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.flyway.enabled=false",
         "planlock.deployment.enabled=true",
         "planlock.deployment.setup-token=boot-test-secret",
-        "planlock.version=2.2.0",
+        "planlock.version=2.5.0",
         "planlock.jwt.secret=planlock-real-boot-integration-secret-32b",
         "planlock.jwt.expire-minutes=60"
 })
@@ -169,7 +169,7 @@ class WebPortalBootIntegrationTest {
         // Public real API endpoints remain anonymously reachable (never blocked with 1001).
         mvc.perform(get("/api/v1/health"))
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
-                .andExpect(jsonPath("$.version").value("2.2.0"))
+                .andExpect(jsonPath("$.version").value("2.5.0"))
                 .andExpect(jsonPath("$.instanceLabel").value("书房服务器"));
         mvc.perform(get("/api/v1/plugins/catalog/official"))
                 .andExpect(status().isOk())

@@ -52,8 +52,8 @@ public class AuthService {
     @Value("${planlock.deployment.enabled:false}")
     private boolean deploymentEnabled;
 
-    @Value("${planlock.version:2.2.0}")
-    private String appVersion = "2.2.0";
+    @Value("${planlock.version:2.5.0}")
+    private String appVersion = "2.5.0";
 
     @Autowired(required = false)
     private DeploymentMetadataProvider deploymentMetadataProvider;
@@ -82,7 +82,7 @@ public class AuthService {
         boolean effectiveDeploymentEnabled = this.deploymentEnabled;
         boolean initialized = false;
         Long ownerUserId = null;
-        String version = hasText(this.appVersion) ? this.appVersion : "2.2.0";
+        String version = hasText(this.appVersion) ? this.appVersion : "2.5.0";
         if (deploymentMetadataProvider != null) {
             DeploymentMetadataProvider.DeploymentMetadata metadata = deploymentMetadataProvider.getMetadata();
             if (metadata != null) {
