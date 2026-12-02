@@ -14,6 +14,8 @@ class JsPluginRuntime(
     private val storage: PluginStorageProvider = PluginHostStorage,
     private val onContributionsUpdated: () -> Unit = {},
     private val installConfigJson: String? = null,
+    private val readConfiguration: (PluginManifest, Long) -> Map<String, String> = { manifest, id -> PluginHostConfiguration.read(manifest, id) },
+    private val isCurrent: () -> Boolean = { true },
 ) : OrivaPlugin, PluginActionHandler, PluginRichActionHandler, PluginLiveContributionProvider, Closeable {
     private val closed = AtomicBoolean(false)
     private val liveState = AtomicReference(manifest.contributions)
@@ -95,7 +97,10 @@ class JsPluginRuntime(
     }
 
     internal fun resolveInstallConfigElement(): JsonElement {
-        val raw = (installConfigJson ?: PluginHostConfiguration.readInstallConfig(manifest))?.trim()?.takeIf { it.isNotEmpty() }
+        checkCurrent()
+        val config = installConfigJson
+        checkCurrent()
+        val raw = config?.trim()?.takeIf { it.isNotEmpty() }
             ?: return JsonNull
         return runCatching { codec.parseToJsonElement(raw) }.getOrDefault(JsonNull)
     }
@@ -113,22 +118,29 @@ class JsPluginRuntime(
 
     internal fun configuration(planId: Long, proposal: PluginActionEvent? = null): JsonObject {
         val values = resolveInstallConfigDefaults().toMutableMap()
-        values.putAll(PluginHostConfiguration.read(manifest, planId))
+        values.putAll(readConfiguration(manifest, planId))
+        checkCurrent()
         if (proposal?.fieldId != null && proposal.value != null) values[proposal.fieldId] = proposal.value
         return JsonObject(values.mapValues { JsonPrimitive(it.value) })
     }
 
     // Each invocation owns a native context and bridge; independent event workers need no monitor.
     private fun execute(event: JsonObject, capabilities: PluginCapabilities): String {
-        check(!closed.get()) { "JS plugin runtime is closed" }
-        return QuickJsEngine.execute(
+        checkCurrent()
+        val result = QuickJsEngine.execute(
             source,
             manifest.entryPoint,
             event.toString(),
-            JsPluginBridge(manifest.requiredCapabilities, capabilities, queries, manifest.id, storage),
+            JsPluginBridge(manifest.requiredCapabilities, capabilities, queries, manifest.id, storage, ::isActive),
             limits,
         )
+        checkCurrent()
+        return result
     }
+
+    private fun isActive(): Boolean = !closed.get() && isCurrent()
+
+    private fun checkCurrent() = check(isActive()) { "JS plugin runtime is closed" }
 
     // No JNI state survives an invocation. Closing prevents stale UI/event callbacks after uninstall.
     override fun close() { closed.set(true) }

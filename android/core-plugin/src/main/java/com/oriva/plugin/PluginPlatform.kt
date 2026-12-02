@@ -1,6 +1,7 @@
 package com.oriva.plugin
 
 import android.content.Context
+import com.oriva.app.api.BuiltInPluginSigners
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -26,17 +27,15 @@ object PluginTrustAnchors {
     const val COMMUNITY_PUBLIC_CATALOG_URL =
         "https://dzdenzel.github.io/zhixu-oriva/catalog.json"
 
-    val fingerprintsBySource: Map<String, Set<String>> = mapOf(
-        "official" to setOf("C5:9E:81:65:8F:31:08:29:B4:23:BE:24:2D:C3:28:B3:76:CB:CE:1B:C6:1C:1F:F2:31:31:61:12:41:2B:8C:44"),
-        "third-party" to setOf("71:DC:CF:31:C4:2D:EE:68:04:AA:18:20:0C:5B:E1:E3:7B:07:7C:59:9E:54:92:5F:DE:C9:21:F1:6E:4B:EF:67"),
-        "oriva-community-examples" to setOf("92:70:60:2B:17:33:20:CE:46:AD:93:06:EE:F9:63:CB:C0:47:32:6C:77:9D:8D:95:93:36:FE:BB:A6:D3:2E:C1"),
+    val fingerprintsBySource: Map<String, Set<String>> = java.util.Collections.unmodifiableMap(
+        BuiltInPluginSigners.bySource.mapValues { setOf(it.value) },
     )
 }
 
 /** Process-wide façade shared by settings UI and the single host accessibility service. */
 class PluginPlatform private constructor(context: Context) {
     private val appContext = context.applicationContext
-    private val stateStore = PluginStateStore(appContext)
+    internal val stateStore = PluginStateStore(appContext)
     private val sourceStore = PluginSourceStore(appContext)
     private val currentSnapshot = MutableStateFlow(stateStore.snapshot())
     val snapshots = currentSnapshot.asStateFlow()
@@ -53,6 +52,11 @@ class PluginPlatform private constructor(context: Context) {
     private val completedLoad = MutableStateFlow(0L)
     internal val completedLoads = completedLoad.asStateFlow()
     private val reloadLock = Any()
+    private val intentEpochs = mutableMapOf<String, Long>()
+    private val activeLocalInstalls = mutableMapOf<String, Long>()
+    private var globalSwitchEpoch = 0L
+    private var intentSequence = 0L
+    private var scopeEpoch = 0L
     private val installer = PluginInstaller(
         downloader = HttpPluginDownloader(),
         verifier = verifier,
@@ -60,27 +64,83 @@ class PluginPlatform private constructor(context: Context) {
         tempFileFactory = { File.createTempFile("download-", ".plp", appContext.cacheDir) },
     )
 
+    private fun bumpIntentEpoch(id: String): Long =
+        (++intentSequence).also { intentEpochs[id] = it }
+
+    fun intentEpoch(id: String): Long = synchronized(reloadLock) { intentEpochs[id] ?: scopeEpoch }
+
+    fun canReconcile(id: String, expectedIntentEpoch: Long): Boolean = synchronized(reloadLock) {
+        intentEpoch(id) == expectedIntentEpoch && id !in activeLocalInstalls
+    }
+
     init {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             for (request in reloadRequests) {
                 val generation = revision.get()
                 val errors = mutableListOf<Pair<InstalledPluginRecord, String?>>()
-                val plugins = loader.loadEffective { record, error -> errors += record to error }
-                synchronized(reloadLock) {
-                    if (generation == revision.get()) {
-                        errors.forEach { (record, error) -> stateStore.setError(record.manifest.id, error) }
-                        PluginRuntimeRegistry.replace(plugins)
-                        currentSnapshot.value = stateStore.snapshot()
-                        completedLoad.value = generation
-                    }
-                    else plugins.forEach { (it.instance as? java.io.Closeable)?.close() }
+                val plugins = try {
+                    loader.loadEffective(isCurrent = { generation == revision.get() }) { record, error -> errors += record to error }
+                } catch (error: Exception) {
+                    android.util.Log.w("OrivaPlugin", "Plugin reload failed", error)
+                    emptyList()
                 }
+                val published = synchronized(reloadLock) {
+                    if (generation != revision.get()) return@synchronized false
+                    errors.forEach { (record, error) -> stateStore.setError(record.manifest.id, error) }
+                    PluginRuntimeRegistry.replace(plugins)
+                    currentSnapshot.value = stateStore.snapshot()
+                    completedLoad.value = generation
+                    true
+                }
+                if (!published) PluginRuntimeRegistry.closeRuntimes(plugins)
             }
         }
         reload()
     }
 
+    fun setActiveScope(scope: String) = synchronized(reloadLock) {
+        if (stateStore.snapshot().activeScope != scope) {
+            scopeEpoch = ++intentSequence
+            intentEpochs.clear()
+            activeLocalInstalls.clear()
+            stateStore.switchScope(scope)
+            reload()
+        }
+    }
+
+    fun accountProjectionEpoch(scope: String): Long? = synchronized(reloadLock) {
+        scopeEpoch.takeIf { stateStore.snapshot().activeScope == scope }
+    }
+
+    fun projectAccount(scope: String, expectedEpoch: Long, states: Map<String, PluginAccountState>) =
+        synchronized(reloadLock) {
+            if (scopeEpoch == expectedEpoch && stateStore.snapshot().activeScope == scope) {
+                if (stateStore.needsMigration()) stateStore.migrateLegacyArtifacts()
+                if (stateStore.projectAccount(scope, states)) reload()
+            }
+        }
+
+    fun readInstallConfig(scope: String, identity: PluginArtifactIdentity): String? =
+        if (isSignerTrusted(identity)) stateStore.configForScope(scope, identity) else null
+
+    fun hasMatchingArtifact(scope: String, identity: PluginArtifactIdentity): Boolean =
+        isSignerTrusted(identity) && stateStore.hasMatchingArtifact(scope, identity)
+
+    private fun isSignerTrusted(identity: PluginArtifactIdentity): Boolean =
+        identity.signerSha256 in (PluginTrustAnchors.fingerprintsBySource[identity.sourceId]
+            ?: sourceStore.find(identity.sourceId)?.trustedFingerprints.orEmpty())
+
+    fun updateAccountState(id: String, state: PluginAccountState, expectedIntentEpoch: Long) =
+        synchronized(reloadLock) {
+            if (canReconcile(id, expectedIntentEpoch) && stateStore.updateAccountState(id, state)) reload()
+        }
+
     fun snapshot(): PluginPlatformSnapshot = stateStore.snapshot()
+
+    private fun matchesScope(expected: String?): Boolean =
+        expected == null || stateStore.snapshot().activeScope == expected
+
+    fun installedPlugin(id: String): InstalledPluginRecord? = stateStore.record(id)
 
     fun customSources(): List<CustomPluginSource> = sourceStore.list()
 
@@ -104,92 +164,260 @@ class PluginPlatform private constructor(context: Context) {
     }
 
     fun setGlobalEnabled(enabled: Boolean) = synchronized(reloadLock) {
+        globalSwitchEpoch++
         stateStore.setGlobalEnabled(enabled)
-        reload()
+        runCatching { reload() }
+        Unit
     }
 
     fun setSafeMode(enabled: Boolean) = synchronized(reloadLock) {
         stateStore.setSafeMode(enabled)
-        reload()
+        runCatching { reload() }
+        Unit
     }
 
-    fun install(
+    suspend fun install(
         entry: PluginCatalogEntry,
         customSource: CustomPluginSource? = null,
         enableAfterInstall: Boolean = false,
         configJson: String? = null,
+        updateGlobalEnabled: Boolean = false,
+        expectedIntentEpoch: Long? = null,
+        expectedScope: String? = null,
+        commitIfCurrent: suspend (() -> Unit) -> Unit = { it() },
+        onInstalled: (InstalledPluginRecord) -> Unit = {},
+        expectedSignerSha256: String? = null,
     ): PluginInstallResult {
-        val effectiveSafeMode = if (customSource == null && entry.manifest.sourceId in PluginTrustAnchors.fingerprintsBySource) {
-            false
-        } else {
-            stateStore.snapshot().safeMode
+        val pluginId = entry.manifest.id
+        val sourceId = entry.manifest.sourceId
+        val localInstall = expectedIntentEpoch == null
+        val account = stateStore.accountState(pluginId)
+        if (account != null && account.sourceId != sourceId) {
+            return PluginInstallResult.Failed("请先卸载已授权的扩展，再从新来源安装")
         }
-        val result = installer.install(
-            entry,
-            safeMode = effectiveSafeMode,
-            customSource = customSource,
-        )
-        if (result is PluginInstallResult.Installed) {
-            synchronized(reloadLock) {
-                val resolvedConfigJson = configJson ?: stateStore.record(result.manifest.id)?.configJson
-                if (enableAfterInstall && !stateStore.snapshot().globalEnabled) {
-                    stateStore.setGlobalEnabled(true)
+        val pinnedSigner = account?.signerSha256 ?: expectedSignerSha256
+            ?: PluginTrustAnchors.fingerprintsBySource[sourceId]?.singleOrNull()
+        if ((expectedSignerSha256 != null && pinnedSigner != expectedSignerSha256) ||
+            (pinnedSigner == null && (!localInstall || configJson != null))) {
+            return PluginInstallResult.Failed("扩展签名未获当前账号授权")
+        }
+        val (epoch, switchEpoch) = synchronized(reloadLock) {
+            val epoch = expectedIntentEpoch ?: bumpIntentEpoch(pluginId).also { activeLocalInstalls[pluginId] = it }
+            epoch to globalSwitchEpoch
+        }
+        val stale = PluginInstallResult.Failed("本地插件状态已更新，请重试")
+        if (!stateStore.snapshot().accountReady || !localInstall && !canReconcile(pluginId, epoch)) {
+            if (localInstall) synchronized(reloadLock) { activeLocalInstalls.remove(pluginId, epoch) }
+            return stale
+        }
+        val effectiveSafeMode = stateStore.snapshot().safeMode &&
+            (customSource != null || entry.manifest.sourceId !in PluginTrustAnchors.fingerprintsBySource)
+        try {
+            return installer.installWithCommit(entry, effectiveSafeMode, customSource, pinnedSigner) { verified, persist ->
+                var outcome: PluginInstallResult = stale
+                commitIfCurrent {
+                    synchronized(reloadLock) {
+                        val current = if (localInstall) intentEpoch(pluginId) == epoch else canReconcile(pluginId, epoch)
+                        val verifiedIdentity = PluginArtifactIdentity(pluginId, sourceId, verified.manifest.version, verified.signerFingerprint)
+                        val previousAccount = stateStore.accountState(pluginId)
+                        val stillAuthorized = previousAccount?.let {
+                            it.sourceId == sourceId && (it.signerSha256 == null || it.signerSha256 == verifiedIdentity.signerSha256)
+                        } ?: (localInstall || sourceId in PluginTrustAnchors.fingerprintsBySource)
+                        if (current && matchesScope(expectedScope) && stillAuthorized && isSignerTrusted(verifiedIdentity)) {
+                            val result = persist()
+                            val record = InstalledPluginRecord(
+                                manifest = result.manifest,
+                                path = result.file.absolutePath,
+                                sha256 = result.sha256,
+                                signerFingerprint = result.signerFingerprint,
+                                enabled = enableAfterInstall,
+                                configJson = configJson,
+                                cloudUpdateNeedsApproval = !localInstall &&
+                                    previousAccount?.cloudUpdateNeedsApproval == true,
+                                syncVersion = previousAccount?.syncVersion ?: 0L,
+                            )
+                            stateStore.save(record)
+                            if (localInstall) bumpIntentEpoch(pluginId)
+                            if (enableAfterInstall && updateGlobalEnabled && globalSwitchEpoch == switchEpoch) {
+                                stateStore.setGlobalEnabled(true)
+                            }
+                            onInstalled(record)
+                            reload()
+                            outcome = result
+                        }
+                    }
                 }
-                stateStore.save(
-                    InstalledPluginRecord(
-                        manifest = result.manifest,
-                        path = result.file.absolutePath,
-                        sha256 = result.sha256,
-                        signerFingerprint = result.signerFingerprint,
-                        enabled = enableAfterInstall,
-                        configJson = resolvedConfigJson,
-                    )
-                )
-                reload()
+                outcome
+            }
+        } finally {
+            if (localInstall) synchronized(reloadLock) {
+                if (activeLocalInstalls[pluginId] == epoch) activeLocalInstalls.remove(pluginId)
             }
         }
-        return result
     }
 
-    fun setPluginEnabled(id: String, enabled: Boolean): Boolean = synchronized(reloadLock) {
-        if (enabled && !stateStore.snapshot().globalEnabled) {
+    fun setPluginEnabled(
+        identity: PluginArtifactIdentity,
+        enabled: Boolean,
+        updateGlobalEnabled: Boolean = false,
+        expectedIntentEpoch: Long? = null,
+        expectedScope: String? = null,
+        onCommitted: () -> Unit = {},
+    ): Boolean = synchronized(reloadLock) {
+        val id = identity.pluginId
+        if (!matchesScope(expectedScope) || !isSignerTrusted(identity)) return@synchronized false
+        if (stateStore.record(id)?.identity != identity) return@synchronized false
+        if (expectedIntentEpoch == null) bumpIntentEpoch(id)
+        if (expectedIntentEpoch != null && !canReconcile(id, expectedIntentEpoch)) return@synchronized false
+        if (!stateStore.setEnabled(identity, enabled)) return@synchronized false
+        if (enabled && updateGlobalEnabled) {
+            globalSwitchEpoch++
             stateStore.setGlobalEnabled(true)
         }
-        stateStore.setEnabled(id, enabled).also { reload() }
+        onCommitted()
+        reload()
+        true
     }
 
-    fun setPluginConfigJson(id: String, configJson: String?): Boolean = synchronized(reloadLock) {
-        stateStore.setConfigJson(id, configJson).also { changed -> if (changed) reload() }
+    fun setPluginConfigJson(
+        identity: PluginArtifactIdentity,
+        configJson: String?,
+        expectedScope: String? = null,
+        onCommitted: () -> Unit = {},
+    ): Boolean = synchronized(reloadLock) {
+        val scope = expectedScope ?: stateStore.snapshot().activeScope ?: return@synchronized false
+        if (!hasMatchingArtifact(scope, identity)) return@synchronized false
+        val id = identity.pluginId
+        bumpIntentEpoch(id)
+        stateStore.setConfigJson(id, configJson).also { changed -> if (changed) { onCommitted(); reload() } }
     }
 
-    fun markInstallFailed(id: String, message: String) = synchronized(reloadLock) {
-        if (stateStore.record(id) != null) {
-            stateStore.setEnabled(id, false)
-            stateStore.setError(id, message)
+    fun previewCloudUpdateApproval(
+        identity: PluginArtifactIdentity,
+        expectedScope: String? = null,
+        expectedSyncVersion: Long? = null,
+    ): PluginAccountState? = synchronized(reloadLock) {
+        val scope = expectedScope ?: stateStore.snapshot().activeScope ?: return@synchronized null
+        if (!matchesScope(scope) || !hasMatchingArtifact(scope, identity)) return@synchronized null
+        stateStore.pendingCloudUpdateApprovalState(identity, expectedSyncVersion)
+    }
+
+    fun confirmCloudUpdateApproval(
+        identity: PluginArtifactIdentity,
+        expectedScope: String? = null,
+        expectedSyncVersion: Long? = null,
+        onCommitted: (PluginAccountState) -> Unit = {},
+    ): Boolean = synchronized(reloadLock) {
+        val scope = expectedScope ?: stateStore.snapshot().activeScope ?: return@synchronized false
+        if (!matchesScope(scope) || !hasMatchingArtifact(scope, identity)) return@synchronized false
+        val updated = stateStore.clearCloudUpdateApproval(identity, expectedSyncVersion) ?: return@synchronized false
+        bumpIntentEpoch(identity.pluginId)
+        onCommitted(updated)
+        currentSnapshot.value = stateStore.snapshot()
+        true
+    }
+
+    fun previewPendingCloudApproval(
+        pluginId: String,
+        expectedSourceId: String,
+        expectedVersion: String,
+        expectedSignerSha256: String? = null,
+        expectedSyncVersion: Long? = null,
+        expectedScope: String? = null,
+    ): PluginAccountState? = synchronized(reloadLock) {
+        if (!matchesScope(expectedScope)) return@synchronized null
+        stateStore.pendingCloudRemovalState(
+            id = pluginId,
+            expectedSourceId = expectedSourceId,
+            expectedVersion = expectedVersion,
+            expectedSignerSha256 = expectedSignerSha256,
+            expectedSyncVersion = expectedSyncVersion,
+        )
+    }
+
+    fun dismissPendingCloudApproval(
+        pluginId: String,
+        expectedSourceId: String,
+        expectedVersion: String,
+        expectedSignerSha256: String? = null,
+        expectedSyncVersion: Long? = null,
+        expectedScope: String? = null,
+        onCommitted: () -> Unit = {},
+    ): Boolean = synchronized(reloadLock) {
+        if (!matchesScope(expectedScope)) return@synchronized false
+        stateStore.dismissPendingCloudApproval(
+            id = pluginId,
+            expectedSourceId = expectedSourceId,
+            expectedVersion = expectedVersion,
+            expectedSignerSha256 = expectedSignerSha256,
+            expectedSyncVersion = expectedSyncVersion,
+        ).also { changed ->
+            if (changed) {
+                bumpIntentEpoch(pluginId)
+                onCommitted()
+                currentSnapshot.value = stateStore.snapshot()
+            }
+        }
+    }
+
+    fun syncAccountPluginState(
+        id: String,
+        state: PluginAccountState?,
+        expectedScope: String? = null,
+    ) = synchronized(reloadLock) {
+        if (matchesScope(expectedScope) && stateStore.syncAccountPlugin(id, state)) {
             reload()
         }
     }
 
+    fun markInstallFailed(
+        id: String,
+        message: String,
+        expectedIntentEpoch: Long? = null,
+        expectedScope: String? = null,
+    ) = synchronized(reloadLock) {
+        if (!matchesScope(expectedScope)) return@synchronized
+        if (expectedIntentEpoch != null && !canReconcile(id, expectedIntentEpoch)) return@synchronized
+        if (stateStore.record(id) != null) {
+            stateStore.setError(id, message)
+            currentSnapshot.value = stateStore.snapshot()
+        }
+    }
+
     fun isArtifactHealthy(record: InstalledPluginRecord): Boolean {
-        if (record.lastError != null) return false
         val artifact = File(record.path)
         if (!artifact.isFile || artifact.length() <= 0L) return false
         return runCatching {
-            verifier.verify(artifact, record.manifest.sourceId).sha256.equals(record.sha256, ignoreCase = true)
+            val verified = verifier.verify(artifact, record.manifest.sourceId)
+            verified.manifest == record.manifest && verified.signerFingerprint == record.signerFingerprint &&
+                verified.sha256.equals(record.sha256, ignoreCase = true)
         }.getOrDefault(false)
     }
 
-    fun uninstall(id: String): Boolean = synchronized(reloadLock) {
-        stateStore.uninstall(id).also { reload() }
+    fun uninstall(
+        id: String,
+        expectedIntentEpoch: Long? = null,
+        expectedScope: String? = null,
+        onCommitted: () -> Unit = {},
+    ): Boolean = synchronized(reloadLock) {
+        if (!matchesScope(expectedScope)) return@synchronized false
+        if (expectedIntentEpoch == null) bumpIntentEpoch(id)
+        if (expectedIntentEpoch != null && !canReconcile(id, expectedIntentEpoch)) return@synchronized false
+        stateStore.uninstall(id).also { changed -> if (changed) { onCommitted(); reload() } }
     }
 
     fun reload() {
         // Revoke stale callbacks immediately; validation and native initialization never run on UI.
         synchronized(reloadLock) {
             revision.incrementAndGet()
-            PluginRuntimeRegistry.replace(emptyList())
-            currentSnapshot.value = stateStore.snapshot()
-            reloadRequests.trySend(Unit)
+            try {
+                PluginRuntimeRegistry.replace(emptyList())
+            } catch (error: Exception) {
+                android.util.Log.w("OrivaPlugin", "Plugin runtime cleanup failed", error)
+            } finally {
+                currentSnapshot.value = stateStore.snapshot()
+                reloadRequests.trySend(Unit)
+            }
         }
     }
 

@@ -10,19 +10,29 @@ import java.util.Locale
 
 /** One accepted projection shared by the assistant and JS queries; never requests refresh. */
 suspend fun loadAssistantSnapshot(store: RecordStore, sync: AppSync, requestedDate: String = ""): AssistantSnapshot {
-    val acceptedScope = store.currentScope()
-    val userId = TokenStore.userId
-    val plans = store.plans()
+    val identity = sync.captureUserPluginWriteIdentity()
+    val result = loadAssistantSnapshot(store, sync, requestedDate, identity.scope)
+    check(identity == sync.captureUserPluginWriteIdentity()) { "User changed during query" }
+    return result
+}
+
+suspend fun loadAssistantSnapshot(
+    store: RecordStore,
+    sync: AppSync,
+    requestedDate: String,
+    scope: String,
+): AssistantSnapshot {
+    val scoped = store.forScope(scope)
+    val plans = scoped.plans()
     val now = Calendar.getInstance()
     val minutes = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
     val format = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
     val currentDate = format.format(now.time)
     val date = requestedDate.ifEmpty { currentDate }
     val occurrence = Calendar.getInstance().apply { time = requireNotNull(format.parse(date)) }
-    val cached = sync.cache.read(userId)
+    val cached = sync.cache.readScope(scope)
     val reports = listOf("day", "week", "month").mapNotNull { period -> cached.stats(period)?.let { period to it } }.toMap()
-    val schedules = store.schedules()
-    check(userId == TokenStore.userId && acceptedScope == store.currentScope()) { "User changed during query" }
+    val schedules = scoped.schedules()
     return AssistantSnapshot(
         today = date,
         arrangements = DayTimeline.build(date, plans, schedules, minutes, collapseOverlaps = false)

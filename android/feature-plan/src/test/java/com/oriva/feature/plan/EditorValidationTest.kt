@@ -48,4 +48,13 @@ class EditorValidationTest {
         assertEquals("第 1 项", saveBarHint(issues.take(1)))
         assertEquals(null, saveBarHint(emptyList()))
     }
+
+    @Test fun allDayScheduleRequiresNoTimeEvenWhenDraftTimesAreMissing() {
+        val emptyTimeDraft = newDraft.withStartTime("").withEndTime("")
+        assertTrue(scheduleFormIssues("出差", "2026-12-02", "2026-12-05", allDay = true, emptyTimeDraft).isEmpty())
+        assertEquals(
+            listOf(ScheduleField.TIME),
+            scheduleFormIssues("出差", "2026-12-02", "2026-12-05", allDay = false, emptyTimeDraft).map { it.field },
+        )
+    }
 }

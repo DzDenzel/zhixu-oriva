@@ -292,7 +292,12 @@ internal fun validateContributionList(
     }
 }
 
-data class BoundPluginContribution(val pluginId: String, val pluginName: String, val contribution: PluginContribution)
+data class BoundPluginContribution(
+    val pluginId: String,
+    val pluginName: String,
+    val contribution: PluginContribution,
+    val artifactIdentity: PluginArtifactIdentity? = null,
+)
 
 interface PluginLiveContributionProvider {
     fun liveContributions(): List<PluginContribution>
@@ -309,7 +314,7 @@ fun projectContributions(plugins: List<LoadedPlugin>, slot: String): List<BoundP
         val contributions = (plugin.instance as? PluginLiveContributionProvider)?.liveContributions()
             ?: plugin.manifest.contributions
         contributions.filter { it.slot == slot }.map {
-            BoundPluginContribution(plugin.manifest.id, plugin.manifest.name, it)
+            BoundPluginContribution(plugin.manifest.id, plugin.manifest.name, it, plugin.artifactIdentity)
         }
     }
 

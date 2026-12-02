@@ -3,6 +3,7 @@ package com.oriva.plugin
 /** Registered by the application. Delegation keeps loaded plugins on the current user cache. */
 object PluginHostQueries : PluginQueryProvider {
     @Volatile var provider: PluginQueryProvider = EmptyPluginQueryProvider
+    @Volatile var forScope: ((String, () -> Boolean) -> PluginQueryProvider)? = null
     override fun queryToday(date: String): String = provider.queryToday(date)
     override fun queryPlan(id: Long): String = provider.queryPlan(id)
     override fun queryReport(period: String): String = provider.queryReport(period)
@@ -25,6 +26,7 @@ object EmptyPluginStorageProvider : PluginStorageProvider {
 /** Registered by the application. Storage reads/writes are strictly isolated by host-bound pluginId. */
 object PluginHostStorage : PluginStorageProvider {
     @Volatile var provider: PluginStorageProvider = EmptyPluginStorageProvider
+    @Volatile var forArtifact: ((String, PluginArtifactIdentity, () -> Boolean) -> PluginStorageProvider)? = null
     override fun get(pluginId: String, key: String): String? = provider.get(pluginId, key)
     override fun set(pluginId: String, key: String, valueJson: String) = provider.set(pluginId, key, valueJson)
     override fun remove(pluginId: String, key: String) = provider.remove(pluginId, key)
@@ -33,7 +35,8 @@ object PluginHostStorage : PluginStorageProvider {
 
 object PluginHostConfiguration {
     @Volatile var read: (PluginManifest, Long) -> Map<String, String> = { _, _ -> emptyMap() }
-    @Volatile var readInstallConfig: (PluginManifest) -> String? = { null }
+    @Volatile var readForScope: ((String, PluginArtifactIdentity, PluginManifest, Long) -> Map<String, String>)? = null
+    @Volatile var readInstallConfig: (PluginArtifactIdentity) -> String? = { null }
 }
 
 fun parseInstallConfigDefaults(rawJson: String?): Map<String, String> {

@@ -31,6 +31,7 @@ android {
 kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
 
 dependencies {
+    implementation(project(":core-api"))
     implementation(libs.kotlinx.coroutines.android)
     api(libs.kotlinx.serialization.json)
     testImplementation(libs.junit)

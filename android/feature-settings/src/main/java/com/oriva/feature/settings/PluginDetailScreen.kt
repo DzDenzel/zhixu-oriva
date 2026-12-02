@@ -16,6 +16,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -89,6 +90,13 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
     val sync = remember { AppSync.get(context) }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(sync) {
+        sync.pluginWriteError.collect { error ->
+            if (error != null && snackbar.showSnackbar(error, actionLabel = "重试") == SnackbarResult.ActionPerformed) {
+                sync.retryUserPluginWrites()
+            }
+        }
+    }
     val owner = LocalLifecycleOwner.current
     val loaded by PluginRuntimeRegistry.plugins.collectAsState()
     var snapshot by remember { mutableStateOf(platform.snapshot()) }
@@ -109,7 +117,10 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
 
-    val record = snapshot.installed.firstOrNull { it.manifest.id == pluginId }
+    val committedScope by com.oriva.app.api.TokenStore.committedDataScope.collectAsState()
+    val displayedScope = snapshot.activeScope
+    val record = snapshot.takeIf { it.accountReady && it.activeScope == committedScope?.scope }
+        ?.installed?.firstOrNull { it.manifest.id == pluginId }
     if (confirmUninstall && record != null) {
         AlertDialog(
             onDismissRequest = { confirmUninstall = false },
@@ -118,18 +129,27 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
             confirmButton = {
                 DestructiveButton("卸载", onClick = {
                     val manifest = record.manifest
-                    platform.uninstall(pluginId)
+                    val identity = sync.captureUserPluginWriteIdentity()
                     confirmUninstall = false
                     scope.launch {
-                        sync.recordUserPluginChange(
-                            pluginId = manifest.id,
-                            pluginVersion = manifest.version,
-                            sourceId = manifest.sourceId,
-                            enabled = false,
-                            deleted = true,
-                        )
+                        try {
+                            sync.withUserPluginWriteIdentity(identity) {
+                                platform.uninstall(pluginId, expectedScope = identity.scope) {
+                                    sync.recordUserPluginChangePersistent(
+                                        pluginId = manifest.id,
+                                        pluginVersion = manifest.version,
+                                        sourceId = manifest.sourceId,
+                                        enabled = false,
+                                        deleted = true,
+                                        identity = identity,
+                                    )
+                                }
+                            }
+                            onBack()
+                        } catch (stale: IllegalStateException) {
+                            snackbar.showSnackbar(stale.message ?: "扩展卸载失败，请重试")
+                        }
                     }
-                    onBack()
                 })
             },
             dismissButton = { TextButton(onClick = { confirmUninstall = false }) { Text("取消") } },
@@ -166,23 +186,28 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                             }
                             Switch(
                                 checked = record.enabled,
-                                enabled = !suspendedBySafeMode,
+                                enabled = !suspendedBySafeMode && !(record.cloudUpdateNeedsApproval && !record.signerAuthorized),
                                 onCheckedChange = { enabled ->
-                                    platform.setPluginEnabled(manifest.id, enabled)
-                                    snapshot = platform.snapshot()
-                                    sync.recordUserPluginChangePersistent(
-                                        pluginId = manifest.id,
-                                        pluginVersion = manifest.version,
-                                        sourceId = manifest.sourceId,
-                                        enabled = enabled,
-                                        configJson = record.configJson,
-                                        deleted = false,
-                                    )
-                                    val placement = formatPluginPlacementSummary(manifest.contributions)
+                                    val identity = sync.captureUserPluginWriteIdentity()
                                     scope.launch {
-                                        snackbar.showSnackbar(
-                                            if (enabled) "已启用 ${manifest.name}（$placement）" else "扩展已停用",
-                                        )
+                                        try {
+                                            check(displayedScope == identity.scope) { "账号已切换，请重试" }
+                                            if (!sync.changeInstalledPluginEnabled(platform, record.identity, enabled, identity)) {
+                                                snapshot = platform.snapshot()
+                                                snackbar.showSnackbar("扩展制品或授权已变更，请刷新后重试")
+                                                return@launch
+                                            }
+                                            snapshot = platform.snapshot()
+                                            val placement = formatPluginPlacementSummary(manifest.contributions)
+                                            val message = when {
+                                                enabled && !snapshot.globalEnabled -> "已保存启用状态。开启扩展总开关后生效"
+                                                enabled -> "已启用 ${manifest.name}（$placement）"
+                                                else -> "扩展已停用"
+                                            }
+                                            snackbar.showSnackbar(message)
+                                        } catch (stale: IllegalStateException) {
+                                            snackbar.showSnackbar(stale.message ?: "扩展状态更新失败，请重试")
+                                        }
                                     }
                                 },
                             )
@@ -218,6 +243,37 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                             color = InkTone.soft,
                         )
                         record.lastError?.let { PersistentStatus("加载异常", it) }
+                        if (record.cloudUpdateNeedsApproval) {
+                            if (record.signerAuthorized) {
+                                PersistentStatus("云端扩展更新待本机确认", "云端自定义扩展更新缺少签名证明，当前保留本机设置。")
+                                OutlinedButton(
+                                    onClick = {
+                                        val identity = sync.captureUserPluginWriteIdentity()
+                                        scope.launch {
+                                            try {
+                                                check(displayedScope == identity.scope) { "账号已切换，请重试" }
+                                                val ok = sync.confirmLocalPluginSettings(
+                                                    platform = platform,
+                                                    artifact = record.identity,
+                                                    identity = identity,
+                                                    expectedSyncVersion = record.syncVersion,
+                                                )
+                                                snapshot = platform.snapshot()
+                                                snackbar.showSnackbar(
+                                                    if (ok) "已确认保留本机设置并加入同步队列" else "扩展制品或授权已变更，请刷新后重试",
+                                                )
+                                            } catch (stale: IllegalStateException) {
+                                                snapshot = platform.snapshot()
+                                                snackbar.showSnackbar(stale.message ?: "确认失败，请重试")
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { Text("确认保留本机设置并同步") }
+                            } else {
+                                PersistentStatus("云端扩展待本机安装授权", "云端自定义扩展缺少签名证明，当前已停用；请卸载后从可信来源重新安装。")
+                            }
+                        }
                     }
                 }
                 item {
@@ -280,23 +336,37 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                                 PluginFormContent(form, values, busy = configBusy) { field, value ->
                                     if (!configBusy) {
                                         configBusy = true
+                                        val identity = sync.captureUserPluginWriteIdentity()
                                         scope.launch {
                                             val feedbackMsg = try {
-                                                val updatedJson = mergePluginConfigJson(record.configJson, field, value)
-                                                platform.setPluginConfigJson(manifest.id, updatedJson)
+                                                check(displayedScope == identity.scope) { "账号已切换，请重新打开扩展配置" }
+                                                val artifact = record.identity
+                                                val config = sync.userPluginInstallAuthorization(manifest.id, identity)
+                                                    ?.takeIf { it.sourceId == artifact.sourceId && it.version == artifact.version &&
+                                                        it.signerSha256 == artifact.signerSha256 }?.configJson
+                                                val updatedJson = mergePluginConfigJson(config, field, value)
+                                                sync.withUserPluginWriteIdentity(identity) {
+                                                    check(platform.hasMatchingArtifact(identity.scope, artifact)) { "扩展制品已变更，请重新打开扩展配置" }
+                                                    platform.setPluginConfigJson(artifact, updatedJson, expectedScope = identity.scope) {
+                                                        val updated = platform.snapshot().installed.first { it.manifest.id == manifest.id }
+                                                        sync.recordUserPluginChangePersistent(
+                                                            pluginId = updated.manifest.id,
+                                                            pluginVersion = updated.manifest.version,
+                                                            sourceId = updated.manifest.sourceId,
+                                                            enabled = updated.enabled,
+                                                            configJson = updated.configJson,
+                                                            preserveConfigWhenNull = false,
+                                                            identity = identity,
+                                                            signerSha256 = artifact.signerSha256,
+                                                        )
+                                                    }
+                                                }
                                                 snapshot = platform.snapshot()
-                                                sync.recordUserPluginChange(
-                                                    pluginId = manifest.id,
-                                                    pluginVersion = manifest.version,
-                                                    sourceId = manifest.sourceId,
-                                                    enabled = record.enabled,
-                                                    configJson = updatedJson,
-                                                    deleted = false,
-                                                    preserveConfigWhenNull = false,
-                                                )
                                                 "配置已保存并加入同步队列"
                                             } catch (cancelled: CancellationException) {
                                                 throw cancelled
+                                            } catch (error: IllegalStateException) {
+                                                error.message ?: "配置保存失败，请重试"
                                             } catch (e: IllegalArgumentException) {
                                                 e.message ?: "配置格式或大小无效"
                                             } finally {

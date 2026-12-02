@@ -7,6 +7,12 @@ import com.oriva.app.sync.AppSync
 import com.oriva.design.BackdropStore
 import com.oriva.design.ThemeStyleStore
 import com.oriva.plugin.PluginConfigurationStore
+import com.oriva.plugin.PluginHostConfiguration
+import com.oriva.plugin.PluginHostQueries
+import com.oriva.plugin.PluginHostStorage
+import com.oriva.plugin.PluginPlatform
+import com.oriva.plugin.PluginContribution
+import com.oriva.plugin.parseInstallConfigDefaults
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -14,6 +20,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -40,6 +48,62 @@ class OrivaApplication : Application() {
         BackdropStore.load(this)
         ThemeStyleStore.load(this)
         val configurations = PluginConfigurationStore(this)
+        val sync = AppSync.get(this)
+        val platform by lazy { PluginPlatform.get(this) }
+        TokenStore.setBeforeDataScopeChange { scope -> platform.setActiveScope(scope) }
+        PluginHostQueries.provider = CachedPluginQueries(this)
+        PluginHostConfiguration.readInstallConfig = { artifact ->
+            platform.readInstallConfig(sync.currentDataScope(), artifact)
+        }
+        PluginHostQueries.forScope = { scope, isCurrent ->
+            CachedPluginQueries(this, boundScope = scope, isCurrent = isCurrent)
+        }
+        PluginHostStorage.forArtifact = { scope, artifact, isCurrent -> RoomPluginStorageProvider(this, scope, artifact, isCurrent) }
+        PluginHostConfiguration.readForScope = { scope, artifact, manifest, planId ->
+            if (scope != sync.currentDataScope() || !platform.hasMatchingArtifact(scope, artifact)) emptyMap() else configurations.values(
+                scope,
+                planId,
+                artifact,
+                manifest.contributions.filterIsInstance<PluginContribution.FormSection>().flatMap { it.fields },
+                defaults = parseInstallConfigDefaults(platform.readInstallConfig(scope, artifact)),
+            )
+        }
+        sync.onUserPluginsPulled = { expectedScope, rows ->
+            val identity = sync.captureUserPluginWriteIdentity()
+            if (identity.scope == expectedScope) {
+                PluginSyncBridge.reconcilePulledUserPlugins(this, rows,
+                    commitIfCurrent = { row, write -> sync.withUserPluginReconciliation(row, identity, write) },
+                )
+            }
+        }
+        sync.onPluginRecordsPulled = { PluginSyncBridge.onPluginRecordsSynced() }
+        executionWatch.launch {
+            TokenStore.committedDataScope.filterNotNull().collectLatest { committed ->
+                val scope = committed.scope
+                try {
+                    val epoch = platform.accountProjectionEpoch(scope) ?: return@collectLatest
+                    val owner = TokenStore.legacyOwnerScope(orivaPreferences.data.first())
+                    configurations.registerLegacyOwner(owner)
+                    sync.withUserPluginAccountProjection(scope) { snapshot ->
+                        platform.projectAccount(scope, epoch, snapshot.plugins.associate { row ->
+                            row.pluginId to row.toPluginAccountState()
+                        })
+                    }
+                    val identity = sync.captureUserPluginWriteIdentity()
+                    val snapshot = sync.effectiveUserPluginsSnapshot()
+                    if (identity.scope == scope && snapshot.scope == scope) {
+                        PluginSyncBridge.reconcilePulledUserPlugins(this@OrivaApplication,
+                            snapshot.plugins.filterNot { it.pluginId in snapshot.pendingIds },
+                            commitIfCurrent = { row, write -> sync.withUserPluginReconciliation(row, identity, write) },
+                        )
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    android.util.Log.w("OrivaPlugin", "Account plugin projection failed", error)
+                }
+            }
+        }
         AppSync.get(this).beforePlanMapping = { old, new ->
             withContext(Dispatchers.IO) {
                 configurations.registerLegacyOwner(TokenStore.legacyOwnerScope(orivaPreferences.data.first()))

@@ -47,9 +47,9 @@ class SyncClient(private val api: OrivaApi, private val recordStore: RecordStore
     suspend fun pushPendingRecords() = transferMutex.withLock {
         recordStore.prepareOutbox()
         val blocked = mutableSetOf<String>()
-        val processed = mutableSetOf<Long>()
+        val processed = mutableSetOf<Pair<Long, Long>>()
         while (true) {
-            val pending = recordStore.pending().filterNot { it.id in processed }
+            val pending = recordStore.pending().filterNot { (it.id to it.mutationGeneration()) in processed }
             if (pending.isEmpty()) break
             val creates = pending.filter { it.type == "plan_upsert" && (it.planId ?: 0) < 0 }.groupBy { it.planId }.values.map { rows -> rows.minBy { it.id }.id }.toSet()
             val orderedIds = pending.sortedWith(compareBy<PendingRecordEntity> {
@@ -57,9 +57,11 @@ class SyncClient(private val api: OrivaApi, private val recordStore: RecordStore
             }.thenBy { it.id }).map { it.id }
             var progressed = false
             for (id in orderedIds) {
-                processed += id
                 // An earlier acknowledgement may have mapped IDs/rebased this persisted row.
                 val p = recordStore.pendingById(id) ?: continue
+                val sentGeneration = p.id to p.mutationGeneration()
+                if (sentGeneration in processed) continue
+                processed += sentGeneration
                 val entity = p.syncEntityKey() ?: when (p.type) {
                     "plan_type_upsert" -> "planType:${Json.decodeFromString<SyncPlanTypeItem>(p.payload.orEmpty()).typeKey}"
                     "schedule_upsert" -> "schedule:${Json.decodeFromString<SchedulePendingUpsert>(p.payload.orEmpty()).localId}"
@@ -183,7 +185,13 @@ class SyncClient(private val api: OrivaApi, private val recordStore: RecordStore
         val valid = response.code == 0 && result?.ok == true && result.key == expectedKey &&
             result.version != null && requireNotNull(result.version) >= 0
         if (valid) {
-            recordStore.acknowledgeUserPlugin(p, requireNotNull(result?.version))
+            // Deleting a row that never existed is acknowledged without creating a server tombstone.
+            val version = if (queued.item.deleted && queued.item.baseVersion == null && result?.id == null) {
+                null
+            } else {
+                requireNotNull(result?.version)
+            }
+            recordStore.acknowledgeUserPlugin(p, version)
             return true
         }
         val code = result?.code ?: response.code
@@ -195,8 +203,7 @@ class SyncClient(private val api: OrivaApi, private val recordStore: RecordStore
                 return true
             }
             if (allowRebaseRetry) {
-                recordStore.rebaseUserPluginPending(p, remote)
-                val rebased = recordStore.pendingById(p.id) ?: return false
+                val rebased = recordStore.rebaseUserPluginPending(p, remote) ?: return false
                 return sendUserPlugin(rebased, allowRebaseRetry = false)
             }
         }
@@ -294,7 +301,7 @@ internal fun sameUserPlugin(sent: SyncUserPluginItem, remote: SyncUserPluginView
         sent.pluginVersion == remote.pluginVersion &&
         sent.sourceId == remote.sourceId &&
         sent.enabled == remote.enabled &&
-        sameJson(sent.configJson, remote.configJson) &&
+        (sent.deleted || sameJson(sent.configJson, remote.configJson)) &&
         sent.deleted == remote.deleted
 internal fun samePluginRecord(sent: SyncPluginRecordItem, remote: SyncPluginRecordView): Boolean =
     sent.pluginId == remote.pluginId &&
@@ -304,6 +311,10 @@ internal fun samePluginRecord(sent: SyncPluginRecordItem, remote: SyncPluginReco
 private fun sameJson(a: String?, b: String?): Boolean = if (a == b) true else try {
     a != null && b != null && Json.parseToJsonElement(a) == Json.parseToJsonElement(b)
 } catch (_: Exception) { false }
+
+private fun PendingRecordEntity.mutationGeneration(): Long =
+    if (type == "user_plugin_upsert") Json.decodeFromString<UserPluginPendingUpsert>(payload.orEmpty()).mutationSeq
+    else 0L
 
 private fun sameClock(a: String?, b: String?): Boolean {
     fun normalized(value: String?): String? = if (value != null && Regex("[0-2][0-9]:[0-5][0-9]").matches(value)) "$value:00" else value

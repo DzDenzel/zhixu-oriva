@@ -8,6 +8,7 @@ plugins {
 
 android {
     sourceSets.getByName("androidTest").assets.srcDir("../core-record/schemas")
+    sourceSets.getByName("androidTest").assets.srcDir("../core-plugin/src/androidTest/assets")
     namespace = "com.oriva.app"
     compileSdk = 36
 

@@ -7,6 +7,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class JsPluginBridgeTest {
+    @Test fun rejectsAnInFlightQueryWhenItsRuntimeGenerationIsRevoked() {
+        var active = true
+        var reads = 0
+        val provider = object : PluginQueryProvider {
+            override fun queryToday(date: String): String {
+                reads += 1
+                active = false
+                return """{"plans":["old account"],"continuousDays":91}"""
+            }
+            override fun queryPlan(id: Long): String = error("Unexpected plan query")
+            override fun queryReport(period: String): String = error("Unexpected report query")
+        }
+        val bridge = JsPluginBridge(setOf(PluginCapability.QUERY_TODAY), EmptyPluginCapabilities, provider,
+            isCurrent = { active })
+        val request = """{"op":"query.today","args":{}}"""
+        val rejected = bridge.postMessage(request)
+        assertTrue(rejected.contains("HOST_ERROR"))
+        assertFalse(rejected.contains("old account"))
+        assertEquals(rejected, bridge.postMessage(request))
+        assertEquals(1, reads)
+    }
+
     private val calls = mutableListOf<String>()
     private val queries = object : PluginQueryProvider {
         override fun queryToday(date: String): String { calls += "today:$date"; return "{\"date\":\"$date\",\"source\":\"host-cache\"}" }

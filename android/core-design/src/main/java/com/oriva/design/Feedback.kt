@@ -1,5 +1,8 @@
 package com.oriva.design
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.filled.CloudOff
@@ -24,9 +27,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import com.oriva.app.security.canRequestPluginPermission
 import com.oriva.app.security.grantedPluginPermissions
-import com.oriva.app.security.permissionKind
 import com.oriva.app.security.requestPluginPermission
 import com.oriva.plugin.PluginContribution
 import com.oriva.plugin.PluginManifest
@@ -148,23 +151,58 @@ class PluginPermissionPrompt(private val readGranted: () -> Set<PluginCapability
     }
 }
 
-/** A user may cancel before special-access settings; grants are checked again at confirmation. */
+/** Launches runtime permission dialog first for standard permissions or opens system settings directly without an extra confirmation dialog. */
 @Composable
 fun rememberPluginPermissionPrompt(): PluginPermissionPrompt {
     val context = LocalContext.current
     val prompt = remember(context) { PluginPermissionPrompt { grantedPluginPermissions(context) } }
-    val granted = rememberPermissionPresentation().granted
-    prompt.pending?.let { (manifest, request) ->
-        if (request.capabilityId !in granted) AlertDialog(
-            onDismissRequest = prompt::dismiss,
-            title = { Text(request.capabilityId.permissionKind()?.title ?: "授权说明") },
-            text = { Text("${request.reason}\n\n将打开系统设置。可以取消或返回；未授权时计划仍可继续执行。") },
-            confirmButton = { TextButton(onClick = {
-                prompt.confirm { currentManifest, currentRequest -> requestPluginPermission(context, currentManifest, currentRequest) }
-            }) { Text("前往系统设置") } },
-            dismissButton = { TextButton(onClick = prompt::dismiss) { Text("取消") } },
-        )
-        else LaunchedEffect(request) { prompt.dismiss() }
+    var activeRuntime by remember(context) {
+        mutableStateOf<Pair<PluginManifest, PluginContribution.CapabilityRequest>?>(null)
+    }
+    var recovery by remember(context) {
+        mutableStateOf<Pair<PluginManifest, PluginContribution.CapabilityRequest>?>(null)
+    }
+    val runtime = rememberRuntimePermissionRequester("plugin-permission") { outcome ->
+        val (manifest, request) = activeRuntime ?: return@rememberRuntimePermissionRequester
+        activeRuntime = null
+        val route = outcome.recovery()
+        recovery = if (route != RuntimePermissionRecovery.NONE) manifest to request else null
+        if (route == RuntimePermissionRecovery.OPEN_AND_OFFER_SETTINGS) {
+            requestPluginPermission(context, manifest, request)
+        }
+    }
+
+    recovery?.let { (manifest, request) ->
+        val granted = rememberPermissionPresentation().granted
+        if (request.capabilityId !in granted) {
+            PermissionRecoveryNotice(
+                title = if (request.capabilityId == PluginCapability.LOCATION) "定位权限" else "通知权限",
+                onRetry = { recovery = null; prompt.request(manifest, request) },
+                onSettings = { requestPluginPermission(context, manifest, request) },
+                onDismiss = { recovery = null },
+            )
+        }
+    }
+
+    LaunchedEffect(prompt.pending) {
+        prompt.pending ?: return@LaunchedEffect
+        prompt.confirm { currentManifest, currentRequest ->
+            val runtimePermission = when (currentRequest.capabilityId) {
+                PluginCapability.LOCATION -> Manifest.permission.ACCESS_COARSE_LOCATION
+                PluginCapability.NOTIFICATIONS -> if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null
+                else -> null
+            }
+            if (runtimePermission != null &&
+                ContextCompat.checkSelfPermission(context, runtimePermission) != PackageManager.PERMISSION_GRANTED
+            ) {
+                if (activeRuntime == null) {
+                    activeRuntime = currentManifest to currentRequest
+                    runtime.request(listOf(runtimePermission))
+                }
+            } else {
+                requestPluginPermission(context, currentManifest, currentRequest)
+            }
+        }
     }
     return prompt
 }

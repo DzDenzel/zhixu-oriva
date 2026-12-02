@@ -2,11 +2,77 @@ package com.oriva.feature.plan
 
 import com.oriva.app.api.AssistantScheduleDraft
 import com.oriva.app.api.dto.ScheduleUpsertRequest
+import com.oriva.app.record.OccurrenceDate
 import com.oriva.app.record.entity.ScheduleSnapshotEntity
 import com.oriva.app.record.PlanOccurrence
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+
+internal data class ScheduleDateRange(
+    val startDate: String,
+    val endDate: String,
+    val multiDay: Boolean,
+) {
+    fun withStartDate(nextStart: String): ScheduleDateRange {
+        if (!multiDay) return ScheduleDateRange(nextStart, nextStart, multiDay = false)
+        val nextEnd = if (OccurrenceDate.parseIso(nextStart) != null &&
+            (OccurrenceDate.parseIso(endDate) == null || nextStart > endDate)
+        ) {
+            nextStart
+        } else {
+            endDate
+        }
+        return ScheduleDateRange(nextStart, nextEnd, multiDay = true)
+    }
+
+    fun withEndDate(nextEnd: String): ScheduleDateRange {
+        val nextStart = if (OccurrenceDate.parseIso(nextEnd) != null &&
+            OccurrenceDate.parseIso(startDate) != null &&
+            nextEnd < startDate
+        ) {
+            nextEnd
+        } else {
+            startDate
+        }
+        return ScheduleDateRange(nextStart, nextEnd, multiDay = nextEnd > nextStart)
+    }
+
+    fun withRange(nextStart: String, nextEnd: String): ScheduleDateRange {
+        val clampedEnd = if (OccurrenceDate.parseIso(nextStart) != null &&
+            OccurrenceDate.parseIso(nextEnd) != null &&
+            nextEnd < nextStart
+        ) {
+            nextStart
+        } else {
+            nextEnd
+        }
+        return ScheduleDateRange(nextStart, clampedEnd, multiDay = clampedEnd > nextStart)
+    }
+
+    fun setMultiDayMode(enabled: Boolean): ScheduleDateRange =
+        if (!enabled) ScheduleDateRange(startDate, startDate, multiDay = false)
+        else ScheduleDateRange(startDate, endDate.ifBlank { startDate }, multiDay = true)
+
+    companion object {
+        fun initial(startDate: String, endDate: String): ScheduleDateRange =
+            ScheduleDateRange(
+                startDate = startDate,
+                endDate = endDate,
+                multiDay = startDate.isNotBlank() && endDate.isNotBlank() && endDate > startDate,
+            )
+    }
+}
+
+internal fun initialScheduleAllDay(
+    current: ScheduleSnapshotEntity?,
+    draft: AssistantScheduleDraft?,
+): Boolean = when {
+    current != null -> current.allDay
+    draft != null -> draft.allDay ||
+        (!draft.needsTimeConfirmation && draft.startTime.isNullOrBlank() && draft.endTime.isNullOrBlank())
+    else -> false
+}
 
 /** Keeps absent and unedited legacy values intact; picker defaults become data only on confirmation. */
 internal data class ScheduleEditDraft(

@@ -207,20 +207,36 @@ class PluginCatalogMetadataAndSourceTest {
 
     @Test
     fun customSourcesNeverOverwriteBuiltInTrustAnchors() {
-        for (reserved in listOf("official", "OFFICIAL", "third-party", "THIRD-PARTY")) {
+        assertEquals(
+            setOf("official", "third-party", "oriva-community-examples"),
+            PluginSourcePolicy.reservedSourceIds,
+        )
+        for (reserved in listOf(
+            "official",
+            "OFFICIAL",
+            "third-party",
+            "THIRD-PARTY",
+            "oriva-community-examples",
+            "ORIVA-COMMUNITY-EXAMPLES",
+        )) {
+            assertTrue(PluginSourcePolicy.isReservedSourceId(reserved))
             assertThrows(IllegalArgumentException::class.java) {
                 PluginSourcePolicy.validateSourceId(reserved)
             }
+            val forged = CustomPluginSource(
+                id = reserved,
+                name = "Forged",
+                catalogUrl = "https://evil.example.org/catalog.json",
+                trustedFingerprints = setOf("AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA"),
+            )
+            assertThrows(IllegalArgumentException::class.java) {
+                PluginSourcePolicy.validateCustomSource(forged)
+            }
+            val merged = PluginSourcePolicy.mergeTrustAnchors(PluginTrustAnchors.fingerprintsBySource, listOf(forged))
+            assertEquals(PluginTrustAnchors.fingerprintsBySource["official"], merged["official"])
+            assertEquals(PluginTrustAnchors.fingerprintsBySource["third-party"], merged["third-party"])
+            assertEquals(PluginTrustAnchors.fingerprintsBySource["oriva-community-examples"], merged["oriva-community-examples"])
         }
-        val forged = CustomPluginSource(
-            id = "official",
-            name = "Forged",
-            catalogUrl = "https://evil.example.org/catalog.json",
-            trustedFingerprints = setOf("AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA:AA"),
-        )
-        val merged = PluginSourcePolicy.mergeTrustAnchors(PluginTrustAnchors.fingerprintsBySource, listOf(forged))
-        assertEquals(PluginTrustAnchors.fingerprintsBySource["official"], merged["official"])
-        assertEquals(PluginTrustAnchors.fingerprintsBySource["third-party"], merged["third-party"])
     }
 
     @Test

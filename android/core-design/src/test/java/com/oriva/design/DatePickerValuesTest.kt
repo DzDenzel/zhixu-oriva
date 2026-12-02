@@ -51,4 +51,38 @@ class DatePickerValuesTest {
         assertNotNull(datePickerUtcMillis("1500-02-29", prolepticGregorian = false))
     }
 
+    @Test fun `calendar range selection supports single day and forward or reverse two-tap range`() {
+        val single = applyCalendarDayTap(CalendarRangeSelection("2026-12-02", "2026-12-05"), "2026-12-10", rangeMode = false)
+        assertEquals("2026-12-10", single.startIso)
+        assertEquals("2026-12-10", single.endIso)
+        assertFalse(single.awaitingEnd)
+
+        val firstTap = applyCalendarDayTap(single, "2026-12-02", rangeMode = true)
+        assertEquals("2026-12-02", firstTap.startIso)
+        assertEquals("2026-12-02", firstTap.endIso)
+        assertTrue(firstTap.awaitingEnd)
+
+        val secondTapForward = applyCalendarDayTap(firstTap, "2026-12-05", rangeMode = true)
+        assertEquals("2026-12-02", secondTapForward.startIso)
+        assertEquals("2026-12-05", secondTapForward.endIso)
+        assertFalse(secondTapForward.awaitingEnd)
+        assertEquals(4, calendarDaysInclusive(secondTapForward.startIso, secondTapForward.endIso))
+
+        val reverseFirst = applyCalendarDayTap(secondTapForward, "2026-12-12", rangeMode = true)
+        val reverseSecond = applyCalendarDayTap(reverseFirst, "2026-12-08", rangeMode = true)
+        assertEquals("2026-12-08", reverseSecond.startIso)
+        assertEquals("2026-12-12", reverseSecond.endIso)
+        assertEquals(5, calendarDaysInclusive(reverseSecond.startIso, reverseSecond.endIso))
+    }
+
+    @Test fun `calendarMonthGrid aligns Monday-first cells and covers every day of month`() {
+        // 2026-12-01 is Tuesday -> 1 leading blank (Monday), 31 days -> 35 cells total
+        val grid = calendarMonthGrid(2026, 12)
+        assertEquals(35, grid.size)
+        assertNull(grid[0])
+        assertEquals("2026-12-01", grid[1]?.isoDate)
+        assertEquals("2026-12-31", grid[31]?.isoDate)
+        assertNull(grid[32])
+    }
+
 }

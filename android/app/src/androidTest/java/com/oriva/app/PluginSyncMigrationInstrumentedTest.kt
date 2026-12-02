@@ -20,9 +20,11 @@ import com.oriva.app.record.PluginSyncMigration
 import com.oriva.app.record.RecordStore
 import com.oriva.app.record.ScheduleLocationMigration
 import com.oriva.app.sync.SyncClient
+import com.oriva.plugin.PluginTrustAnchors
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -33,6 +35,126 @@ import java.util.UUID
  * 验证 Room v12 -> v13 迁移保留既有 11 张表数据，并核验 user_plugins / plugin_records 隔离、配额与 1409 对齐。
  */
 class PluginSyncMigrationInstrumentedTest {
+
+    @Test
+    fun migration13To14PinsOnlyImmutableBuiltInSigners() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val name = "plugin-signer-migration-${UUID.randomUUID()}.db"
+        val sources = PluginTrustAnchors.fingerprintsBySource.keys + "fixture-custom-source"
+        val legacy = context.openOrCreateDatabase(name, 0, null)
+        try {
+            val entities = instrumentation.context.assets
+                .open("com.oriva.app.record.OrivaDatabase/13.json")
+                .bufferedReader().use { JSONObject(it.readText()) }
+                .getJSONObject("database").getJSONArray("entities")
+            for (i in 0 until entities.length()) {
+                val entity = entities.getJSONObject(i)
+                val table = entity.getString("tableName")
+                legacy.execSQL(entity.getString("createSql").replace("\${TABLE_NAME}", table))
+                val indices = entity.getJSONArray("indices")
+                for (j in 0 until indices.length()) {
+                    legacy.execSQL(indices.getJSONObject(j).getString("createSql").replace("\${TABLE_NAME}", table))
+                }
+            }
+            for (source in sources) {
+                legacy.execSQL(
+                    "INSERT INTO user_plugins (scope, pluginId, pluginVersion, sourceId, enabled, configJson, syncVersion, deleted, synced) VALUES (?, ?, '1', ?, 1, '{}', 7, 0, 1)",
+                    arrayOf("fixture\n1", source, source),
+                )
+            }
+            legacy.version = 13
+        } finally {
+            legacy.close()
+        }
+
+        val db = Room.databaseBuilder(context, OrivaDatabase::class.java, name).build()
+        try {
+            val records = RecordStore(db, { "fixture\n1" })
+            for ((source, fingerprints) in PluginTrustAnchors.fingerprintsBySource) {
+                val migrated = checkNotNull(records.userPlugin(source))
+                assertEquals(fingerprints.single(), migrated.signerSha256)
+                assertFalse(migrated.cloudUpdateNeedsApproval)
+            }
+            val custom = checkNotNull(records.userPlugin("fixture-custom-source"))
+            assertNull(custom.signerSha256)
+            assertEquals("{}", custom.configJson)
+            assertTrue(custom.enabled)
+            assertEquals(7L, custom.syncVersion)
+            assertFalse(custom.cloudUpdateNeedsApproval)
+        } finally {
+            db.close()
+            context.deleteDatabase(name)
+        }
+    }
+
+    @Test
+    fun migration14To15PreservesBuiltInSignersAndQuarantinesCustomAuthorizations() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val name = "plugin-approval-migration-${UUID.randomUUID()}.db"
+        val customSigner = "9E:F2:5D:86:1C:6F:56:A7:3D:49:49:10:66:28:7C:72:CA:8C:01:52:36:20:AC:33:CE:81:C4:5B:24:E4:1D:4B"
+        val legacy = context.openOrCreateDatabase(name, 0, null)
+        try {
+            val entities = instrumentation.context.assets
+                .open("com.oriva.app.record.OrivaDatabase/14.json")
+                .bufferedReader().use { JSONObject(it.readText()) }
+                .getJSONObject("database").getJSONArray("entities")
+            for (i in 0 until entities.length()) {
+                val entity = entities.getJSONObject(i)
+                val table = entity.getString("tableName")
+                legacy.execSQL(entity.getString("createSql").replace("\${TABLE_NAME}", table))
+                val indices = entity.getJSONArray("indices")
+                for (j in 0 until indices.length()) {
+                    legacy.execSQL(indices.getJSONObject(j).getString("createSql").replace("\${TABLE_NAME}", table))
+                }
+            }
+            for ((source, fingerprints) in PluginTrustAnchors.fingerprintsBySource) {
+                legacy.execSQL(
+                    "INSERT INTO user_plugins (scope, pluginId, pluginVersion, sourceId, enabled, configJson, syncVersion, deleted, synced, signerSha256) VALUES (?, ?, '1', ?, 1, ?, 5, 0, 1, ?)",
+                    arrayOf("fixture\n1", "built-in-$source", source, """{"src":"$source"}""", fingerprints.single()),
+                )
+            }
+            legacy.execSQL(
+                "INSERT INTO user_plugins (scope, pluginId, pluginVersion, sourceId, enabled, configJson, syncVersion, deleted, synced, signerSha256) VALUES (?, ?, '2', 'custom-s', 1, '{\"b\":2}', 8, 0, 1, ?)",
+                arrayOf("fixture\n1", "custom-plugin", customSigner),
+            )
+            legacy.execSQL(
+                "INSERT INTO user_plugins (scope, pluginId, pluginVersion, sourceId, enabled, configJson, syncVersion, deleted, synced, signerSha256) VALUES (?, ?, '2', 'custom-s', 0, NULL, 9, 1, 1, NULL)",
+                arrayOf("fixture\n1", "custom-deleted"),
+            )
+            legacy.version = 14
+        } finally {
+            legacy.close()
+        }
+
+        val db = Room.databaseBuilder(context, OrivaDatabase::class.java, name).build()
+        try {
+            val records = RecordStore(db, { "fixture\n1" })
+            for ((source, fingerprints) in PluginTrustAnchors.fingerprintsBySource) {
+                val builtIn = checkNotNull(records.userPlugin("built-in-$source"))
+                assertTrue(builtIn.enabled)
+                assertEquals(fingerprints.single(), builtIn.signerSha256)
+                assertEquals("""{"src":"$source"}""", builtIn.configJson)
+                assertFalse(builtIn.cloudUpdateNeedsApproval)
+            }
+            val custom = checkNotNull(records.userPlugin("custom-plugin"))
+            assertFalse(custom.enabled)
+            assertNull(custom.configJson)
+            assertNull(custom.signerSha256)
+            assertEquals(8L, custom.syncVersion)
+            assertFalse(custom.deleted)
+            assertTrue(custom.cloudUpdateNeedsApproval)
+
+            val deleted = checkNotNull(records.userPlugin("custom-deleted"))
+            assertTrue(deleted.deleted)
+            assertNull(deleted.signerSha256)
+            assertFalse(deleted.cloudUpdateNeedsApproval)
+        } finally {
+            db.close()
+            context.deleteDatabase(name)
+        }
+    }
 
     @Test
     fun migration12To13RetainsAllExistingTablesAndSupportsScopedPluginSync() = runBlocking {

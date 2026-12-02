@@ -1,8 +1,6 @@
 package com.oriva.feature.settings
 
 import android.Manifest
-import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,13 +20,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import com.oriva.app.api.*
 import com.oriva.app.sync.AppSync
 import com.oriva.design.InkText
 import com.oriva.design.InkTone
 import com.oriva.design.PresentationCard
+import com.oriva.design.RuntimePermissionOutcome
 import com.oriva.design.orivaAtmosphere
+import com.oriva.design.rememberRuntimePermissionRequester
+import com.oriva.design.startSettingsActivitySafely
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -175,12 +175,6 @@ fun ConnectionSettingsScreen(
         }
     }
 
-    val scan = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        result.data?.getStringExtra("SCAN_RESULT")?.let { scanned ->
-            raw = scanned
-            parse(scanned)
-        }
-    }
     val image = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) scope.launch {
             busy = true
@@ -221,16 +215,25 @@ fun ConnectionSettingsScreen(
             }
         }
     }
-    val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) {
-            showScanner = true
-        } else {
-            val zxingIntent = Intent("com.google.zxing.client.android.SCAN").putExtra("SCAN_MODE", "QR_CODE_MODE")
-            if (zxingIntent.resolveActivity(context.packageManager) != null) {
-                runCatching { scan.launch(zxingIntent) }
-                    .onFailure { message = "未获得相机权限，可使用「相册识码」或直接输入服务器地址" }
-            } else {
-                message = "未获得相机权限，可点击「相册识码」或直接输入服务器地址"
+    var showCameraSettings by remember { mutableStateOf(false) }
+    val cameraRequester = rememberRuntimePermissionRequester("CAMERA_QR") { outcome ->
+        when (outcome) {
+            RuntimePermissionOutcome.GRANTED -> {
+                showCameraSettings = false
+                showScanner = true
+            }
+            RuntimePermissionOutcome.CANCELLED -> { showCameraSettings = true }
+            RuntimePermissionOutcome.DENIED_CAN_RETRY -> {
+                showCameraSettings = true
+                message = "未获得相机权限，可重试扫码、从相册识码或直接输入服务器地址"
+            }
+            RuntimePermissionOutcome.PERMANENTLY_DENIED_OPEN_SETTINGS -> {
+                showCameraSettings = true
+                message = "相机权限已被系统关闭，请在应用权限设置中开启，或使用「相册识码」"
+                startSettingsActivitySafely(
+                    context = context,
+                    intent = com.oriva.app.security.PermissionIntent.appDetails(context),
+                )
             }
         }
     }
@@ -453,11 +456,7 @@ fun ConnectionSettingsScreen(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
                     onClick = {
-                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                            showScanner = true
-                        } else {
-                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                        }
+                        cameraRequester.request(listOf(Manifest.permission.CAMERA))
                     },
                     enabled = !busy,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
@@ -477,6 +476,11 @@ fun ConnectionSettingsScreen(
                     Spacer(Modifier.width(4.dp))
                     Text("相册识码", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
+            }
+            if (showCameraSettings) {
+                TextButton(onClick = {
+                    startSettingsActivitySafely(context, com.oriva.app.security.PermissionIntent.appDetails(context))
+                }) { Text("打开相机权限设置") }
             }
             if (!firstRun && connection.config != null) {
                 @OptIn(ExperimentalLayoutApi::class)

@@ -1,7 +1,6 @@
 package com.oriva.app
 
 import android.content.Context
-import com.oriva.app.api.TokenStore
 import com.oriva.app.record.RecordStore
 import com.oriva.app.sync.AppSync
 import com.oriva.plugin.PluginQueryProvider
@@ -11,10 +10,25 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 
 /** Reads Room and the same per-user cache as visible pages. No API client exists here. */
-class CachedPluginQueries(context: Context, private val store: RecordStore = RecordStore(context.applicationContext)) : PluginQueryProvider {
+class CachedPluginQueries(
+    context: Context,
+    private val store: RecordStore = RecordStore(context.applicationContext),
+    private val boundScope: String? = null,
+    private val isCurrent: () -> Boolean = { true },
+) : PluginQueryProvider {
     private val sync = AppSync.get(context.applicationContext)
-    override fun queryToday(date: String): String = runBlocking(Dispatchers.IO) {
-        val value = loadAssistantSnapshot(store, sync, date)
+
+    private fun query(read: suspend (String) -> String): String = runBlocking(Dispatchers.IO) {
+        val identity = sync.captureUserPluginWriteIdentity()
+        val scope = boundScope ?: identity.scope
+        check(scope == identity.scope && isCurrent()) { "Plugin query scope is inactive" }
+        val result = read(scope)
+        check(identity == sync.captureUserPluginWriteIdentity() && isCurrent()) { "Scope changed during query" }
+        result
+    }
+
+    override fun queryToday(date: String): String = query { scope ->
+        val value = loadAssistantSnapshot(store, sync, date, scope)
         buildJsonObject {
             put("today", value.today)
             put("arrangements", JsonArray(value.arrangements.map(::JsonPrimitive)))
@@ -26,12 +40,10 @@ class CachedPluginQueries(context: Context, private val store: RecordStore = Rec
             put("todayUnlocks", value.todayUnlocks?.let(::JsonPrimitive) ?: JsonNull)
         }.toString()
     }
-    override fun queryPlan(id: Long): String = runBlocking(Dispatchers.IO) {
-        val scope = store.currentScope()
+    override fun queryPlan(id: Long): String = query { scope ->
         val scoped = store.forScope(scope)
         val plan = scoped.plan(id)
         val customTypes = scoped.planTypes()
-        check(scope == store.currentScope()) { "Scope changed during query" }
         plan?.let { buildJsonObject {
             put("id", it.id); put("name", it.name); put("type", it.type)
             put("typeName", com.oriva.app.api.PlanTypes.label(it.type, customTypes))
@@ -43,11 +55,9 @@ class CachedPluginQueries(context: Context, private val store: RecordStore = Rec
             put("version", it.version?.let(::JsonPrimitive) ?: JsonNull)
         }.toString() } ?: "null"
     }
-    override fun queryReport(period: String): String = runBlocking(Dispatchers.IO) {
+    override fun queryReport(period: String): String = query { scope ->
         require(period in setOf("day", "week", "month"))
-        val scope = store.currentScope()
         val report = sync.cache.readScope(scope).stats(period)
-        check(scope == store.currentScope()) { "Scope changed during query" }
         report?.let { Json.encodeToString(it) } ?: "null"
     }
 }
