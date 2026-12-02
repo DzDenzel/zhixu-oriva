@@ -1200,6 +1200,13 @@ class RecordStore(private val database: OrivaDatabase, private val historyScope:
             }
             .toSet()
 
+    data class CloudPluginApprovalExpectation(
+        val sourceId: String,
+        val pluginVersion: String,
+        val signerSha256: String?,
+        val syncVersion: Long,
+    )
+
     suspend fun saveUserPlugin(
         pluginId: String,
         pluginVersion: String,
@@ -1209,11 +1216,71 @@ class RecordStore(private val database: OrivaDatabase, private val historyScope:
         deleted: Boolean = false,
         preserveConfigWhenNull: Boolean = true,
         signerSha256: String? = null,
-    ) = scopedTransaction {
+    ) {
+        scopedTransaction {
+            saveUserPluginInTransaction(
+                pluginId = pluginId,
+                pluginVersion = pluginVersion,
+                sourceId = sourceId,
+                enabled = enabled,
+                configJson = configJson,
+                deleted = deleted,
+                preserveConfigWhenNull = preserveConfigWhenNull,
+                signerSha256 = signerSha256,
+                expectedCloudApproval = null,
+            )
+        }
+    }
+
+    suspend fun saveApprovedUserPluginChange(
+        pluginId: String,
+        pluginVersion: String,
+        sourceId: String,
+        enabled: Boolean,
+        configJson: String? = null,
+        deleted: Boolean = false,
+        preserveConfigWhenNull: Boolean = false,
+        signerSha256: String? = null,
+        expectedCloudApproval: CloudPluginApprovalExpectation,
+    ): Boolean = scopedTransaction {
+        saveUserPluginInTransaction(
+            pluginId = pluginId,
+            pluginVersion = pluginVersion,
+            sourceId = sourceId,
+            enabled = enabled,
+            configJson = configJson,
+            deleted = deleted,
+            preserveConfigWhenNull = preserveConfigWhenNull,
+            signerSha256 = signerSha256,
+            expectedCloudApproval = expectedCloudApproval,
+        )
+    }
+
+    private suspend fun saveUserPluginInTransaction(
+        pluginId: String,
+        pluginVersion: String,
+        sourceId: String,
+        enabled: Boolean,
+        configJson: String?,
+        deleted: Boolean,
+        preserveConfigWhenNull: Boolean,
+        signerSha256: String?,
+        expectedCloudApproval: CloudPluginApprovalExpectation?,
+    ): Boolean {
         require(pluginId.isNotBlank() && pluginId.length <= 128) { "插件标识无效" }
         require(pluginVersion.isNotBlank() && pluginVersion.length <= 64) { "插件版本无效" }
         require(sourceId.isNotBlank() && sourceId.length <= 64) { "插件来源无效" }
         val existing = userPluginDao.byPluginId(pluginId)
+        if (expectedCloudApproval != null) {
+            if (existing == null || existing.deleted || !existing.cloudUpdateNeedsApproval) return false
+            if (existing.sourceId != expectedCloudApproval.sourceId ||
+                existing.pluginVersion != expectedCloudApproval.pluginVersion ||
+                existing.signerSha256 != expectedCloudApproval.signerSha256 ||
+                existing.syncVersion != expectedCloudApproval.syncVersion
+            ) {
+                return false
+            }
+        }
         val signer = signerSha256 ?: existing?.takeIf { it.sourceId == sourceId }?.signerSha256
             ?: BuiltInPluginSigners.bySource[sourceId]
         require(signer == null || signer.matches(Regex("(?:[0-9A-F]{2}:){31}[0-9A-F]{2}")))
@@ -1235,7 +1302,7 @@ class RecordStore(private val database: OrivaDatabase, private val historyScope:
             it.type == "user_plugin_upsert" && Json.decodeFromString<UserPluginPendingUpsert>(it.payload.orEmpty()).item.pluginId == pluginId
         }
         // An unsynced create may already be on the wire. Preserve its successor tombstone.
-        if (deleted && existing == null && pendingRows.isEmpty()) return@scopedTransaction
+        if (deleted && existing == null && pendingRows.isEmpty()) return false
         val synced = existing?.synced == true
         val baseVersion = if (synced) existing?.syncVersion else null
         userPluginDao.upsertAll(
@@ -1282,6 +1349,7 @@ class RecordStore(private val database: OrivaDatabase, private val historyScope:
                 )
             )
         }
+        return true
     }
 
     suspend fun acknowledgeUserPlugin(sent: PendingRecordEntity, version: Long?) = scopedTransaction {

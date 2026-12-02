@@ -290,34 +290,81 @@ class PluginPlatform private constructor(context: Context) {
         stateStore.setConfigJson(id, configJson).also { changed -> if (changed) { onCommitted(); reload() } }
     }
 
+    fun previewCloudUpdateApproval(
+        identity: PluginArtifactIdentity,
+        expectedScope: String? = null,
+        expectedSyncVersion: Long? = null,
+    ): PluginAccountState? = synchronized(reloadLock) {
+        val scope = expectedScope ?: stateStore.snapshot().activeScope ?: return@synchronized null
+        if (!matchesScope(scope) || !hasMatchingArtifact(scope, identity)) return@synchronized null
+        stateStore.pendingCloudUpdateApprovalState(identity, expectedSyncVersion)
+    }
+
     fun confirmCloudUpdateApproval(
         identity: PluginArtifactIdentity,
         expectedScope: String? = null,
+        expectedSyncVersion: Long? = null,
         onCommitted: (PluginAccountState) -> Unit = {},
     ): Boolean = synchronized(reloadLock) {
         val scope = expectedScope ?: stateStore.snapshot().activeScope ?: return@synchronized false
         if (!matchesScope(scope) || !hasMatchingArtifact(scope, identity)) return@synchronized false
-        val updated = stateStore.clearCloudUpdateApproval(identity) ?: return@synchronized false
+        val updated = stateStore.clearCloudUpdateApproval(identity, expectedSyncVersion) ?: return@synchronized false
         bumpIntentEpoch(identity.pluginId)
         onCommitted(updated)
         currentSnapshot.value = stateStore.snapshot()
         true
     }
 
+    fun previewPendingCloudApproval(
+        pluginId: String,
+        expectedSourceId: String,
+        expectedVersion: String,
+        expectedSignerSha256: String? = null,
+        expectedSyncVersion: Long? = null,
+        expectedScope: String? = null,
+    ): PluginAccountState? = synchronized(reloadLock) {
+        if (!matchesScope(expectedScope)) return@synchronized null
+        stateStore.pendingCloudRemovalState(
+            id = pluginId,
+            expectedSourceId = expectedSourceId,
+            expectedVersion = expectedVersion,
+            expectedSignerSha256 = expectedSignerSha256,
+            expectedSyncVersion = expectedSyncVersion,
+        )
+    }
+
     fun dismissPendingCloudApproval(
         pluginId: String,
         expectedSourceId: String,
         expectedVersion: String,
+        expectedSignerSha256: String? = null,
+        expectedSyncVersion: Long? = null,
         expectedScope: String? = null,
         onCommitted: () -> Unit = {},
     ): Boolean = synchronized(reloadLock) {
         if (!matchesScope(expectedScope)) return@synchronized false
-        stateStore.dismissPendingCloudApproval(pluginId, expectedSourceId, expectedVersion).also { changed ->
+        stateStore.dismissPendingCloudApproval(
+            id = pluginId,
+            expectedSourceId = expectedSourceId,
+            expectedVersion = expectedVersion,
+            expectedSignerSha256 = expectedSignerSha256,
+            expectedSyncVersion = expectedSyncVersion,
+        ).also { changed ->
             if (changed) {
                 bumpIntentEpoch(pluginId)
                 onCommitted()
                 currentSnapshot.value = stateStore.snapshot()
             }
+        }
+    }
+
+    fun syncAccountPluginState(
+        id: String,
+        state: PluginAccountState?,
+        expectedScope: String? = null,
+    ) = synchronized(reloadLock) {
+        if (matchesScope(expectedScope) && stateStore.syncAccountPlugin(id, state)) {
+            reload()
         }
     }
 

@@ -254,24 +254,93 @@ class AppSync private constructor(context: Context) {
         }
     }
 
-    suspend fun withPendingCloudApprovalWrite(
+    data class PendingApprovalWritePlan(
+        val enabled: Boolean,
+        val configJson: String?,
+        val deleted: Boolean,
+        val syncVersion: Long,
+    )
+
+    data class UserPluginDurableState(
+        val sourceId: String,
+        val version: String,
+        val enabled: Boolean,
+        val configJson: String?,
+        val deleted: Boolean,
+        val signerSha256: String?,
+        val cloudUpdateNeedsApproval: Boolean,
+        val syncVersion: Long,
+    )
+
+    @Volatile
+    var beforeApprovalRoomWrite: (suspend () -> Unit)? = null
+
+    suspend fun commitPendingCloudApprovalChange(
         identity: UserPluginWriteIdentity,
         pluginId: String,
         expectedSourceId: String,
         expectedVersion: String,
         expectedSignerSha256: String? = null,
-        commit: () -> Boolean,
+        expectedSyncVersion: Long? = null,
+        preparePlatform: () -> PendingApprovalWritePlan?,
+        onCommittedPlatform: (Long) -> Unit,
+        onRejectedRefreshPlatform: (UserPluginDurableState?) -> Unit,
     ): Boolean {
-        pluginWriteQueue.awaitIdle()
-        return localIdentityLock.withLock {
-            checkPluginWriteIdentity(identity)
-            val row = records.forScope(identity.scope).userPlugin(pluginId) ?: return@withLock false
-            if (row.deleted || !row.cloudUpdateNeedsApproval) return@withLock false
-            if (row.sourceId != expectedSourceId || row.pluginVersion != expectedVersion) return@withLock false
-            if (expectedSignerSha256 != null && row.signerSha256 != expectedSignerSha256) return@withLock false
-            commit()
-        }
+        checkPluginWriteIdentity(identity)
+        return pluginWriteQueue.enqueueResult {
+            var committed = false
+            var targetScope: String? = null
+            localIdentityLock.withLock {
+                checkPluginWriteIdentity(identity)
+                val scopedRecords = records.forScope(identity.scope)
+                val plan = preparePlatform()
+                if (plan == null) {
+                    onRejectedRefreshPlatform(scopedRecords.userPlugin(pluginId)?.toDurableState())
+                    return@withLock
+                }
+                val effectiveSyncVersion = expectedSyncVersion ?: plan.syncVersion
+                beforeApprovalRoomWrite?.invoke()
+                val saved = scopedRecords.saveApprovedUserPluginChange(
+                    pluginId = pluginId,
+                    pluginVersion = expectedVersion,
+                    sourceId = expectedSourceId,
+                    enabled = plan.enabled,
+                    configJson = plan.configJson,
+                    deleted = plan.deleted,
+                    preserveConfigWhenNull = false,
+                    signerSha256 = if (plan.deleted) null else expectedSignerSha256,
+                    expectedCloudApproval = RecordStore.CloudPluginApprovalExpectation(
+                        sourceId = expectedSourceId,
+                        pluginVersion = expectedVersion,
+                        signerSha256 = expectedSignerSha256,
+                        syncVersion = effectiveSyncVersion,
+                    ),
+                )
+                if (saved) {
+                    onCommittedPlatform(effectiveSyncVersion)
+                    committed = true
+                    targetScope = identity.scope
+                } else {
+                    onRejectedRefreshPlatform(scopedRecords.userPlugin(pluginId)?.toDurableState())
+                }
+            }
+            if (committed && targetScope != null) {
+                localChangesCommittedForScope(targetScope!!)
+            }
+            committed
+        }.await()
     }
+
+    private fun UserPluginEntity.toDurableState() = UserPluginDurableState(
+        sourceId = sourceId,
+        version = pluginVersion,
+        enabled = enabled,
+        configJson = configJson,
+        deleted = deleted,
+        signerSha256 = signerSha256,
+        cloudUpdateNeedsApproval = cloudUpdateNeedsApproval,
+        syncVersion = syncVersion,
+    )
 
     private fun checkPluginWriteIdentity(identity: UserPluginWriteIdentity) {
         check(identity == captureUserPluginWriteIdentity()) { "账号或连接已切换，请重试扩展操作" }

@@ -21,16 +21,17 @@ internal class UserPluginWriteQueue(
     private val lock = Any()
     private var tail: Job? = null
 
-    fun enqueue(block: suspend () -> Unit): Deferred<Unit> {
-        val result = CompletableDeferred<Unit>()
+    fun enqueue(block: suspend () -> Unit): Deferred<Unit> = enqueueResult(block)
+
+    fun <T> enqueueResult(block: suspend () -> T): Deferred<T> {
+        val result = CompletableDeferred<T>()
         val job = synchronized(lock) {
             val predecessor = tail
             val next = scope.launch(start = CoroutineStart.LAZY) {
                 predecessor?.join()
                 if (!result.isCancelled) {
                     try {
-                        block()
-                        result.complete(Unit)
+                        result.complete(block())
                     } catch (cancelled: CancellationException) {
                         result.cancel(cancelled)
                         throw cancelled

@@ -268,6 +268,155 @@ class PluginCloudInteropInstrumentedTest {
             }
         }
 
+    @Test fun concurrentInboundMergeBetweenApprovalCheckAndRoomCommitRejectsDismissAndConfirmWithoutStaleOutbox() =
+        onAccount("signer-isolation-fixture") { fixture ->
+            val (records, scope, sync, platform) = fixture
+            val id = "signer-isolation-fixture"
+            val source = CustomPluginSource(
+                "signer-isolation-source",
+                "Signer test",
+                "https://example.com/test/catalog.json",
+                trustedFingerprints = setOf(SIGNER_ONE, SIGNER_TWO),
+            )
+            val manifest = PluginManifest(
+                id, "Signer isolation", "1", 3, "main", source.id, PluginSourceType.THIRD_PARTY,
+                setOf(PluginCapability.STORAGE), type = PluginType.JS,
+            )
+            val entry = PluginCatalogEntry(manifest, "https://example.com/test/signer-two.pljs", "")
+            val archive = InstrumentationRegistry.getInstrumentation().context.assets
+                .open("signing/signer-two.pljs").use { it.readBytes() }
+            PluginPublicTransport.get = { url -> check(url == entry.downloadUrl); archive }
+            platform.setSafeMode(false)
+            platform.setGlobalEnabled(false)
+            platform.addCustomSource(source)
+            try {
+                // 1. Dismiss race: saveSnapshots commits newer unproved cloud row after approval check, before Room CAS.
+                val cloud = FixtureCloud().apply {
+                    plugin = SyncUserPluginView(id, "2", "custom-a", enabled = true, configJson = """{"v":2}""", syncVersion = 4L)
+                }
+                val client = SyncClient(cloud, records)
+                client.pull()
+                checkNotNull(sync.onUserPluginsPulled).invoke(scope, records.effectiveUserPluginsSnapshot().plugins)
+                val dismissIdentity = sync.captureUserPluginWriteIdentity()
+                val seenPending = platform.snapshot().pendingCloudApprovals.single { it.pluginId == id }
+                assertEquals("custom-a", seenPending.sourceId)
+                assertEquals("2", seenPending.version)
+                assertEquals(4L, seenPending.syncVersion)
+
+                sync.beforeApprovalRoomWrite = {
+                    sync.beforeApprovalRoomWrite = null
+                    cloud.plugin = SyncUserPluginView(id, "3", "custom-b", enabled = true, configJson = """{"v":3}""", syncVersion = 5L)
+                    client.pull()
+                }
+                assertFalse(
+                    sync.dismissPendingCloudPlugin(
+                        platform = platform,
+                        pluginId = seenPending.pluginId,
+                        version = seenPending.version,
+                        sourceId = seenPending.sourceId,
+                        identity = dismissIdentity,
+                        expectedSignerSha256 = seenPending.signerSha256,
+                        expectedSyncVersion = seenPending.syncVersion,
+                    ),
+                )
+                assertTrue(records.pending().none { it.type == "user_plugin_upsert" })
+                val preservedPendingRow = checkNotNull(records.userPlugin(id))
+                assertFalse(preservedPendingRow.deleted)
+                assertEquals("custom-b", preservedPendingRow.sourceId)
+                assertEquals("3", preservedPendingRow.pluginVersion)
+                assertEquals(5L, preservedPendingRow.syncVersion)
+                assertTrue(preservedPendingRow.cloudUpdateNeedsApproval)
+                val refreshedPending = platform.snapshot().pendingCloudApprovals.single { it.pluginId == id }
+                assertEquals("custom-b", refreshedPending.sourceId)
+                assertEquals("3", refreshedPending.version)
+                assertEquals(5L, refreshedPending.syncVersion)
+                assertTrue(
+                    sync.dismissPendingCloudPlugin(
+                        platform = platform,
+                        pluginId = refreshedPending.pluginId,
+                        version = refreshedPending.version,
+                        sourceId = refreshedPending.sourceId,
+                        identity = dismissIdentity,
+                        expectedSignerSha256 = refreshedPending.signerSha256,
+                        expectedSyncVersion = refreshedPending.syncVersion,
+                    ),
+                )
+                SyncClient(FixtureCloud(), records).pushPendingRecords()
+                assertTrue(records.pending().none { it.type == "user_plugin_upsert" })
+
+                // 2. Confirm race (newer revision + inbound tombstone): saveSnapshots commits before Room CAS.
+                assertTrue(
+                    platform.install(
+                        entry,
+                        source,
+                        enableAfterInstall = true,
+                        configJson = """{"owner":"B"}""",
+                        expectedSignerSha256 = SIGNER_TWO,
+                    ) is PluginInstallResult.Installed,
+                )
+                records.saveUserPlugin(id, "1", source.id, true, """{"owner":"B"}""", signerSha256 = SIGNER_TWO)
+                SyncClient(FixtureCloud(), records).pushPendingRecords()
+                assertTrue(records.pending().none { it.type == "user_plugin_upsert" })
+
+                cloud.plugin = SyncUserPluginView(id, "2", source.id, enabled = false, configJson = """{"owner":"A1"}""", syncVersion = 8L)
+                client.pull()
+                checkNotNull(sync.onUserPluginsPulled).invoke(scope, records.effectiveUserPluginsSnapshot().plugins)
+                val confirmIdentity = sync.captureUserPluginWriteIdentity()
+                val seenInstalled = checkNotNull(platform.installedPlugin(id))
+                assertTrue(seenInstalled.cloudUpdateNeedsApproval)
+                assertEquals(8L, seenInstalled.syncVersion)
+
+                sync.beforeApprovalRoomWrite = {
+                    sync.beforeApprovalRoomWrite = null
+                    cloud.plugin = SyncUserPluginView(id, "3", source.id, enabled = false, configJson = """{"owner":"A2"}""", syncVersion = 9L)
+                    client.pull()
+                }
+                assertFalse(
+                    sync.confirmLocalPluginSettings(
+                        platform = platform,
+                        artifact = seenInstalled.identity,
+                        identity = confirmIdentity,
+                        expectedSyncVersion = seenInstalled.syncVersion,
+                    ),
+                )
+                assertTrue(records.pending().none { it.type == "user_plugin_upsert" })
+                val afterRevisionPull = checkNotNull(records.userPlugin(id))
+                assertEquals(9L, afterRevisionPull.syncVersion)
+                assertTrue(afterRevisionPull.cloudUpdateNeedsApproval)
+                val refreshedInstalled = checkNotNull(platform.installedPlugin(id))
+                assertTrue(refreshedInstalled.cloudUpdateNeedsApproval)
+                assertEquals(9L, refreshedInstalled.syncVersion)
+
+                // 2b. Confirm race when inbound tombstone arrives right before Room CAS.
+                sync.beforeApprovalRoomWrite = {
+                    sync.beforeApprovalRoomWrite = null
+                    cloud.plugin = SyncUserPluginView(id, "3", source.id, deleted = true, syncVersion = 10L)
+                    client.pull()
+                }
+                assertFalse(
+                    sync.confirmLocalPluginSettings(
+                        platform = platform,
+                        artifact = refreshedInstalled.identity,
+                        identity = confirmIdentity,
+                        expectedSyncVersion = refreshedInstalled.syncVersion,
+                    ),
+                )
+                assertTrue(records.pending().none { it.type == "user_plugin_upsert" })
+                val tombstone = checkNotNull(records.userPlugin(id))
+                assertTrue(tombstone.deleted)
+                assertEquals(10L, tombstone.syncVersion)
+                assertNull(tombstone.signerSha256)
+                assertFalse(tombstone.cloudUpdateNeedsApproval)
+                val afterTombstoneInstalled = checkNotNull(platform.installedPlugin(id))
+                assertFalse(afterTombstoneInstalled.signerAuthorized)
+                assertFalse(afterTombstoneInstalled.enabled)
+                assertFalse(afterTombstoneInstalled.cloudUpdateNeedsApproval)
+            } finally {
+                sync.beforeApprovalRoomWrite = null
+                platform.removeCustomSource(source.id)
+            }
+        }
+
     @Test fun migratingPoisonedV14CustomRowBlocksOfflineProjectionAndSameValuePull() =
         onAccount("signer-isolation-fixture") { fixture ->
             val (_, baseScope, _, platform) = fixture

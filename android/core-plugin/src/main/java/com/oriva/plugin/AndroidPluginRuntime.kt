@@ -29,6 +29,7 @@ data class InstalledPluginRecord(
     val configJson: String? = null,
     val cloudUpdateNeedsApproval: Boolean = false,
     val signerAuthorized: Boolean = true,
+    val syncVersion: Long = 0L,
 ) {
     val identity: PluginArtifactIdentity
         get() = PluginArtifactIdentity(manifest.id, manifest.sourceId, manifest.version, signerFingerprint)
@@ -73,6 +74,7 @@ data class PluginAccountState(
     val deleted: Boolean = false,
     val signerSha256: String? = null,
     val cloudUpdateNeedsApproval: Boolean = false,
+    val syncVersion: Long = 0L,
 ) {
     internal fun matches(identity: PluginArtifactIdentity): Boolean =
         !deleted && sourceId == identity.sourceId && version == identity.version &&
@@ -83,6 +85,8 @@ data class PendingCloudPluginApproval(
     val pluginId: String,
     val sourceId: String,
     val version: String,
+    val signerSha256: String? = null,
+    val syncVersion: Long = 0L,
 )
 
 data class PluginPlatformSnapshot(
@@ -117,7 +121,9 @@ class PluginStateStore internal constructor(private val preferences: SharedPrefe
         val installedIds = installed.mapTo(mutableSetOf()) { it.manifest.id }
         val pendingApprovals = account.entries
             .filter { (id, state) -> !state.deleted && state.cloudUpdateNeedsApproval && id !in installedIds }
-            .map { (id, state) -> PendingCloudPluginApproval(id, state.sourceId, state.version) }
+            .map { (id, state) ->
+                PendingCloudPluginApproval(id, state.sourceId, state.version, state.signerSha256, state.syncVersion)
+            }
             .sortedBy { it.pluginId }
         return PluginPlatformSnapshot(
             globalEnabled = preferences.getBoolean(GLOBAL_ENABLED, false),
@@ -176,6 +182,7 @@ class PluginStateStore internal constructor(private val preferences: SharedPrefe
             record.manifest.sourceId, record.manifest.version, record.enabled, record.configJson, record.lastError,
             signerSha256 = record.signerFingerprint,
             cloudUpdateNeedsApproval = record.cloudUpdateNeedsApproval,
+            syncVersion = record.syncVersion,
         )
     }
 
@@ -183,6 +190,11 @@ class PluginStateStore internal constructor(private val preferences: SharedPrefe
         if (!ready || account[id]?.copy(lastError = null) == state) return false
         account[id] = state
         return true
+    }
+
+    @Synchronized fun syncAccountPlugin(id: String, state: PluginAccountState?): Boolean {
+        if (!ready) return false
+        return if (state == null) account.remove(id) != null else updateAccountState(id, state)
     }
 
     @Synchronized fun setEnabled(identity: PluginArtifactIdentity, enabled: Boolean): Boolean {
@@ -206,26 +218,59 @@ class PluginStateStore internal constructor(private val preferences: SharedPrefe
         return true
     }
 
-    @Synchronized fun clearCloudUpdateApproval(identity: PluginArtifactIdentity): PluginAccountState? {
+    @Synchronized fun pendingCloudUpdateApprovalState(
+        identity: PluginArtifactIdentity,
+        expectedSyncVersion: Long? = null,
+    ): PluginAccountState? {
         if (!ready) return null
         val id = identity.pluginId
         if (artifact(id)?.identity != identity) return null
         val current = matchingState(identity) ?: return null
         if (!current.cloudUpdateNeedsApproval) return null
+        if (expectedSyncVersion != null && current.syncVersion != expectedSyncVersion) return null
+        return current
+    }
+
+    @Synchronized fun clearCloudUpdateApproval(
+        identity: PluginArtifactIdentity,
+        expectedSyncVersion: Long? = null,
+    ): PluginAccountState? {
+        val current = pendingCloudUpdateApprovalState(identity, expectedSyncVersion) ?: return null
         val updated = current.copy(cloudUpdateNeedsApproval = false)
-        account[id] = updated
+        account[identity.pluginId] = updated
         return updated
+    }
+
+    @Synchronized fun pendingCloudRemovalState(
+        id: String,
+        expectedSourceId: String,
+        expectedVersion: String,
+        expectedSignerSha256: String? = null,
+        expectedSyncVersion: Long? = null,
+    ): PluginAccountState? {
+        if (!ready || artifact(id) != null) return null
+        val current = account[id] ?: return null
+        if (current.deleted || !current.cloudUpdateNeedsApproval) return null
+        if (current.sourceId != expectedSourceId || current.version != expectedVersion) return null
+        if (current.signerSha256 != expectedSignerSha256) return null
+        if (expectedSyncVersion != null && current.syncVersion != expectedSyncVersion) return null
+        return current
     }
 
     @Synchronized fun dismissPendingCloudApproval(
         id: String,
         expectedSourceId: String,
         expectedVersion: String,
+        expectedSignerSha256: String? = null,
+        expectedSyncVersion: Long? = null,
     ): Boolean {
-        if (!ready || artifact(id) != null) return false
-        val current = account[id] ?: return false
-        if (current.deleted || !current.cloudUpdateNeedsApproval) return false
-        if (current.sourceId != expectedSourceId || current.version != expectedVersion) return false
+        pendingCloudRemovalState(
+            id = id,
+            expectedSourceId = expectedSourceId,
+            expectedVersion = expectedVersion,
+            expectedSignerSha256 = expectedSignerSha256,
+            expectedSyncVersion = expectedSyncVersion,
+        ) ?: return false
         account.remove(id)
         return true
     }
@@ -251,7 +296,8 @@ class PluginStateStore internal constructor(private val preferences: SharedPrefe
         InstalledPluginRecord(artifact.manifest, artifact.path, artifact.sha256, artifact.signerFingerprint,
             state?.enabled == true, accountEntry?.lastError, state?.configJson,
             cloudUpdateNeedsApproval = accountEntry?.cloudUpdateNeedsApproval == true,
-            signerAuthorized = state != null)
+            signerAuthorized = state != null,
+            syncVersion = accountEntry?.syncVersion ?: 0L)
     }
 
     @Synchronized fun hasMatchingArtifact(scope: String, identity: PluginArtifactIdentity): Boolean =

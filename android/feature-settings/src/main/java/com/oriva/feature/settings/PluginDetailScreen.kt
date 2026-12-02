@@ -252,7 +252,12 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                                         scope.launch {
                                             try {
                                                 check(displayedScope == identity.scope) { "账号已切换，请重试" }
-                                                val ok = sync.confirmLocalPluginSettings(platform, record.identity, identity)
+                                                val ok = sync.confirmLocalPluginSettings(
+                                                    platform = platform,
+                                                    artifact = record.identity,
+                                                    identity = identity,
+                                                    expectedSyncVersion = record.syncVersion,
+                                                )
                                                 snapshot = platform.snapshot()
                                                 snackbar.showSnackbar(
                                                     if (ok) "已确认保留本机设置并加入同步队列" else "扩展制品或授权已变更，请刷新后重试",

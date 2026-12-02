@@ -311,7 +311,12 @@ fun PluginSettingsScreen(
         scope.launch {
             try {
                 check(snapshot.activeScope == identity.scope) { "账号已切换，请重试" }
-                val ok = sync.confirmLocalPluginSettings(platform, record.identity, identity)
+                val ok = sync.confirmLocalPluginSettings(
+                    platform = platform,
+                    artifact = record.identity,
+                    identity = identity,
+                    expectedSyncVersion = record.syncVersion,
+                )
                 refreshSnapshot()
                 feedback(if (ok) "已确认保留本机设置并加入同步队列" else "扩展制品或授权已变更，请刷新后重试")
             } catch (stale: IllegalStateException) {
@@ -326,7 +331,15 @@ fun PluginSettingsScreen(
         scope.launch {
             try {
                 check(snapshot.activeScope == identity.scope) { "账号已切换，请重试" }
-                val ok = sync.dismissPendingCloudPlugin(platform, pending.pluginId, pending.version, pending.sourceId, identity)
+                val ok = sync.dismissPendingCloudPlugin(
+                    platform = platform,
+                    pluginId = pending.pluginId,
+                    version = pending.version,
+                    sourceId = pending.sourceId,
+                    identity = identity,
+                    expectedSignerSha256 = pending.signerSha256,
+                    expectedSyncVersion = pending.syncVersion,
+                )
                 refreshSnapshot()
                 feedback(if (ok) "已移除云端待确认记录" else "云端待确认记录已变更，请刷新后重试")
             } catch (stale: IllegalStateException) {

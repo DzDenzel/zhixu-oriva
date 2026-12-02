@@ -2,6 +2,7 @@ package com.oriva.feature.settings
 
 import com.oriva.app.sync.AppSync
 import com.oriva.plugin.CustomPluginSource
+import com.oriva.plugin.PluginAccountState
 import com.oriva.plugin.PluginArtifactIdentity
 import com.oriva.plugin.PluginCatalogEntry
 import com.oriva.plugin.PluginInstallResult
@@ -28,31 +29,61 @@ suspend fun AppSync.changeInstalledPluginEnabled(
     return changed
 }
 
+private fun AppSync.UserPluginDurableState.toPluginAccountState() = PluginAccountState(
+    sourceId = sourceId,
+    version = version,
+    enabled = enabled,
+    configJson = configJson,
+    deleted = deleted,
+    signerSha256 = signerSha256,
+    cloudUpdateNeedsApproval = cloudUpdateNeedsApproval,
+    syncVersion = syncVersion,
+)
+
 suspend fun AppSync.confirmLocalPluginSettings(
     platform: PluginPlatform,
     artifact: PluginArtifactIdentity,
     identity: AppSync.UserPluginWriteIdentity,
-): Boolean = withPendingCloudApprovalWrite(
+    expectedSyncVersion: Long? = null,
+): Boolean = commitPendingCloudApprovalChange(
     identity = identity,
     pluginId = artifact.pluginId,
     expectedSourceId = artifact.sourceId,
     expectedVersion = artifact.version,
     expectedSignerSha256 = artifact.signerSha256,
-) {
-    check(platform.snapshot().activeScope == identity.scope)
-    platform.confirmCloudUpdateApproval(artifact, expectedScope = identity.scope) { state ->
-        recordUserPluginChangePersistent(
-            pluginId = artifact.pluginId,
-            pluginVersion = artifact.version,
-            sourceId = artifact.sourceId,
-            enabled = state.enabled,
-            configJson = state.configJson,
-            preserveConfigWhenNull = false,
-            identity = identity,
-            signerSha256 = artifact.signerSha256,
+    expectedSyncVersion = expectedSyncVersion,
+    preparePlatform = {
+        check(platform.snapshot().activeScope == identity.scope)
+        platform.previewCloudUpdateApproval(
+            identity = artifact,
+            expectedScope = identity.scope,
+            expectedSyncVersion = expectedSyncVersion,
+        )?.let { state ->
+            AppSync.PendingApprovalWritePlan(
+                enabled = state.enabled,
+                configJson = state.configJson,
+                deleted = false,
+                syncVersion = state.syncVersion,
+            )
+        }
+    },
+    onCommittedPlatform = { committedSyncVersion ->
+        check(
+            platform.confirmCloudUpdateApproval(
+                identity = artifact,
+                expectedScope = identity.scope,
+                expectedSyncVersion = committedSyncVersion,
+            ),
         )
-    }
-}
+    },
+    onRejectedRefreshPlatform = { durable ->
+        platform.syncAccountPluginState(
+            id = artifact.pluginId,
+            state = durable?.toPluginAccountState(),
+            expectedScope = identity.scope,
+        )
+    },
+)
 
 suspend fun AppSync.dismissPendingCloudPlugin(
     platform: PluginPlatform,
@@ -60,30 +91,53 @@ suspend fun AppSync.dismissPendingCloudPlugin(
     version: String,
     sourceId: String,
     identity: AppSync.UserPluginWriteIdentity,
-): Boolean = withPendingCloudApprovalWrite(
+    expectedSignerSha256: String? = null,
+    expectedSyncVersion: Long? = null,
+): Boolean = commitPendingCloudApprovalChange(
     identity = identity,
     pluginId = pluginId,
     expectedSourceId = sourceId,
     expectedVersion = version,
-) {
-    check(platform.snapshot().activeScope == identity.scope)
-    platform.dismissPendingCloudApproval(
-        pluginId = pluginId,
-        expectedSourceId = sourceId,
-        expectedVersion = version,
-        expectedScope = identity.scope,
-    ) {
-        recordUserPluginChangePersistent(
+    expectedSignerSha256 = expectedSignerSha256,
+    expectedSyncVersion = expectedSyncVersion,
+    preparePlatform = {
+        check(platform.snapshot().activeScope == identity.scope)
+        platform.previewPendingCloudApproval(
             pluginId = pluginId,
-            pluginVersion = version,
-            sourceId = sourceId,
-            enabled = false,
-            deleted = true,
-            preserveConfigWhenNull = false,
-            identity = identity,
+            expectedSourceId = sourceId,
+            expectedVersion = version,
+            expectedSignerSha256 = expectedSignerSha256,
+            expectedSyncVersion = expectedSyncVersion,
+            expectedScope = identity.scope,
+        )?.let { state ->
+            AppSync.PendingApprovalWritePlan(
+                enabled = false,
+                configJson = null,
+                deleted = true,
+                syncVersion = state.syncVersion,
+            )
+        }
+    },
+    onCommittedPlatform = { committedSyncVersion ->
+        check(
+            platform.dismissPendingCloudApproval(
+                pluginId = pluginId,
+                expectedSourceId = sourceId,
+                expectedVersion = version,
+                expectedSignerSha256 = expectedSignerSha256,
+                expectedSyncVersion = committedSyncVersion,
+                expectedScope = identity.scope,
+            ),
         )
-    }
-}
+    },
+    onRejectedRefreshPlatform = { durable ->
+        platform.syncAccountPluginState(
+            id = pluginId,
+            state = durable?.toPluginAccountState(),
+            expectedScope = identity.scope,
+        )
+    },
+)
 
 suspend fun AppSync.installAccountPlugin(
     platform: PluginPlatform,

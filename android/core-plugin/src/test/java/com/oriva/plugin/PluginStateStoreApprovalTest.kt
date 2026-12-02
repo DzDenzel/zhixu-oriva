@@ -32,22 +32,24 @@ class PluginStateStoreApprovalTest {
                 enabled = true,
                 configJson = """{"owner":"B"}""",
                 cloudUpdateNeedsApproval = true,
+                syncVersion = 7L,
             ),
         )
 
         assertNull(store.clearCloudUpdateApproval(identity.copy(sourceId = "other-s")))
         assertNull(store.clearCloudUpdateApproval(identity.copy(version = "2")))
         assertNull(store.clearCloudUpdateApproval(identity.copy(signerSha256 = signerOne)))
+        assertNull(store.clearCloudUpdateApproval(identity, expectedSyncVersion = 8L))
         assertTrue(checkNotNull(store.record(id)).cloudUpdateNeedsApproval)
 
-        val cleared = store.clearCloudUpdateApproval(identity)
+        val cleared = store.clearCloudUpdateApproval(identity, expectedSyncVersion = 7L)
         assertNotNull(cleared)
         assertFalse(cleared!!.cloudUpdateNeedsApproval)
         assertEquals("""{"owner":"B"}""", cleared.configJson)
         assertFalse(checkNotNull(store.record(id)).cloudUpdateNeedsApproval)
 
         // A second concurrent confirmation after approval is already cleared must be rejected.
-        assertNull(store.clearCloudUpdateApproval(identity))
+        assertNull(store.clearCloudUpdateApproval(identity, expectedSyncVersion = 7L))
     }
 
     @Test
@@ -68,21 +70,28 @@ class PluginStateStoreApprovalTest {
                     deleted = false,
                     signerSha256 = null,
                     cloudUpdateNeedsApproval = true,
+                    syncVersion = 5L,
                 ),
             ),
         )
 
-        assertFalse(store.dismissPendingCloudApproval(id, expectedSourceId = "custom-a", expectedVersion = "3"))
-        assertFalse(store.dismissPendingCloudApproval(id, expectedSourceId = "custom-b", expectedVersion = "2"))
+        assertFalse(store.dismissPendingCloudApproval(id, expectedSourceId = "custom-a", expectedVersion = "3", expectedSyncVersion = 5L))
+        assertFalse(store.dismissPendingCloudApproval(id, expectedSourceId = "custom-b", expectedVersion = "2", expectedSyncVersion = 5L))
+        assertFalse(store.dismissPendingCloudApproval(id, expectedSourceId = "custom-b", expectedVersion = "3", expectedSignerSha256 = signerOne, expectedSyncVersion = 5L))
+        assertFalse(store.dismissPendingCloudApproval(id, expectedSourceId = "custom-b", expectedVersion = "3", expectedSyncVersion = 4L))
         assertEquals(1, store.snapshot().pendingCloudApprovals.size)
 
-        assertTrue(store.updateAccountState(id, PluginAccountState("custom-b", "3", cloudUpdateNeedsApproval = false)))
-        assertFalse(store.dismissPendingCloudApproval(id, expectedSourceId = "custom-b", expectedVersion = "3"))
+        assertTrue(store.updateAccountState(id, PluginAccountState("custom-b", "3", cloudUpdateNeedsApproval = false, syncVersion = 5L)))
+        assertFalse(store.dismissPendingCloudApproval(id, expectedSourceId = "custom-b", expectedVersion = "3", expectedSyncVersion = 5L))
 
-        assertTrue(store.updateAccountState(id, PluginAccountState("custom-b", "3", cloudUpdateNeedsApproval = true)))
-        assertTrue(store.dismissPendingCloudApproval(id, expectedSourceId = "custom-b", expectedVersion = "3"))
+        assertTrue(store.updateAccountState(id, PluginAccountState("custom-b", "3", cloudUpdateNeedsApproval = true, syncVersion = 5L)))
+        assertTrue(store.dismissPendingCloudApproval(id, expectedSourceId = "custom-b", expectedVersion = "3", expectedSyncVersion = 5L))
         assertTrue(store.snapshot().pendingCloudApprovals.isEmpty())
         assertNull(store.accountState(id))
+
+        assertTrue(store.syncAccountPlugin(id, PluginAccountState("custom-c", "4", cloudUpdateNeedsApproval = true, syncVersion = 6L)))
+        assertEquals("custom-c", store.snapshot().pendingCloudApprovals.single().sourceId)
+        assertEquals(6L, store.snapshot().pendingCloudApprovals.single().syncVersion)
     }
 
     private fun inMemorySharedPreferences(): SharedPreferences {
