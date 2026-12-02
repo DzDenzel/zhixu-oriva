@@ -2,6 +2,7 @@ package com.oriva.feature.settings
 
 import androidx.datastore.preferences.core.preferencesOf
 import com.oriva.app.api.OrivaPreferenceKeys
+import com.oriva.app.api.WeatherLocation
 import com.oriva.app.security.basePermissionSummary
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -108,5 +109,17 @@ class SettingsOverviewStructureTest {
         } catch (_: CancellationException) {
             // expected
         }
+    }
+
+    @Test
+    fun `resolveOverviewWeatherLabel follows manual located cached priority`() {
+        val manual = WeatherLocation("上海市 · 上海 · 中国", 31.2, 121.5, "Asia/Shanghai")
+        val located = WeatherLocation("深圳市 · 广东 · 中国", 22.5, 114.0, "Asia/Shanghai")
+        val cached = WeatherLocation("杭州市 · 浙江 · 中国", 30.2, 120.1, "Asia/Shanghai")
+
+        assertEquals("上海市", resolveOverviewWeatherLabel(manual, located, cached))
+        assertEquals("深圳市", resolveOverviewWeatherLabel(null, located, cached))
+        assertEquals("杭州市", resolveOverviewWeatherLabel(null, null, cached))
+        assertEquals("天气未设置", resolveOverviewWeatherLabel(null, null, null))
     }
 }

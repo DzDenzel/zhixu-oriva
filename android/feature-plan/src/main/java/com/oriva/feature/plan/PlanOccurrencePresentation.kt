@@ -47,6 +47,37 @@ internal fun PlanSnapshotEntity.visualState(
     }
 }
 
+internal data class PlanListVisualPresentation(
+    val state: PlanVisualState,
+    val previousRoundNote: String? = null,
+)
+
+/**
+ * 区分「昨夜→今晨刚结束的上一轮」与「今晚即将开始的本轮」：
+ * 对跨天计划在白天间歇期（end <= minutes < start）面向今晚即将发生的轮次时，
+ * 列表状态保持 UPCOMING，并以轻副标题注明上轮结果，不再误标「今天已完成」。
+ */
+internal fun PlanSnapshotEntity.listVisualPresentation(
+    clock: Calendar,
+    executionHistory: List<ExecutionHistoryEntity> = emptyList(),
+    fallbackState: PlanVisualState = PlanVisualState.UPCOMING,
+    dayOffset: Int? = null,
+): PlanListVisualPresentation {
+    if (status != 1) return PlanListVisualPresentation(PlanVisualState.PAUSED)
+    if (dayOffset != null && dayOffset > 0) return PlanListVisualPresentation(PlanVisualState.UPCOMING)
+    val baseState = visualState(clock, executionHistory)
+    val start = PlanTime.minutesOfDay(startTime)
+    val end = PlanTime.minutesOfDay(endTime)
+    val minutes = clock.get(Calendar.HOUR_OF_DAY) * 60 + clock.get(Calendar.MINUTE)
+    val waitingNextOvernightRun = start != null && end != null && end < start && minutes in end until start
+    if (waitingNextOvernightRun && (baseState == PlanVisualState.TODAY_DONE || baseState == PlanVisualState.TODAY_ENDED)) {
+        val note = if (baseState == PlanVisualState.TODAY_DONE) "上轮已完成" else "上轮已提前结束"
+        return PlanListVisualPresentation(PlanVisualState.UPCOMING, note)
+    }
+    val resolved = baseState.takeIf { it == PlanVisualState.TODAY_ENDED || it == PlanVisualState.TODAY_DONE } ?: fallbackState
+    return PlanListVisualPresentation(resolved)
+}
+
 internal fun executionHistoryDates(clock: Calendar): Pair<String, String> {
     val today = OccurrenceDate.from(clock)
     return today.previous().isoDate() to today.isoDate()

@@ -40,7 +40,9 @@ import androidx.datastore.preferences.core.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.oriva.app.api.OrivaPreferenceKeys
+import com.oriva.app.api.SystemLocationProvider
 import com.oriva.app.api.TokenStore
+import com.oriva.app.api.WeatherLocation
 import com.oriva.app.api.WeatherStore
 import com.oriva.app.api.orivaPreferences
 import com.oriva.app.security.BackupPasswordStore
@@ -119,6 +121,17 @@ internal data class SettingsSummaryLoadResult(
     val preferencesReadError: String? = null,
 )
 
+internal fun resolveOverviewWeatherLabel(
+    manual: WeatherLocation?,
+    located: WeatherLocation?,
+    cached: WeatherLocation?,
+): String = (manual ?: located ?: cached)
+    ?.displayName
+    ?.substringBefore(" · ")
+    ?.trim()
+    ?.takeIf { it.isNotEmpty() }
+    ?: "天气未设置"
+
 internal suspend fun loadSettingsOverviewSummary(
     fallback: SettingsSummary = SettingsSummary(),
     readPreferences: suspend () -> Preferences,
@@ -183,6 +196,7 @@ fun SettingsScreen(
     val syncState by sync.coordinator.state.collectAsState()
     val authState by TokenStore.state.collectAsState()
     val connection by com.oriva.app.api.ConnectionStore.state.collectAsState()
+    val located by SystemLocationProvider.get(context).state.collectAsState()
     LaunchedEffect(Unit) {
         while (true) { TokenStore.refreshLocalValidity(); kotlinx.coroutines.delay(1_000) }
     }
@@ -196,6 +210,7 @@ fun SettingsScreen(
     suspend fun refresh() {
         var cachedAccountLabel: String? = null
         var cachedInstanceLabel: String? = null
+        val weatherStore = WeatherStore(context.orivaPreferences)
         val loaded = loadSettingsOverviewSummary(
             fallback = summary,
             readPreferences = { context.orivaPreferences.data.first() },
@@ -203,7 +218,11 @@ fun SettingsScreen(
                 formatPluginOverviewSummary(PluginPlatform.get(context).snapshot())
             },
             readWeather = {
-                WeatherStore(context.orivaPreferences).location()?.displayName?.substringBefore(" · ") ?: "天气未设置"
+                resolveOverviewWeatherLabel(
+                    manual = weatherStore.location(),
+                    located = located.location,
+                    cached = weatherStore.cachedSnapshot()?.location,
+                )
             },
             readHasPassword = {
                 BackupPasswordStore(context.orivaPreferences).hasPassword()
@@ -251,7 +270,7 @@ fun SettingsScreen(
         }
     }
 
-    LaunchedEffect(syncState.revision, authState.signedOut, authState.session.signedIn) { refresh() }
+    LaunchedEffect(syncState.revision, authState.signedOut, authState.session.signedIn, located.location) { refresh() }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {

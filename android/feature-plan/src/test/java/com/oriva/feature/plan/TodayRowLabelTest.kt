@@ -1,6 +1,8 @@
 package com.oriva.feature.plan
 
 import com.oriva.app.api.PlanTypeDefinition
+import com.oriva.app.api.WeatherLocation
+import com.oriva.app.api.WeatherSnapshot
 import com.oriva.app.record.TimelineEntry
 import com.oriva.app.record.TimelineKind
 import com.oriva.app.record.TimelineState
@@ -74,5 +76,12 @@ class TodayRowLabelTest {
         val stats = todayStatsSummaryItems(streak = 3, unlocks = 1)
         assertEquals(listOf("连续 3 天", "提前解锁 1"), stats)
         assertTrue(stats.none { it.contains("分心") })
+    }
+
+    @Test fun todayWeatherSummaryFormatsConditionAndTemperature() {
+        assertNull(formatTodayWeatherSummary(null))
+        val loc = WeatherLocation("北京", 39.9, 116.4, "Asia/Shanghai")
+        assertEquals("晴 23°", formatTodayWeatherSummary(WeatherSnapshot(loc, 23.4, 0, "2026-12-02T16:00", 0L)))
+        assertEquals("雨 -2°", formatTodayWeatherSummary(WeatherSnapshot(loc, -1.6, 61, "2026-12-02T16:00", 0L)))
     }
 }

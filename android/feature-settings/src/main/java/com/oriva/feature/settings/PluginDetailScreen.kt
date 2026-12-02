@@ -170,14 +170,18 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                                 onCheckedChange = { enabled ->
                                     platform.setPluginEnabled(manifest.id, enabled)
                                     snapshot = platform.snapshot()
+                                    sync.recordUserPluginChangePersistent(
+                                        pluginId = manifest.id,
+                                        pluginVersion = manifest.version,
+                                        sourceId = manifest.sourceId,
+                                        enabled = enabled,
+                                        configJson = record.configJson,
+                                        deleted = false,
+                                    )
+                                    val placement = formatPluginPlacementSummary(manifest.contributions)
                                     scope.launch {
-                                        sync.recordUserPluginChange(
-                                            pluginId = manifest.id,
-                                            pluginVersion = manifest.version,
-                                            sourceId = manifest.sourceId,
-                                            enabled = enabled,
-                                            configJson = record.configJson,
-                                            deleted = false,
+                                        snackbar.showSnackbar(
+                                            if (enabled) "已启用 ${manifest.name}（$placement）" else "扩展已停用",
                                         )
                                     }
                                 },

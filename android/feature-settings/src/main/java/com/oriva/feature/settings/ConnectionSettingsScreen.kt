@@ -6,9 +6,13 @@ import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.PhotoLibrary
@@ -224,9 +228,9 @@ fun ConnectionSettingsScreen(
             val zxingIntent = Intent("com.google.zxing.client.android.SCAN").putExtra("SCAN_MODE", "QR_CODE_MODE")
             if (zxingIntent.resolveActivity(context.packageManager) != null) {
                 runCatching { scan.launch(zxingIntent) }
-                    .onFailure { message = "未获得相机权限，可从图片识别二维码或直接输入服务器地址" }
+                    .onFailure { message = "未获得相机权限，可使用「相册识码」或直接输入服务器地址" }
             } else {
-                message = "未获得相机权限，可点击「从图片识别二维码」或直接输入服务器地址"
+                message = "未获得相机权限，可点击「相册识码」或直接输入服务器地址"
             }
         }
     }
@@ -364,26 +368,49 @@ fun ConnectionSettingsScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             if (!firstRun) {
-                Text(connection.config?.instanceLabel ?: "仅本地使用", style = MaterialTheme.typography.titleLarge)
-                Text(connection.config?.apiBaseUrl ?: "无需连接后端，也可使用本地日程与计划")
-                if (connection.config != null) {
-                    val statusLine = when {
-                        probingCurrent -> "连接状态：正在检测服务器…"
-                        currentReachable == true -> "连接状态：服务器在线"
-                        currentReachable == false -> "连接状态：服务器当前不可达"
-                        else -> "连接状态：尚未检测"
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = com.oriva.design.InkTone.raised,
+                    border = BorderStroke(0.5.dp, com.oriva.design.InkTone.hairline),
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("当前连接", style = InkText.caption, color = InkTone.soft)
+                        Text(
+                            connection.config?.instanceLabel ?: "仅本地使用",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = InkTone.text,
+                        )
+                        Text(
+                            connection.config?.apiBaseUrl ?: "无需连接后端，也可使用本地日程与计划",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = InkTone.soft,
+                        )
+                        if (connection.config != null) {
+                            val statusLine = when {
+                                probingCurrent -> "连接状态：正在检测服务器…"
+                                currentReachable == true -> "连接状态：服务器在线"
+                                currentReachable == false -> "连接状态：服务器当前不可达"
+                                else -> "连接状态：尚未检测"
+                            }
+                            Text(
+                                statusLine,
+                                style = InkText.caption,
+                                color = when {
+                                    currentReachable == true -> InkTone.jade
+                                    currentReachable == false -> MaterialTheme.colorScheme.error
+                                    else -> InkTone.soft
+                                },
+                            )
+                        }
+                        Text(
+                            "连接用于账号与同步；网络不可用时，本地功能继续可用。",
+                            style = InkText.caption,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
-                    Text(
-                        statusLine,
-                        style = InkText.caption,
-                        color = when {
-                            currentReachable == true -> InkTone.jade
-                            currentReachable == false -> MaterialTheme.colorScheme.error
-                            else -> InkTone.soft
-                        },
-                    )
                 }
-                Text("连接用于账号与同步；网络不可用时，本地功能继续可用。", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (!firstRun && connection.config != null && !auth.session.usable && !auth.ownershipMismatch) {
                 val cardUi = connectionCardPresentation(
@@ -433,29 +460,40 @@ fun ConnectionSettingsScreen(
                         }
                     },
                     enabled = !busy,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("扫二维码接入")
+                    Spacer(Modifier.width(4.dp))
+                    Text("扫码接入", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
                 OutlinedButton(
                     onClick = { image.launch("image/*") },
                     enabled = !busy,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("从图片识别二维码")
+                    Spacer(Modifier.width(4.dp))
+                    Text("相册识码", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (!firstRun && connection.config != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     TextButton(onClick = { probeCurrentServer(force = true) }, enabled = !busy && !probingCurrent) {
-                        Text(if (probingCurrent) "检测中…" else "重新检测连接")
+                        Text(if (probingCurrent) "检测中…" else "重新检测连接", maxLines = 1, softWrap = false)
                     }
-                    TextButton(onClick = { showConfig = true }, enabled = !busy) { Text("查看公开连接配置") }
-                    TextButton(onClick = { confirmLocal = true }, enabled = !busy) { Text("仅本地使用") }
+                    TextButton(onClick = { showConfig = true }, enabled = !busy) {
+                        Text("查看公开配置", maxLines = 1, softWrap = false)
+                    }
+                    TextButton(onClick = { confirmLocal = true }, enabled = !busy) {
+                        Text("仅本地使用", maxLines = 1, softWrap = false)
+                    }
                 }
             }
             message?.let {

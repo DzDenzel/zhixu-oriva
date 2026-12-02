@@ -73,4 +73,25 @@ class PlanOccurrencePresentationTest {
         val jan1 = clock().apply { set(2027, 0, 1) }
         assertEquals("2026-12-31" to "2027-01-01", executionHistoryDates(jan1))
     }
+
+    @Test fun overnightPlanInDaytimeWaitingWindowShowsUpcomingWithPreviousRoundNote() {
+        val overnight = plan.copy(startTime = "23:00", endTime = "08:00")
+        val morningDone = end(date = "2026-10-20", at = "2026-10-21T08:00:00")
+        val afternoon = overnight.listVisualPresentation(clock(hour = 16, minute = 3), listOf(morningDone))
+        assertEquals(PlanVisualState.UPCOMING, afternoon.state)
+        assertEquals("上轮已完成", afternoon.previousRoundNote)
+
+        val earlyEnded = overnight.copy(endedOccurrenceDate = "2026-10-20")
+            .listVisualPresentation(clock(hour = 16, minute = 3))
+        assertEquals(PlanVisualState.UPCOMING, earlyEnded.state)
+        assertEquals("上轮已提前结束", earlyEnded.previousRoundNote)
+
+        val tomorrow = overnight.listVisualPresentation(
+            clock = clock(hour = 16, minute = 3),
+            executionHistory = listOf(morningDone),
+            dayOffset = 1,
+        )
+        assertEquals(PlanVisualState.UPCOMING, tomorrow.state)
+        assertNull(tomorrow.previousRoundNote)
+    }
 }

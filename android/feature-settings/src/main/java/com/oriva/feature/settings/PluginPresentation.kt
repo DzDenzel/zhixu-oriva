@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import com.oriva.plugin.CustomPluginSource
 import com.oriva.plugin.PluginCapability
+import com.oriva.plugin.PluginContribution
 import com.oriva.plugin.PluginMetadataValidator
 import com.oriva.plugin.PluginPlatformSnapshot
 import com.oriva.plugin.PluginSlots
@@ -40,6 +41,11 @@ internal fun pluginSlotLabel(slot: String): String = when (slot) {
     PluginSlots.NAV_EXTENSION -> "扩展页"
     PluginSlots.ASSISTANT_TOOL -> "知序助理"
     else -> "其他界面位置"
+}
+
+internal fun formatPluginPlacementSummary(contributions: List<PluginContribution>): String {
+    val slots = contributions.map { pluginSlotLabel(it.slot) }.distinct()
+    return if (slots.isEmpty()) "生效于扩展后台能力" else "显示于：${slots.joinToString(" · ")}"
 }
 
 internal fun pluginSourceBadgeLabel(sourceId: String, sourceType: PluginSourceType): String = when {

@@ -48,11 +48,18 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -62,6 +69,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -87,7 +95,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -230,15 +237,32 @@ fun StatsScreen(onOpenPlan: (Long) -> Unit = {}) {
             val current = rhythmState.dataScope == authState.dataScope
             val summary = rhythmState.summary.takeIf { current }
             val today = summary?.days?.firstOrNull { it.isToday }?.let { OccurrenceDate.parseIso(it.date) } ?: OccurrenceDate.from(Calendar.getInstance())
-            LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            LazyColumn(
+                Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp),
+                contentPadding = PaddingValues(top = 0.dp, bottom = 104.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 item {
                     StatsStatusHeader(syncStatus)
-                    summary?.let {
-                        Text(if (it.source == com.oriva.app.api.dto.RhythmSource.SYNCED) "已与云端同步" else "本地数据",
-                            style = InkText.caption, color = InkTone.soft, modifier = Modifier.padding(start = 4.dp, top = 2.dp))
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        summary?.let {
+                            Text(
+                                if (it.source == com.oriva.app.api.dto.RhythmSource.SYNCED) "已与云端同步" else "本地数据",
+                                style = InkText.caption,
+                                color = InkTone.soft,
+                                modifier = Modifier.align(Alignment.CenterVertically),
+                            )
+                        }
+                        if (observation != ObservationAvailability.PRECISE) {
+                            ObservationNotice(observation)
+                        }
                     }
                 }
-                if (observation != ObservationAvailability.PRECISE) item { ObservationNotice(observation) }
                 when {
                     current && rhythmState.error != null -> item {
                         UIStatePanel(UiState.ERROR, rhythmState.error, onAction = { sync.coordinator.refresh() })
@@ -269,18 +293,52 @@ fun StatsScreen(onOpenPlan: (Long) -> Unit = {}) {
 
 @Composable
 private fun ObservationNotice(availability: ObservationAvailability) {
-    PersistentStatus(
-        label = when (availability) {
-            ObservationAvailability.PRECISE -> "应用记录 · 精确 · 详情"
-            ObservationAvailability.APPROXIMATE -> "应用记录 · 近似 · 详情"
-            ObservationAvailability.UNAVAILABLE -> "应用记录 · 当前不可观测 · 详情"
-        },
-        detail = when (availability) {
-            ObservationAvailability.PRECISE -> "服务正在运行，按精确来源记录。"
-            ObservationAvailability.APPROXIMATE -> "来源：使用情况访问；可能遗漏短时切换。"
-            ObservationAvailability.UNAVAILABLE -> "计划仍可执行；未取得数据来源，无法记录跨应用时段。"
-        },
-    )
+    val context = LocalContext.current
+    var showDetails by remember { mutableStateOf(false) }
+    val approximate = availability == ObservationAvailability.APPROXIMATE
+    val label = if (approximate) "应用记录 · 近似 · 可升级精确" else "应用记录 · 当前不可观测 · 去开启"
+    val toneColor = if (approximate) InkHue.amber.color() else InkTone.soft
+    val dotColor = if (approximate) InkHue.amber.color() else InkTone.faint
+
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(InkTone.raised)
+            .clickable { showDetails = true }
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+        Text(label, style = InkText.caption, color = toneColor)
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = toneColor, modifier = Modifier.size(14.dp))
+    }
+
+    if (showDetails) {
+        val title = if (approximate) "应用记录 · 近似" else "应用记录 · 当前不可观测"
+        val detail = if (approximate) {
+            "当前通过「使用情况访问」记录前台应用切换，可能遗漏短时切换；开启无障碍服务后可升级为精确记录。"
+        } else {
+            "计划执行不受影响；当前尚未获得「使用情况访问」或「无障碍」权限，无法统计专注期间切换应用的分心记录。"
+        }
+        com.oriva.design.StatusDetailsDialog(
+            title = title,
+            detail = detail,
+            primaryLabel = if (approximate) "升级为精确记录（无障碍）" else "开启使用情况访问",
+            onPrimary = {
+                showDetails = false
+                val kind = if (approximate) com.oriva.app.security.PermissionKind.ACCESSIBILITY
+                else com.oriva.app.security.PermissionKind.USAGE_STATS
+                com.oriva.app.security.PermissionIntent.open(context, kind)
+            },
+            secondaryLabel = if (!approximate) "开启精确记录（无障碍）" else null,
+            onSecondary = if (!approximate) ({
+                showDetails = false
+                com.oriva.app.security.PermissionIntent.open(context, com.oriva.app.security.PermissionKind.ACCESSIBILITY)
+            }) else null,
+            onDismiss = { showDetails = false },
+        )
+    }
 }
 
 @Composable

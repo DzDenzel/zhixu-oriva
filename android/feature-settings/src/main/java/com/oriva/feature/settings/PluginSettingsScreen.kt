@@ -379,15 +379,13 @@ fun PluginSettingsScreen(
                     platform.uninstall(manifest.id)
                     uninstallTarget = null
                     refreshSnapshot()
-                    scope.launch {
-                        sync.recordUserPluginChange(
-                            pluginId = manifest.id,
-                            pluginVersion = manifest.version,
-                            sourceId = manifest.sourceId,
-                            enabled = false,
-                            deleted = true,
-                        )
-                    }
+                    sync.recordUserPluginChangePersistent(
+                        pluginId = manifest.id,
+                        pluginVersion = manifest.version,
+                        sourceId = manifest.sourceId,
+                        enabled = false,
+                        deleted = true,
+                    )
                     feedback("扩展已卸载")
                 })
             },
@@ -623,19 +621,18 @@ fun PluginSettingsScreen(
                                 onOpen = { onOpenPlugin(record.manifest.id) },
                                 onToggle = {
                                     val nextEnabled = !record.enabled
+                                    val placement = formatPluginPlacementSummary(record.manifest.contributions)
                                     platform.setPluginEnabled(record.manifest.id, nextEnabled)
-                                    feedback(if (nextEnabled) "已启用 ${record.manifest.name}" else "扩展已停用")
+                                    feedback(if (nextEnabled) "已启用 ${record.manifest.name}（$placement）" else "扩展已停用")
                                     refreshSnapshot()
-                                    scope.launch {
-                                        sync.recordUserPluginChange(
-                                            pluginId = record.manifest.id,
-                                            pluginVersion = record.manifest.version,
-                                            sourceId = record.manifest.sourceId,
-                                            enabled = nextEnabled,
-                                            configJson = record.configJson,
-                                            deleted = false,
-                                        )
-                                    }
+                                    sync.recordUserPluginChangePersistent(
+                                        pluginId = record.manifest.id,
+                                        pluginVersion = record.manifest.version,
+                                        sourceId = record.manifest.sourceId,
+                                        enabled = nextEnabled,
+                                        configJson = record.configJson,
+                                        deleted = false,
+                                    )
                                 },
                                 onUninstall = { uninstallTarget = record },
                             )
@@ -678,19 +675,18 @@ fun PluginSettingsScreen(
                                 onOpen = { onOpenPlugin(record.manifest.id) },
                                 onToggle = {
                                     val nextEnabled = !record.enabled
+                                    val placement = formatPluginPlacementSummary(record.manifest.contributions)
                                     platform.setPluginEnabled(record.manifest.id, nextEnabled)
-                                    feedback(if (nextEnabled) "已启用 ${record.manifest.name}" else "扩展已停用")
+                                    feedback(if (nextEnabled) "已启用 ${record.manifest.name}（$placement）" else "扩展已停用")
                                     refreshSnapshot()
-                                    scope.launch {
-                                        sync.recordUserPluginChange(
-                                            pluginId = record.manifest.id,
-                                            pluginVersion = record.manifest.version,
-                                            sourceId = record.manifest.sourceId,
-                                            enabled = nextEnabled,
-                                            configJson = record.configJson,
-                                            deleted = false,
-                                        )
-                                    }
+                                    sync.recordUserPluginChangePersistent(
+                                        pluginId = record.manifest.id,
+                                        pluginVersion = record.manifest.version,
+                                        sourceId = record.manifest.sourceId,
+                                        enabled = nextEnabled,
+                                        configJson = record.configJson,
+                                        deleted = false,
+                                    )
                                 },
                                 onUninstall = { uninstallTarget = record },
                             )
@@ -772,6 +768,7 @@ private fun StoreInstalledCard(
             overflow = TextOverflow.Ellipsis,
         )
         Text(capSummary, style = InkText.caption, color = InkTone.soft)
+        Text(formatPluginPlacementSummary(record.manifest.contributions), style = InkText.caption, color = InkTone.soft)
         if (suspendedBySafeMode) {
             Text("安全模式已暂停此自定义第三方扩展", style = InkText.caption, color = MaterialTheme.colorScheme.error)
         }

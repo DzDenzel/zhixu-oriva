@@ -149,13 +149,13 @@ fun PermissionSettingsScreen(
     pendingPermission?.let { kind -> AlertDialog(
         onDismissRequest = { pendingPermission = null },
         title = { Text(kind.title) },
-        text = { Text("${kind.consequence}。将打开系统设置；可以取消或返回，未授权时仍可继续使用。") },
+        text = { Text("${kind.consequence}。此项属于系统专项权限（Android 不提供应用内弹窗），将打开系统设置页面手动开启；未开启仍可继续使用。") },
         confirmButton = { TextButton(onClick = {
             pendingPermission = null
             states = readStates()
             if (states[kind] != true) PermissionIntent.open(context, kind)
-        }) { Text("继续") } },
-        dismissButton = { TextButton(onClick = { pendingPermission = null }) { Text("取消") } },
+        }) { Text("前往系统设置") } },
+        dismissButton = { TextButton(onClick = { pendingPermission = null }) { Text("暂不") } },
     ) }
 
     grantedPermission?.let { kind -> AlertDialog(

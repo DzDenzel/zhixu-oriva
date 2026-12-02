@@ -5,6 +5,7 @@ import com.oriva.plugin.InstalledPluginRecord
 import com.oriva.plugin.PluginCapability
 import com.oriva.plugin.PluginCatalogDocument
 import com.oriva.plugin.PluginCatalogItem
+import com.oriva.plugin.PluginContribution
 import com.oriva.plugin.PluginFormField
 import com.oriva.plugin.PluginInstallResult
 import com.oriva.plugin.PluginManifest
@@ -159,5 +160,15 @@ class PluginPresentationTest {
         val step2 = mergePluginConfigJson(step1, textField, "今日重点")
         assertTrue(step2.contains("\"autoPin\":true"))
         assertTrue(step2.contains("\"noteTitle\":\"今日重点\""))
+    }
+
+    @Test fun `formatPluginPlacementSummary deduplicates slots and handles empty contributions`() {
+        assertEquals("生效于扩展后台能力", formatPluginPlacementSummary(emptyList()))
+        val contributions = listOf(
+            PluginContribution.StatusLine("s1", PluginSlots.PLAN_DETAIL_PROTECTION, "状态"),
+            PluginContribution.ActionRow("a1", PluginSlots.PLAN_DETAIL_PROTECTION, "操作", "act"),
+            PluginContribution.ActionRow("a2", PluginSlots.PLAN_EDIT_CONFIGURATION, "配置", "cfg"),
+        )
+        assertEquals("显示于：计划详情 · 计划编辑", formatPluginPlacementSummary(contributions))
     }
 }

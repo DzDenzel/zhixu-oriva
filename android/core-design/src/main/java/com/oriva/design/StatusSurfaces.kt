@@ -71,16 +71,39 @@ fun StatusRegion(content: @Composable () -> Unit) {
 }
 
 @Composable
-internal fun StatusDetailsDialog(title: String, detail: String, onDismiss: () -> Unit) {
-    AlertDialog(onDismissRequest = onDismiss, title = { Text(title) },
+fun StatusDetailsDialog(
+    title: String,
+    detail: String,
+    primaryLabel: String? = null,
+    onPrimary: (() -> Unit)? = null,
+    secondaryLabel: String? = null,
+    onSecondary: (() -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(detail, style = MaterialTheme.typography.bodyMedium)
+                if (secondaryLabel != null && onSecondary != null) {
+                    OutlinedButton(onClick = onSecondary, modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)) {
+                        Text(secondaryLabel)
+                    }
+                }
             }
         },
         confirmButton = {
+            if (primaryLabel != null && onPrimary != null) {
+                Button(onClick = onPrimary, modifier = Modifier.heightIn(min = 48.dp)) { Text(primaryLabel) }
+            } else {
+                TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("关闭") }
+            }
+        },
+        dismissButton = if (primaryLabel != null && onPrimary != null) ({
             TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("关闭") }
-        })
+        }) else null,
+    )
 }
 
 /** Failure stays a page state; raw transport diagnostics are only revealed on request. */

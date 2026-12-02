@@ -135,8 +135,33 @@ class AppSync private constructor(context: Context) {
         deleted: Boolean = false,
         preserveConfigWhenNull: Boolean = true,
     ) {
-        withLocalMutation {
-            records.saveUserPlugin(
+        withContext(NonCancellable) {
+            withLocalMutation {
+                records.saveUserPlugin(
+                    pluginId = pluginId,
+                    pluginVersion = pluginVersion,
+                    sourceId = sourceId,
+                    enabled = enabled,
+                    configJson = configJson,
+                    deleted = deleted,
+                    preserveConfigWhenNull = preserveConfigWhenNull,
+                )
+            }
+            localChangesCommitted()
+        }
+    }
+
+    fun recordUserPluginChangePersistent(
+        pluginId: String,
+        pluginVersion: String,
+        sourceId: String,
+        enabled: Boolean,
+        configJson: String? = null,
+        deleted: Boolean = false,
+        preserveConfigWhenNull: Boolean = true,
+    ): Job = scope.launch {
+        runCatching {
+            recordUserPluginChange(
                 pluginId = pluginId,
                 pluginVersion = pluginVersion,
                 sourceId = sourceId,
@@ -146,7 +171,31 @@ class AppSync private constructor(context: Context) {
                 preserveConfigWhenNull = preserveConfigWhenNull,
             )
         }
-        localChangesCommitted()
+    }
+
+    suspend fun refreshDevicesAndProfile(): SyncOverview {
+        if (ConnectionStore.state.value.config == null) return cache.read(TokenStore.userId)
+        ensureSession()
+        val owner = TokenStore.userId
+        var overview = runCatching { cache.read(owner) }.getOrDefault(SyncOverview())
+        val devResponse = withTimeout(10_000) { api.devices() }
+        check(devResponse.code == 0) { devResponse.message.ifBlank { "设备列表拉取失败" } }
+        val devList = checkNotNull(devResponse.data)
+        overview = overview.copy(deviceCount = devList.size, devices = devList)
+        runCatching {
+            val me = withTimeout(5_000) { api.me() }
+            if (me.code == 0) {
+                me.data?.let { profile ->
+                    overview = overview.copy(
+                        accountLabel = profile.accountMasked ?: overview.accountLabel,
+                        instanceLabel = profile.instanceLabel ?: overview.instanceLabel,
+                        deploymentEnabled = profile.deploymentEnabled ?: overview.deploymentEnabled,
+                    )
+                }
+            }
+        }
+        if (owner == TokenStore.userId) cache.save(owner, overview)
+        return overview
     }
 
     fun bestEffortCachePlugin(sourceId: String, pluginId: String, catalogUrl: String?) {

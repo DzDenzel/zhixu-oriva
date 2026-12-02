@@ -515,10 +515,10 @@ private fun TodayOverviewContent(
         contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 20.dp, bottom = 96.dp),
     ) {
         item {
-            TodayHeader(model.clock, syncStatus)
+            TodayHeader(model.clock, model.weather, actions.onWeatherInfo, syncStatus)
         }
         item {
-            AssistantBrief(listEntries, isToday, model.weather, actions.onAsk, actions.onWeatherInfo)
+            AssistantBrief(listEntries, isToday, actions.onAsk)
         }
         item {
             // 日晷：今日页的主角。弧段按类别着色，进行中为朱色加粗。
@@ -631,14 +631,50 @@ private fun greeting(clock: Calendar): String = when (clock.get(Calendar.HOUR_OF
     else -> "夜深了"
 }
 
+internal fun formatTodayWeatherSummary(weather: WeatherSnapshot?): String? =
+    weather?.let { "${weatherLabel(it.weatherCode)} ${"%.0f".format(Locale.US, it.temperatureC)}°" }
+
 @Composable
-private fun TodayHeader(clock: Calendar, syncStatus: @Composable () -> Unit) {
-    Row(Modifier.fillMaxWidth().inkReveal(0, introKey = TODAY_INTRO, introLeadMs = com.oriva.design.TODAY_INTRO_LEAD_MS), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            com.oriva.design.FitText(formatCurrentDate(clock), InkText.caption, InkTone.soft)
-            Text(greeting(clock), style = InkText.masthead, color = InkTone.text)
+private fun TodayHeader(
+    clock: Calendar,
+    weather: WeatherSnapshot?,
+    onWeatherInfo: () -> Unit,
+    syncStatus: @Composable () -> Unit,
+) {
+    val weatherText = formatTodayWeatherSummary(weather)
+    Column(
+        Modifier.fillMaxWidth().inkReveal(0, introKey = TODAY_INTRO, introLeadMs = com.oriva.design.TODAY_INTRO_LEAD_MS),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            com.oriva.design.FitText(
+                formatCurrentDate(clock),
+                InkText.caption,
+                InkTone.soft,
+                modifier = Modifier.weight(1f),
+            )
+            syncStatus()
         }
-        syncStatus()
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(greeting(clock), style = InkText.masthead, color = InkTone.text, modifier = Modifier.weight(1f))
+            weatherText?.let { summary ->
+                Text(
+                    summary,
+                    style = InkText.caption,
+                    color = InkTone.soft,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onWeatherInfo)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                )
+            }
+        }
     }
 }
 
@@ -650,9 +686,7 @@ private fun TodayHeader(clock: Calendar, syncStatus: @Composable () -> Unit) {
 private fun AssistantBrief(
     entries: List<TimelineEntry>,
     isToday: Boolean,
-    weather: WeatherSnapshot?,
     onAsk: () -> Unit,
-    onWeatherInfo: () -> Unit,
 ) {
     // BUG-102：优先级见 todayBriefLine（全天日程永不作为「正在进行」）
     val line = todayBriefLine(entries, isToday)
@@ -668,7 +702,7 @@ private fun AssistantBrief(
         val reduced = com.oriva.design.LocalReducedMotion.current
         androidx.compose.animation.AnimatedContent(
             targetState = line,
-            modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+            modifier = Modifier.weight(1f).padding(start = 10.dp),
             transitionSpec = {
                 if (reduced) androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
                 else androidx.compose.animation.fadeIn(tween(240, delayMillis = 80)) togetherWith androidx.compose.animation.fadeOut(tween(120))
@@ -677,11 +711,6 @@ private fun AssistantBrief(
         ) { text ->
             Text(text ?: "和${AssistantIdentity.NAME}说说今天", style = MaterialTheme.typography.bodyMedium,
                 color = if (text != null) InkTone.text else InkTone.faint, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-        weather?.let { snapshot ->
-            Text("${weatherLabel(snapshot.weatherCode)} ${"%.0f".format(Locale.US, snapshot.temperatureC)}°",
-                style = InkText.caption, color = InkTone.soft,
-                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onWeatherInfo).padding(4.dp))
         }
     }
 }

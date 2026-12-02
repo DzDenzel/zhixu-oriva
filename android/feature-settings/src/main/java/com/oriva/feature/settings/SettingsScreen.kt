@@ -109,6 +109,8 @@ fun SettingsDetailScreen(
     val scope = rememberCoroutineScope()
     var devices by remember { mutableStateOf<List<DeviceDto>>(emptyList()) }
     var loadingDevices by remember { mutableStateOf(true) }
+    var refreshingDevices by remember { mutableStateOf(false) }
+    var deviceRefreshNotice by remember { mutableStateOf<String?>(null) }
     var accountLabel by remember { mutableStateOf<String?>(null) }
     var serverInstanceLabel by remember { mutableStateOf<String?>(null) }
     var serverDeploymentEnabled by remember { mutableStateOf<Boolean?>(null) }
@@ -149,6 +151,7 @@ fun SettingsDetailScreen(
     }
     var actionGateEnabled by remember { mutableStateOf(false) }
     var weatherLocation by remember { mutableStateOf<WeatherLocation?>(null) }
+    var cachedWeatherLocation by remember { mutableStateOf<WeatherLocation?>(null) }
     var parkedCity by remember { mutableStateOf(ParkedCity.get(context)) }
     // U5（v4.3）：天气城市二选一——当前位置（系统定位）或手动城市；手动优先（WeatherLocationChoice）
     val locationGate = com.oriva.design.rememberCapabilityPermissionGate()
@@ -161,11 +164,11 @@ fun SettingsDetailScreen(
     // 设备只在「已登录且未退出」时可管理；退出后不展示上一个账号残留的设备快照（v4.1）。
     val canManageDevices = settingsDevicesManageable(authState)
 
-    suspend fun loadDevices() {
-        loadingDevices = true
+    suspend fun loadDevices(liveRefresh: Boolean = false) {
+        if (devices.isEmpty()) loadingDevices = true
         if (!settingsDevicesManageable(TokenStore.state.value)) {
             devices = emptyList(); accountLabel = null; serverInstanceLabel = null; serverDeploymentEnabled = null
-            deviceReadError = null; loadingDevices = false
+            deviceReadError = null; deviceRefreshNotice = null; loadingDevices = false; refreshingDevices = false
             return
         }
         try {
@@ -178,12 +181,37 @@ fun SettingsDetailScreen(
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { deviceReadError = "本机设备快照读取失败，可重试同步" }
         loadingDevices = false
+
+        if (liveRefresh && domain == SettingsDomain.ACCOUNT && ConnectionStore.state.value.config != null) {
+            refreshingDevices = true
+            deviceRefreshNotice = null
+            try {
+                val fresh = sync.refreshDevicesAndProfile()
+                devices = fresh.devices.orEmpty()
+                accountLabel = fresh.accountLabel
+                serverInstanceLabel = fresh.instanceLabel
+                serverDeploymentEnabled = fresh.deploymentEnabled
+                deviceReadError = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (devices.isNotEmpty()) deviceRefreshNotice = "暂未连上服务器，当前显示上次同步的设备记录"
+            } finally {
+                refreshingDevices = false
+            }
+        }
     }
     LaunchedEffect(syncState.revision, canManageDevices) {
-        loadDevices()
+        loadDevices(liveRefresh = false)
         weatherLocation = weatherStore.location()
+        cachedWeatherLocation = runCatching { weatherStore.cachedSnapshot()?.location }.getOrNull()
         hasPassword = runCatching { passwordStore.hasPassword() }.getOrDefault(false)
         securityQuestion = runCatching { passwordStore.securityQuestion() }.getOrNull()
+    }
+    LaunchedEffect(domain, canManageDevices, connection.config) {
+        if (domain == SettingsDomain.ACCOUNT && canManageDevices) {
+            loadDevices(liveRefresh = true)
+        }
     }
     LaunchedEffect(context) {
         try {
@@ -378,9 +406,12 @@ fun SettingsDetailScreen(
             item {
                 when (domain) {
                     SettingsDomain.APPEARANCE -> ThemeStyleStore.current.let { style ->
+                        val effectiveWeather = weatherLocation ?: located.location ?: cachedWeatherLocation
+                        val cityShort = effectiveWeather?.displayName?.substringBefore(" · ")?.takeIf { it.isNotBlank() }
                         val weatherLabel = when {
-                            weatherLocation != null -> "天气已设手动城市"
-                            located.location != null -> "天气跟随当前位置"
+                            weatherLocation != null -> "天气已设：${cityShort ?: "手动城市"}"
+                            located.location != null || cachedWeatherLocation != null ->
+                                if (cityShort != null) "天气跟随位置（$cityShort）" else "天气跟随当前位置"
                             else -> "天气未设置"
                         }
                         SettingsHero(mark.glyph, mark.hue, domain.title, style.label, true, "${style.motto} · $weatherLabel")
@@ -536,7 +567,25 @@ fun SettingsDetailScreen(
                             }
                         }
                     } else {
-                        item { SettingsCaption(if (loadingDevices) "正在读取设备…" else "已关联设备") }
+                        item {
+                            SettingsCaption(
+                                when {
+                                    loadingDevices -> "正在读取设备…"
+                                    refreshingDevices -> "已关联设备（正在同步…）"
+                                    else -> "已关联设备"
+                                },
+                            )
+                        }
+                        deviceRefreshNotice?.let { notice ->
+                            item {
+                                Text(
+                                    notice,
+                                    style = com.oriva.design.InkText.caption,
+                                    color = com.oriva.design.InkTone.soft,
+                                    modifier = Modifier.padding(horizontal = 6.dp),
+                                )
+                            }
+                        }
                         if (!loadingDevices && devices.isEmpty()) item {
                             SettingsGroup { SettingsItem("暂无可管理设备", "联网同步后会显示在这里") }
                         }

@@ -175,11 +175,20 @@ fun PlanScreen(onCreate: (Boolean) -> Unit = {}, onOpenDetail: (Long) -> Unit = 
         if (confirmation != null) openConfirmation(confirmation) else onOpenDetail(value.id)
     }
 
-    fun cardData(value: PlanSnapshotEntity, state: PlanVisualState) = value.toCardData(value.visualState(Calendar.getInstance(), executionHistory).takeIf {
-        it == PlanVisualState.TODAY_ENDED || it == PlanVisualState.TODAY_DONE
-    } ?: state, customTypes).copy(
-        supportingText = if (confirmations.any { it.affectedPlanId() == value.id }) "需要确认" else null,
-    )
+    fun cardData(value: PlanSnapshotEntity, state: PlanVisualState, dayOffset: Int? = null): com.oriva.design.PlanCardData {
+        val presentation = value.listVisualPresentation(
+            clock = Calendar.getInstance(),
+            executionHistory = executionHistory,
+            fallbackState = state,
+            dayOffset = dayOffset,
+        )
+        val note = if (confirmations.any { it.affectedPlanId() == value.id }) {
+            "需要确认"
+        } else {
+            presentation.previousRoundNote
+        }
+        return value.toCardData(presentation.state, customTypes).copy(supportingText = note)
+    }
 
     // A resolved record or changed account must not leave a stale version visible in a dialog.
     LaunchedEffect(confirmations, bulkDeletion) {
@@ -421,7 +430,7 @@ fun PlanScreen(onCreate: (Boolean) -> Unit = {}, onOpenDetail: (Long) -> Unit = 
                                         modifier = Modifier.padding(start = 10.dp, top = 8.dp, bottom = 2.dp))
                                 }
                                 itemsIndexed(group, key = { _, o -> "upcoming-${o.plan.id}" }) { index, occurrence ->
-                                    PlanCard(cardData(occurrence.plan, PlanVisualState.UPCOMING),
+                                    PlanCard(cardData(occurrence.plan, PlanVisualState.UPCOMING, dayOffset = occurrence.dayOffset),
                                         onClick = { openPlan(occurrence.plan) }, modifier = Modifier.inkReveal(index))
                                 }
                             }
