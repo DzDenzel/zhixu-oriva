@@ -2,6 +2,7 @@ package com.planlock.feature.stats
 
 import com.planlock.app.api.dto.DayCell
 import com.planlock.app.api.dto.Distraction
+import com.planlock.app.api.dto.DistractionEvent
 import com.planlock.app.api.dto.DistractionSource
 import com.planlock.app.api.dto.Ratio
 import com.planlock.app.record.OccurrenceDate
@@ -114,5 +115,21 @@ class RhythmPresentationTest {
         assertEquals("无障碍观测", distractionObservationLabel("ACCESSIBILITY"))
         assertEquals("系统使用统计", distractionObservationLabel("USAGE_STATS_APPROXIMATE"))
         assertEquals("10-04 09:15–09:16", distractionEventTimeLabel("2026-10-04T09:15:02", "2026-10-04T09:16:10"))
+
+        val events = (1..5).map { idx ->
+            DistractionEvent(
+                startedAt = "2026-12-02T10:0$idx:00",
+                endedAt = "2026-12-02T10:0$idx:10",
+                packageName = "com.tencent.mm",
+                appName = "微信",
+                planId = idx.toLong(),
+                planName = "计划$idx",
+                durationSec = 10,
+                sourceLevel = "ACCESSIBILITY",
+            )
+        }
+        assertEquals(3, visibleRecentDistractionEvents(events.take(3), expanded = false).size)
+        assertEquals(3, visibleRecentDistractionEvents(events, expanded = false).size)
+        assertEquals(5, visibleRecentDistractionEvents(events, expanded = true).size)
     }
 }

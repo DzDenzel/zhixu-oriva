@@ -25,6 +25,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -365,50 +367,71 @@ internal fun RhythmDistractionCard(distraction: Distraction) {
             }
         }
         if (distraction.recentEvents.isNotEmpty()) {
-            TextButton(
-                onClick = { showDetails = !showDetails },
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+            val previewLimit = 3
+            val visibleEvents = visibleRecentDistractionEvents(distraction.recentEvents, showDetails, previewLimit)
+            val hasMore = distraction.recentEvents.size > previewLimit
+            Box(Modifier.fillMaxWidth().padding(top = 2.dp).height(0.5.dp).background(InkTone.hairline))
+            Text(
+                if (hasMore) "最近明细（${distraction.recentEvents.size}）" else "最近明细",
+                style = InkText.caption,
+                color = InkTone.soft,
+            )
+            Column(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(InkTone.sunk.copy(alpha = 0.55f)).padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    if (showDetails) "收起明细" else "查看最近明细（${distraction.recentEvents.size}）",
-                    style = InkText.caption.copy(fontWeight = FontWeight.SemiBold),
-                )
-            }
-            if (showDetails) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(InkTone.sunk.copy(alpha = 0.55f)).padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    distraction.recentEvents.forEachIndexed { index, event ->
-                        if (index > 0) {
-                            Box(Modifier.fillMaxWidth().height(0.5.dp).background(InkTone.hairline))
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    event.appName,
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = InkTone.text,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    secondsOrMinutesLabel(event.durationSec),
-                                    style = InkText.caption.copy(fontWeight = FontWeight.SemiBold),
-                                    color = InkTone.text,
-                                )
-                            }
-                            val planDisplay = event.planName.ifBlank { if (event.planId > 0L) "已删除计划" else "未关联计划" }
+                visibleEvents.forEachIndexed { index, event ->
+                    if (index > 0) {
+                        Box(Modifier.fillMaxWidth().height(0.5.dp).background(InkTone.hairline))
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                "${distractionEventTimeLabel(event.startedAt, event.endedAt)} · 「$planDisplay」期间 · ${distractionObservationLabel(event.sourceLevel)}",
-                                style = InkText.caption,
-                                color = InkTone.soft,
-                                maxLines = 2,
+                                event.appName,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = InkTone.text,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                secondsOrMinutesLabel(event.durationSec),
+                                style = InkText.caption.copy(fontWeight = FontWeight.SemiBold),
+                                color = InkTone.text,
                             )
                         }
+                        val planDisplay = event.planName.ifBlank { if (event.planId > 0L) "已删除计划" else "未关联计划" }
+                        Text(
+                            "${distractionEventTimeLabel(event.startedAt, event.endedAt)} · 「$planDisplay」期间 · ${distractionObservationLabel(event.sourceLevel)}",
+                            style = InkText.caption,
+                            color = InkTone.soft,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
+                }
+            }
+            if (hasMore) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .heightIn(min = 36.dp)
+                        .clickable(role = Role.Button) { showDetails = !showDetails },
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (showDetails) "收起明细" else "展开全部 ${distraction.recentEvents.size} 条",
+                        style = InkText.caption.copy(fontWeight = FontWeight.Medium),
+                        color = InkTone.soft,
+                    )
+                    Icon(
+                        imageVector = if (showDetails) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = InkTone.soft,
+                        modifier = Modifier.padding(start = 2.dp).size(16.dp),
+                    )
                 }
             }
         }

@@ -2,6 +2,7 @@ package com.planlock.feature.stats
 
 import com.planlock.app.api.dto.DayCell
 import com.planlock.app.api.dto.Distraction
+import com.planlock.app.api.dto.DistractionEvent
 import com.planlock.app.api.dto.DistractionSource
 import com.planlock.app.api.dto.Ratio
 import com.planlock.app.record.OccurrenceDate
@@ -178,6 +179,13 @@ internal fun distractionEventTimeLabel(startedAt: String, endedAt: String): Stri
         "$dateShort $startHm"
     }
 }
+
+internal fun visibleRecentDistractionEvents(
+    events: List<DistractionEvent>,
+    expanded: Boolean,
+    previewLimit: Int = 3,
+): List<DistractionEvent> =
+    if (expanded || events.size <= previewLimit) events else events.take(previewLimit)
 
 private val EVENT_TS_REGEX = Regex("^(\\d{4}-\\d{2}-\\d{2})[T ](\\d{2}:\\d{2})(?::\\d{2})?(?:\\.\\d+)?$")
 
