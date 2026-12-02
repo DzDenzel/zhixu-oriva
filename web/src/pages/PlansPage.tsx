@@ -5,6 +5,7 @@ import { ApiError, StaleSessionError } from '../api/client';
 import { ConflictModal, type ConflictFieldRow } from '../components/ConflictModal';
 import type { PlanItem, StrategyItem } from '../types';
 import { triggerTextDownload } from '../utils/export';
+import { PluginSlot } from '../plugins/PluginSlot';
 import {
   formatRepeatRule,
   formatTimeShort,
@@ -26,6 +27,8 @@ import {
 export interface PlansPageProps {
   api: ApiClient;
   onNotify: (text: string, tone?: 'ok' | 'warn' | 'error') => void;
+  draft?: { title: string } | null;
+  onDraftOpened?: () => void;
 }
 
 const WEEKDAY_LABELS = [
@@ -38,7 +41,7 @@ const WEEKDAY_LABELS = [
   { value: 7, label: '日' },
 ];
 
-export function PlansPage({ api, onNotify }: PlansPageProps) {
+export function PlansPage({ api, onNotify, draft, onDraftOpened }: PlansPageProps) {
   const [plans, setPlans] = useState<PlanItem[]>([]);
   const [planTypes, setPlanTypes] = useState<PlanTypeOption[]>(mergePlanTypes());
   const [filterScope, setFilterScope] = useState<'all' | 'active' | 'paused'>('all');
@@ -97,6 +100,14 @@ export function PlansPage({ api, onNotify }: PlansPageProps) {
       activeStrategyPlanId.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    if (!draft) return;
+    closeStrategyModal();
+    setConflictServer(null);
+    setEditing(withPlanField(emptyPlanForm(), 'name', draft.title, 'name'));
+    onDraftOpened?.();
+  }, [draft, onDraftOpened]);
 
   async function handleSavePlan(evt?: Event, mergeServerSnapshot?: PlanItem) {
     evt?.preventDefault();
@@ -651,6 +662,7 @@ export function PlansPage({ api, onNotify }: PlansPageProps) {
                 </div>
               )}
 
+              <PluginSlot slot="plan.edit.configuration" planId={editing.id ?? undefined} />
               <div class="row-wrap">
                 <button type="submit" class="btn btn-primary" disabled={saving}>
                   {saving ? '保存中…' : '保存计划'}
@@ -702,6 +714,8 @@ export function PlansPage({ api, onNotify }: PlansPageProps) {
                 关闭
               </button>
             </div>
+
+            <PluginSlot slot="plan.detail.protection" planId={strategyPlan.id} />
 
             {strategyLoading ? (
               <p class="muted">正在读取策略…</p>

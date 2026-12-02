@@ -5,6 +5,19 @@ declare module 'node:fs' {
   }
   export function readdirSync(path: string, options: { withFileTypes: true }): Dirent[];
   export function readFileSync(path: string, encoding: 'utf-8'): string;
+  export function readFileSync(path: string): Uint8Array<ArrayBuffer>;
+}
+
+declare module 'node:crypto' {
+  export const webcrypto: Crypto;
+}
+
+declare module 'node:vm' {
+  export function runInNewContext(source: string, globals: Record<string, unknown>): unknown;
+}
+
+declare module 'node:buffer' {
+  export const Blob: typeof globalThis.Blob;
 }
 
 declare module 'node:path' {

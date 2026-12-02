@@ -1,6 +1,7 @@
 import type {
   ApiResponse,
   AuthResponse,
+  CachedPlugin,
   DeviceItem,
   JournalItem,
   JournalUpsertPayload,
@@ -8,6 +9,8 @@ import type {
   PlanItem,
   PlanUpsertPayload,
   PluginCatalogDocument,
+  PluginSyncPush,
+  PluginSyncResult,
   RhythmSummary,
   ScheduleItem,
   ScheduleUpsertPayload,
@@ -17,6 +20,7 @@ import type {
   TodaySummary,
 } from '../types';
 import { MAX_CATALOG_BYTES, validateSameOriginCatalog } from '../utils/catalog';
+import { MAX_PLUGIN_BYTES } from '../plugins/package';
 import { getBrowserTimeZone } from '../utils/format';
 import {
   buildWebDeviceName,
@@ -305,6 +309,41 @@ export function createApiClient(options: ApiClientOptions = {}) {
       }
     },
 
+    pushPlugins(mutations: PluginSyncPush): Promise<PluginSyncResult> {
+      return requestJson('/api/v1/sync/push', {
+        method: 'POST',
+        body: JSON.stringify(mutations),
+      });
+    },
+
+    getPluginReport(period: 'day' | 'week' | 'month'): Promise<Record<string, unknown>> {
+      return requestJson('/api/v1/records/stats?period=' + period);
+    },
+
+    cachePlugin(request: { sourceId: string; pluginId: string; catalogUrl?: string }): Promise<CachedPlugin> {
+      return requestJson('/api/v1/plugins/cache/sync', {
+        method: 'POST',
+        body: JSON.stringify(request),
+      });
+    },
+
+    async getPluginArtifact(path: string): Promise<ArrayBuffer> {
+      if (!/^\/api\/v1\/plugins\/artifacts\/(official|third-party)\/[A-Za-z\d][A-Za-z\d._-]*\.pljs$/.test(path)) {
+        throw new Error('插件下载地址无效');
+      }
+      const generation = sessionGeneration;
+      let response: Response;
+      try {
+        response = await fetchFn(path, { cache: 'no-store', credentials: 'omit', redirect: 'error' });
+      } catch {
+        assertGeneration(generation);
+        throw new Error('无法下载插件，请检查连接后重试');
+      }
+      assertGeneration(generation);
+      if (!response.ok) throw new Error('无法下载插件，请检查目录后重试');
+      return readResponseBytesBounded(response, MAX_PLUGIN_BYTES, () => assertGeneration(generation));
+    },
+
     // Plans
     listPlans(): Promise<PlanItem[]> {
       return requestJson<PlanItem[]>('/api/v1/plans');
@@ -493,14 +532,14 @@ export function createApiClient(options: ApiClientOptions = {}) {
         throw new ApiError(2001, '插件目录响应体积超出 2 MiB 安全上限', response.status);
       }
 
-      const rawText = await readResponseTextBounded(
+      const rawBytes = await readResponseBytesBounded(
         response,
         MAX_CATALOG_BYTES,
         () => assertGeneration(requestGen),
       );
       assertGeneration(requestGen);
 
-      const validated = validateSameOriginCatalog(rawText, source);
+      const validated = validateSameOriginCatalog(new TextDecoder('utf-8').decode(rawBytes), source);
       if (!validated.valid || !validated.catalog) {
         throw new ApiError(
           2001,
@@ -513,15 +552,15 @@ export function createApiClient(options: ApiClientOptions = {}) {
   };
 }
 
-async function readResponseTextBounded(
+async function readResponseBytesBounded(
   response: Response,
   maxBytes: number,
   assertStillValid: () => void,
-): Promise<string> {
+): Promise<ArrayBuffer> {
   if (!response.body || typeof response.body.getReader !== 'function') {
     throw new ApiError(
       2001,
-      '插件目录响应缺少可读流，无法在读取前执行 2 MiB 安全上限校验，已拒绝解析',
+      '插件下载响应缺少可读流，无法校验体积上限',
       response.status,
     );
   }
@@ -542,7 +581,7 @@ async function readResponseTextBounded(
       totalBytes += value.byteLength;
       if (totalBytes > maxBytes) {
         await reader.cancel().catch(() => {});
-        throw new ApiError(2001, '插件目录响应体积超出 2 MiB 安全上限', response.status);
+        throw new ApiError(2001, `插件下载响应体积超出 ${maxBytes / 1024 / 1024} MiB 安全上限`, response.status);
       }
       chunks.push(value);
     }
@@ -555,7 +594,7 @@ async function readResponseTextBounded(
     merged.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new TextDecoder('utf-8').decode(merged);
+  return merged.buffer;
 }
 
 export type ApiClient = ReturnType<typeof createApiClient>;

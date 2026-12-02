@@ -1879,3 +1879,27 @@ a.now-strip:hover .now-strip-title {
     white-space: nowrap;
   }
 }
+.plugin-store {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+  align-items: start;
+}
+
+.plugin-store .plugin-filter { width: auto; }
+.plugin-developer-options summary, .plugin-assistant summary { cursor: pointer; }
+.plugin-developer-options form, .plugin-assistant summary + div { margin-top: 1rem; }
+.plugin-capture .input { flex: 1 1 12rem; min-width: 0; }
+.plugin-items { list-style: none; padding: 0; margin: 0; }
+.plugin-item { padding-block: .55rem; overflow-wrap: anywhere; }
+.plugin-item + .plugin-item { border-top: 1px solid var(--ink-hairline); }
+.plugin-item .row-wrap label { min-width: 0; }
+.plugin-note { white-space: pre-wrap; }
+.plugin-form { margin: 0; padding: .75rem; min-width: 0; border: 1px solid var(--ink-hairline); }
+.plugin-status { overflow-wrap: anywhere; }
+.plugin-tone-active { color: var(--ink-jade); }
+.plugin-tone-warn { color: var(--ink-brass); }
+
+@media (max-width: 740px) {
+  .plugin-store { grid-template-columns: minmax(0, 1fr); }
+}

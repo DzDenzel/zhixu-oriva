@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { createApiClient, type ApiClient } from './api/client';
 import { Shell } from './components/Shell';
 import { DevicesPage } from './pages/DevicesPage';
+import { ExtensionPage } from './pages/ExtensionPage';
 import { JournalPage } from './pages/JournalPage';
 import { LoginPage } from './pages/LoginPage';
 import { PlansPage } from './pages/PlansPage';
@@ -10,6 +11,8 @@ import { PluginsPage } from './pages/PluginsPage';
 import { RhythmPage } from './pages/RhythmPage';
 import { SchedulesPage } from './pages/SchedulesPage';
 import { TodayPage } from './pages/TodayPage';
+import { declaresSlot, PluginContext } from './plugins/PluginSlot';
+import { PluginSession } from './plugins/session';
 import type { MeResponse, ToastMessage } from './types';
 import { navigateTo, resolveRoute, type PortalRoute } from './utils/router';
 import {
@@ -34,6 +37,8 @@ export function App({ apiClient, initialPath }: AppProps) {
   const [bootstrapping, setBootstrapping] = useState<boolean>(true);
   const [loginNotice, setLoginNotice] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [draft, setDraft] = useState<{ title: string } | null>(null);
+  const [pluginState, setPluginState] = useState<PluginSession['state'] | null>(null);
   const toastCounter = useRef(0);
   const toastTimer = useRef<number | null>(null);
 
@@ -103,6 +108,31 @@ export function App({ apiClient, initialPath }: AppProps) {
 
   const resolved = resolveRoute(pathname);
   const authenticated = Boolean(api.getToken() && me);
+  const generation = api.getSessionGeneration();
+  const pluginSession = useMemo(() => authenticated ? new PluginSession(api, setPluginState) : null,
+    [api, authenticated, generation]);
+  useEffect(() => {
+    setPluginState(null);
+    setDraft(null);
+    if (!pluginSession) return;
+    const sync = () => { void pluginSession.refresh().catch(() => {}); };
+    const onVisible = () => { if (document.visibilityState === 'visible') sync(); };
+    sync();
+    const timer = window.setInterval(onVisible, 60_000);
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('online', sync);
+    return () => {
+      pluginSession.stop();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', sync);
+    };
+  }, [pluginSession]);
+  const dismissDraft = useCallback(() => setDraft(null), []);
+  const openDraft = useCallback((title: string) => {
+    setDraft({ title });
+    navigateTo('/plans');
+  }, []);
 
   useEffect(() => {
     if (bootstrapping) return;
@@ -185,27 +215,36 @@ export function App({ apiClient, initialPath }: AppProps) {
   }
 
   const activeRoute: PortalRoute = resolved.path === '/' ? '/today' : resolved.path;
+  const currentPluginState = pluginState === pluginSession?.state ? pluginState : null;
+  const activePlugins = currentPluginState?.active ?? [];
+  const showExtension = activePlugins.some(plugin => declaresSlot(plugin, 'nav.extension'));
 
   return (
+    <PluginContext.Provider value={pluginSession ? {
+      session: pluginSession, active: activePlugins, revision: currentPluginState?.revision ?? 0, draftPlan: openDraft, notify,
+    } : null}>
     <Shell
       currentPath={activeRoute}
       me={me}
       theme={theme}
       toast={toast}
       syncStatus={syncStatus}
+      showExtension={showExtension}
       onDismissToast={() => setToast(null)}
       onToggleTheme={handleToggleTheme}
       onLogout={handleLogout}
     >
       {activeRoute === '/today' && <TodayPage api={api} me={me} />}
-      {activeRoute === '/plans' && <PlansPage api={api} onNotify={notify} />}
+      {activeRoute === '/plans' && <PlansPage api={api} onNotify={notify} draft={draft} onDraftOpened={dismissDraft} />}
       {activeRoute === '/schedules' && <SchedulesPage api={api} onNotify={notify} />}
       {activeRoute === '/rhythm' && <RhythmPage api={api} onNotify={notify} />}
       {activeRoute === '/journal' && <JournalPage api={api} onNotify={notify} />}
       {activeRoute === '/devices' && (
         <DevicesPage api={api} me={me} onNotify={notify} onLogout={handleLogout} />
       )}
-      {activeRoute === '/plugins' && <PluginsPage api={api} onNotify={notify} />}
+      {activeRoute === '/plugins' && <PluginsPage session={pluginSession} state={currentPluginState} onNotify={notify} />}
+      {activeRoute === '/extension' && <ExtensionPage />}
     </Shell>
+    </PluginContext.Provider>
   );
 }

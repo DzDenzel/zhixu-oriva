@@ -1,6 +1,5 @@
 /**
- * SPA 显式 9 条同源路由契约（严格对齐 WebPortalController）：
- * '/', '/login', '/today', '/plans', '/schedules', '/journal', '/rhythm', '/devices', '/plugins'
+ * SPA 同源路由白名单，与 WebPortalController 对齐。
  */
 
 export const PORTAL_ROUTES = [
@@ -13,6 +12,7 @@ export const PORTAL_ROUTES = [
   '/rhythm',
   '/devices',
   '/plugins',
+  '/extension',
 ] as const;
 
 export type PortalRoute = (typeof PORTAL_ROUTES)[number];

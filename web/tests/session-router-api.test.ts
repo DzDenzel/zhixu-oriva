@@ -351,7 +351,8 @@ describe('session & deviceUid lifecycle (B3)', () => {
 
 describe('SPA explicit 9-route contract', () => {
   it('recognizes all 9 WebPortalController routes and rejects unknown/api routes', () => {
-    expect(PORTAL_ROUTES).toHaveLength(9);
+    expect(PORTAL_ROUTES).toHaveLength(10);
+    expect(resolveRoute('/extension')).toEqual({ kind: 'known', path: '/extension' });
     for (const route of PORTAL_ROUTES) {
       expect(resolveRoute(route)).toEqual({ kind: 'known', path: route });
     }
