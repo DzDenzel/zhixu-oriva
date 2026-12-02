@@ -1,0 +1,24 @@
+[
+  {
+    "kind": "Checklist", "id": "checklist", "slot": "today.section", "title": "每日轻单",
+    "items": [], "allowAdd": true, "toggleEvent": "toggle", "addEvent": "add",
+    "deleteEvent": "delete", "itemActionEvent": "draft", "badge": { "text": "0/0" }
+  },
+  {
+    "kind": "QuickCapture", "id": "capture", "slot": "nav.extension",
+    "placeholder": "写便签", "submitLabel": "记便签", "submitEvent": "capture"
+  },
+  {
+    "kind": "NoteCards", "id": "cards", "slot": "nav.extension", "title": "便签",
+    "notes": [{ "id": "first", "text": "样例", "pinned": false }], "pinEvent": "pin"
+  },
+  {
+    "kind": "AssistantTool", "id": "tool", "slot": "assistant.tool",
+    "toolName": "demo_capture", "label": "记便签", "description": "保存便签",
+    "actionId": "capture", "hints": ["记便签"]
+  },
+  {
+    "kind": "FormSection", "id": "settings", "slot": "plan.edit.configuration", "title": "设置",
+    "fields": [{ "kind": "switch", "id": "reset", "label": "每日重置", "value": false, "onEvent": "reset" }]
+  }
+]

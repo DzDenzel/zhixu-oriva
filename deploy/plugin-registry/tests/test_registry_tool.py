@@ -22,6 +22,8 @@ sys.path.insert(0, str(REGISTRY_ROOT))
 
 import registry_tool  # noqa: E402
 
+V3_CONTRIBUTIONS = Path(__file__).with_name("v3-contributions.json")
+
 
 def _create_ephemeral_signer(
     workspace: Path,
@@ -306,6 +308,29 @@ class RegistryToolTests(unittest.TestCase):
         common_fps = {s["certSha256"] for s in cert_info["commonSigners"]}
         self.assertIn(self.fp_a, common_fps)
         self.assertTrue(all("spkiSha256" in s for s in cert_info["commonSigners"]))
+
+    def test_signed_js_v3_passes_registry_and_rejects_legacy_contract_with_storage(self) -> None:
+        reg_dir, reg_path = self._make_workspace("valid_v3")
+        manifest = _base_manifest("demo-community", "js")
+        manifest.update(contractVersion=3, requiredCapabilities=["STORAGE"],
+                        contributions=json.loads(V3_CONTRIBUTIONS.read_text(encoding="utf-8")))
+        pkg = reg_dir / "artifacts" / "quick-notes-0.1.0.pljs"
+        _write_unsigned_package(pkg, manifest)
+        _sign_package(pkg, self.ks_a, self.env_a, "alpha")
+        entry = self._entry_from_manifest(pkg.name, manifest)
+        doc = {
+            "sourceId": "demo-community", "sourceType": "THIRD_PARTY",
+            "trustedFingerprints": [self.fp_a], "plugins": [entry],
+        }
+        reg_path.write_text(json.dumps(doc), encoding="utf-8")
+        validated = registry_tool.validate_registry(reg_path)
+        self.assertEqual(validated.plugins[0].contract_version, 3)
+        self.assertIn("STORAGE", validated.plugins[0].required_capabilities)
+
+        entry["contractVersion"] = 2
+        reg_path.write_text(json.dumps(doc), encoding="utf-8")
+        with self.assertRaisesRegex(registry_tool.RegistryValidationError, "STORAGE requires contractVersion 3"):
+            registry_tool.validate_registry(reg_path)
 
     def test_s1_multisigner_intersection_disjoint_signers_and_cert_chain_leaf(self) -> None:
         # 1. Valid multi-signer intersection: signed by BOTH alpha and beta across all payloads

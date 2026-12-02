@@ -3,11 +3,11 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 const sdk = fileURLToPath(new URL('../', import.meta.url));
-const evidence = resolve(process.argv[2] ?? resolve(sdk, '../../../work/req028-029-20261008/sdk-evidence'));
+const evidence = resolve(process.argv[2] ?? resolve(sdk, 'dist/verification'));
 await mkdir(evidence, { recursive: true });
 const stages = [
   ['typecheck', ['node_modules/typescript/bin/tsc', '--noEmit']],
-  ['tests', ['--test', '--test-reporter=tap', 'test/bridge.test.mjs', 'test/toolkit.test.mjs']],
+  ['tests', ['--test', '--test-reporter=tap', 'test/*.test.mjs', 'examples/quick-notes/test/*.test.mjs']],
   ['build', ['tools/build.mjs']], ['validate', ['tools/validate.mjs']], ['author-preview', ['tools/preview.mjs']],
 ];
 const results = [];

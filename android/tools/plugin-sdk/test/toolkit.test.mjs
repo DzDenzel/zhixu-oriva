@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { validateManifest, validatePackage, buildExample } from '../tools/toolkit.mjs';
 
 const fixture = async () => JSON.parse(await readFile(new URL('../examples/focus-advice/plugin.json', import.meta.url), 'utf8'));
+const quickNotes = async () => JSON.parse(await readFile(new URL('../examples/quick-notes/plugin.json', import.meta.url), 'utf8'));
 const form = m => m.contributions.find(item => item.kind === 'FormSection');
 async function zip(entries) {
   const z = new JSZip();
@@ -22,6 +23,32 @@ test('accepts host contract v2, legacy contribution ActionRow and three editable
   const m = validateManifest(await fixture());
   assert.equal(m.entryPoint, 'entryPoint'); assert.equal(m.contributions[0].slot, 'plan.detail.protection');
   assert.deepEqual(form(m).fields.map(field => field.kind), ['switch', 'choice', 'text']);
+});
+test('accepts v3 closed shapes and documented defaults', async () => {
+  const m = await quickNotes();
+  delete m.contributions[0].deleteEvent;
+  m.contributions[0].badge = null;
+  m.contributions.push({ id: 'count', slot: 'today.section', kind: 'Badge', text: '0/0' });
+  assert.equal(validateManifest(m).contractVersion, 3);
+});
+for (const [name, mutate, expected] of [
+  ['v2 storage', m => m.contractVersion = 2, /STORAGE requires/],
+  ['v2 display', m => { m.contractVersion = 2; m.requiredCapabilities = []; }, /require contractVersion 3/],
+  ['unknown future contract', m => m.contractVersion = 4, /contractVersion/],
+  ['Checklist in assistant slot', m => m.contributions[0].slot = 'assistant.tool', /Checklist slot/],
+  ['wrong shape version', m => m.contributions[0].shapeVersion = true, /shapeVersion/],
+  ['improper badge tone', m => m.contributions[0].badge.tone = {}, /Badge tone/],
+  ['stored action payload must be text', m => m.contributions[0].items = [{ id: '1', text: 'a', checked: true, actionPayload: {} }], /actionPayload/],
+  ['duplicate row', m => m.contributions[0].items = Array(2).fill({ id: '1', text: 'a', checked: true }), /duplicate row/],
+  ['checked must be boolean', m => m.contributions[0].items = [{ id: '1', text: 'a', checked: 'true' }], /checked/],
+  ['empty capture handler', m => m.contributions[1].submitEvent = '', /submitEvent/],
+  ['pinned must be boolean', m => m.contributions[2].notes = [{ id: '1', text: 'a', pinned: 1 }], /pinned/],
+  ['assistant without a command action', m => delete m.contributions.at(-1).actionId, /actionId/],
+  ['malformed assistant hints', m => m.contributions.at(-1).hints = ['查看', null], /hint/],
+]) test(`rejects v3 ${name}`, async () => {
+  const m = await quickNotes();
+  mutate(m);
+  assert.throws(() => validateManifest(m), expected);
 });
 for (const [name, mutate, expected] of [
   ['DEX/old contract is rejected by JS authoring tooling', m => m.type = 'dex', /type.*js/],

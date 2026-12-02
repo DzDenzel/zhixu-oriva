@@ -7,27 +7,75 @@ import JSZip from 'jszip';
 import { assertArchivePaths } from './archive-names.mjs';
 import { assertGlobalEntry, assertCallableExport } from './entry.mjs';
 
-const runtime = ['OVERLAY', 'HOME', 'HAPTIC', 'FEEDBACK', 'QUERY_TODAY', 'QUERY_PLAN', 'QUERY_REPORT'];
+const runtime = ['OVERLAY', 'HOME', 'HAPTIC', 'FEEDBACK', 'QUERY_TODAY', 'QUERY_PLAN', 'QUERY_REPORT', 'STORAGE'];
 const system = ['USAGE_STATS', 'ACCESSIBILITY', 'DND', 'NOTIFICATIONS', 'LOCATION'];
 const capabilities = new Set([...runtime, ...system]);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const requireValue = (condition, message) => { if (!condition) throw new Error(message); };
 const nonempty = (value, name) => requireValue(typeof value === 'string' && value.trim().length > 0, `${name} must be a nonempty string`);
+const extensionSlots = ['today.section', 'nav.extension'];
+const extensionKinds = ['Checklist', 'QuickCapture', 'NoteCards', 'Badge'];
+const tones = ['neutral', 'active', 'warn'];
 
-/** JS contract-v2 authoring validation; native enforcement remains authoritative. */
+function contributionText(item, required, optional = []) {
+  for (const key of [...required, ...optional.filter(key => Object.hasOwn(item, key))]) {
+    nonempty(item[key], key);
+    requireValue(!/[\u0000-\u001f\u007f-\u009f]/.test(item[key]), `${key} must not contain control characters`);
+  }
+}
+
+function validateBadge(badge) {
+  requireValue(object(badge), 'badge must be an object');
+  contributionText(badge, ['text']);
+  requireValue(badge.text.length <= 64, 'Badge text exceeds 64 UTF-16 units');
+  requireValue(!Object.hasOwn(badge, 'tone') || tones.includes(badge.tone), 'Unknown Badge tone');
+}
+
+function validateExtension(item) {
+  requireValue(extensionSlots.includes(item.slot), `Unsupported ${item.kind} slot`);
+  if (item.kind === 'Badge') { validateBadge(item); return; }
+  if (item.kind === 'QuickCapture') {
+    contributionText(item, ['placeholder', 'submitLabel', 'submitEvent']);
+    return;
+  }
+  const checklist = item.kind === 'Checklist';
+  const rows = checklist ? item.items : item.notes;
+  if (checklist) {
+    contributionText(item, ['title', 'toggleEvent', 'addEvent'], ['deleteEvent', 'itemActionEvent']);
+    requireValue(typeof item.allowAdd === 'boolean', 'allowAdd must be boolean');
+    if (Object.hasOwn(item, 'badge') && item.badge !== null) validateBadge(item.badge);
+  } else {
+    contributionText(item, [], ['title', 'pinEvent', 'deleteEvent', 'itemActionEvent']);
+  }
+  requireValue(Array.isArray(rows), `Expected an array of ${checklist ? 'items' : 'notes'}`);
+  requireValue(rows.length <= 200, 'Contribution exceeds 200 rows');
+  const rowIds = new Set();
+  for (const row of rows) {
+    requireValue(object(row), 'Contribution row must be an object');
+    contributionText(row, ['id', 'text'], ['actionLabel', 'actionPayload', ...(checklist ? [] : ['meta'])]);
+    requireValue(row.text.length <= (checklist ? 512 : 2048), `${item.kind} row text is too long`);
+    requireValue(!rowIds.has(row.id), `duplicate row id: ${row.id}`);
+    rowIds.add(row.id);
+    if (checklist) requireValue(typeof row.checked === 'boolean', 'checked must be boolean');
+    else requireValue(!Object.hasOwn(row, 'pinned') || typeof row.pinned === 'boolean', 'pinned must be boolean');
+  }
+}
+
+/** JS authoring validation for contracts v2 and v3. */
 export function validateManifest(m) {
   requireValue(object(m), 'manifest must be an object');
   for (const key of ['id', 'name', 'version', 'entryPoint', 'sourceId']) nonempty(m[key], `manifest ${key}`);
   requireValue(/^[a-z][a-z0-9-]*$/.test(m.id), 'manifest id must be a safe lowercase identifier');
   requireValue(/^\d+\.\d+\.\d+$/.test(m.version), 'manifest version must be x.y.z');
   requireValue(m.type === 'js', 'manifest type must be js (JS SDK only)');
-  requireValue(m.contractVersion === 2, 'contractVersion must be 2');
+  requireValue(m.contractVersion === 2 || m.contractVersion === 3, 'contractVersion must be 2 or 3');
   requireValue(/^[A-Za-z_$][\w$]*$/.test(m.entryPoint), 'entryPoint must be a plain JS function identifier');
   requireValue(['OFFICIAL', 'THIRD_PARTY'].includes(m.sourceType), 'sourceType must be OFFICIAL or THIRD_PARTY');
   requireValue(Array.isArray(m.requiredCapabilities), 'requiredCapabilities must be an array');
   const declared = new Set();
   for (const capability of m.requiredCapabilities) {
     requireValue(capabilities.has(capability), `Unknown capability: ${capability}`);
+    requireValue(capability !== 'STORAGE' || m.contractVersion === 3, 'STORAGE requires contractVersion 3');
     requireValue(!declared.has(capability), `duplicate capability: ${capability}`); declared.add(capability);
   }
   requireValue(m.contributions === undefined || Array.isArray(m.contributions), 'contributions must be an array');
@@ -37,7 +85,23 @@ export function validateManifest(m) {
     nonempty(item.id, 'contribution id');
     requireValue(!ids.has(item.id), `duplicate contribution id: ${item.id}`); ids.add(item.id);
     requireValue(item.shapeVersion === undefined || item.shapeVersion === 1, 'Unsupported contribution shapeVersion');
-    if (item.kind === 'FormSection') {
+    const extension = extensionSlots.includes(item.slot);
+    if (extension || item.slot === 'assistant.tool' || extensionKinds.includes(item.kind) || item.kind === 'AssistantTool') {
+      requireValue(m.contractVersion === 3, 'Extension contributions require contractVersion 3');
+    }
+    if (extensionKinds.includes(item.kind)) {
+      validateExtension(item);
+    } else if (item.slot === 'assistant.tool') {
+      requireValue(item.kind === 'AssistantTool', 'assistant.tool requires an AssistantTool');
+      contributionText(item, ['toolName', 'label', 'description', 'actionId']);
+      if (Object.hasOwn(item, 'hints')) {
+        requireValue(Array.isArray(item.hints) && item.hints.length <= 16, 'AssistantTool hints must be an array of at most 16 entries');
+        for (const hint of item.hints) {
+          contributionText({ hint }, ['hint']);
+          requireValue(hint.length <= 80, 'AssistantTool hint exceeds 80 UTF-16 units');
+        }
+      }
+    } else if (item.kind === 'FormSection') {
       requireValue(item.slot === 'plan.edit.configuration', 'FormSection slot must be plan.edit.configuration');
       nonempty(item.title, 'section title');
       requireValue(Array.isArray(item.fields) && item.fields.length > 0, 'section fields must be a nonempty array');
@@ -66,7 +130,7 @@ export function validateManifest(m) {
         requireValue(item.input === undefined || ['NONE', 'APPLICATION_SINGLE'].includes(item.input), 'Unsupported action input');
       } else if (item.kind === 'StatusLine') {
         nonempty(item.text, 'status text');
-        requireValue(item.tone === undefined || ['neutral', 'active', 'warn'].includes(item.tone), 'Unknown status tone');
+        requireValue(item.tone === undefined || tones.includes(item.tone), 'Unknown status tone');
         if (item.requiresCapability !== undefined) {
           requireValue(system.includes(item.requiresCapability) && declared.has(item.requiresCapability), 'Undeclared status capability');
           nonempty(item.unavailableText, 'unavailableText');

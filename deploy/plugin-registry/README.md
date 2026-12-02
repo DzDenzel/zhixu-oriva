@@ -25,7 +25,7 @@ deploy/plugin-registry/
 ## 一、提交新插件的 PR 流程
 
 1. **打包插件**：
-   - JS 插件（`type: "js"`）：`contractVersion` 须为 `2`，ZIP 根目录须包含 `plugin.json` 与 `index.js`，`entryPoint` 须为合法 JS 函数名。
+   - JS 插件（`type: "js"`）：`contractVersion` 须为 `2` 或 `3`，ZIP 根目录须包含 `plugin.json` 与 `index.js`，`entryPoint` 须为合法 JS 函数名。v3 支持 `STORAGE`、`today.section`、`nav.extension` 与 `assistant.tool`。
    - DEX 插件（`type: "dex"`）：ZIP 根目录须包含 `plugin.json` 与有效的 `classes.dex`。
    - `id` 与 `version` 须符合客户端落盘路径段白名单（`[A-Za-z0-9._-]+`，且不为 `.` 或 `..`）。
    - 包内 `plugin.json` 的 `sourceId` 必须与目标源 `registry.json` 的 `sourceId` 一致，且 `sourceType` 必须为 `"THIRD_PARTY"`（禁止冒用保留 ID `official` / `third-party`）。
