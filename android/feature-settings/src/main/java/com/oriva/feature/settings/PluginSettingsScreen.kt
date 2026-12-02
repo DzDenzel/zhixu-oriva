@@ -449,6 +449,7 @@ fun PluginSettingsScreen(
                     PluginSwitchRow("扩展总开关", "关闭后所有已安装扩展停止生效", snapshot.globalEnabled) {
                         platform.setGlobalEnabled(it)
                         refreshSnapshot()
+                        if (it) sync.requestSilentPluginUpload()
                         feedback(if (it) "扩展已开启" else "扩展已关闭")
                     }
                     HorizontalDivider()
@@ -597,7 +598,11 @@ fun PluginSettingsScreen(
                                 Text("扩展总开关已关闭", style = MaterialTheme.typography.titleSmall)
                                 Text("开启后已启用的扩展才会生效", style = InkText.caption, color = InkTone.soft)
                             }
-                            TextButton(onClick = { platform.setGlobalEnabled(true); refreshSnapshot() }) { Text("立即开启") }
+                            TextButton(onClick = {
+                                platform.setGlobalEnabled(true)
+                                refreshSnapshot()
+                                sync.requestSilentPluginUpload()
+                            }) { Text("立即开启") }
                         }
                     }
                 }

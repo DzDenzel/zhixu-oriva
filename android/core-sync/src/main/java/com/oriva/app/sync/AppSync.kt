@@ -48,6 +48,7 @@ class AppSync private constructor(context: Context) {
     private val mergeJournal = GuestMergeJournal(app.orivaPreferences)
     val guestMergeOffer = mergeOffer.asStateFlow()
     private val uploads = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    private val pluginWriteQueue = UserPluginWriteQueue(scope)
 
     init {
         scope.launch {
@@ -79,6 +80,7 @@ class AppSync private constructor(context: Context) {
                 try {
                     withTimeout(20_000) {
                         sessionLock.withLock {
+                            pluginWriteQueue.awaitIdle()
                             if (ownerScope != records.currentScope() || ConnectionStore.state.value.config == null) return@withLock
                             ensureSession()
                             client.pushPendingRecords()
@@ -120,11 +122,30 @@ class AppSync private constructor(context: Context) {
         uploads.trySend(records.currentScope())
     }
 
-    suspend fun effectiveUserPlugins(): List<UserPluginEntity> = records.effectiveUserPlugins()
+    /** Nudges the background uploader after awaiting any in-flight plugin DB mutations. */
+    fun requestSilentPluginUpload() {
+        scope.launch {
+            pluginWriteQueue.awaitIdle()
+            if (ConnectionStore.state.value.config != null && records.pending().isNotEmpty()) {
+                uploads.trySend(records.currentScope())
+            }
+        }
+    }
 
-    suspend fun userPlugin(pluginId: String): UserPluginEntity? = records.userPlugin(pluginId)
+    suspend fun effectiveUserPlugins(): List<UserPluginEntity> {
+        pluginWriteQueue.awaitIdle()
+        return records.effectiveUserPlugins()
+    }
 
-    suspend fun userPluginConfigJson(pluginId: String): String? = records.userPlugin(pluginId)?.configJson
+    suspend fun userPlugin(pluginId: String): UserPluginEntity? {
+        pluginWriteQueue.awaitIdle()
+        return records.userPlugin(pluginId)
+    }
+
+    suspend fun userPluginConfigJson(pluginId: String): String? {
+        pluginWriteQueue.awaitIdle()
+        return records.userPlugin(pluginId)?.configJson
+    }
 
     suspend fun recordUserPluginChange(
         pluginId: String,
@@ -159,7 +180,7 @@ class AppSync private constructor(context: Context) {
         configJson: String? = null,
         deleted: Boolean = false,
         preserveConfigWhenNull: Boolean = true,
-    ): Job = scope.launch {
+    ): Job = pluginWriteQueue.enqueue {
         runCatching {
             recordUserPluginChange(
                 pluginId = pluginId,
@@ -304,7 +325,12 @@ class AppSync private constructor(context: Context) {
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { failures += e }
         }
-        part { client.pushPendingRecords() }
+        pluginWriteQueue.awaitIdle()
+        var pushSucceeded = false
+        part {
+            client.pushPendingRecords()
+            pushSucceeded = true
+        }
         var pulledSnapshot: SyncPullResponse? = null
         part { pulledSnapshot = withTimeout(10_000) { client.pull() } }
         part { withTimeout(30_000) { client.pullHistory() } }
@@ -329,8 +355,15 @@ class AppSync private constructor(context: Context) {
         pulledSnapshot?.let { pulled ->
             if (owner == TokenStore.userId) {
                 try {
-                    if (pulled.userPlugins != null) {
-                        onUserPluginsPulled?.invoke(records.effectiveUserPlugins())
+                    val safePlugins = selectSafePulledUserPlugins(
+                        pushSucceeded = pushSucceeded,
+                        hasPulledUserPlugins = pulled.userPlugins != null,
+                        awaitPendingWrites = { pluginWriteQueue.awaitIdle() },
+                        pendingUserPluginIds = { records.pendingUserPluginIds() },
+                        effectiveUserPlugins = { records.effectiveUserPlugins() },
+                    )
+                    if (safePlugins != null) {
+                        onUserPluginsPulled?.invoke(safePlugins)
                     }
                     pulled.pluginRecords?.let { onPluginRecordsPulled?.invoke(it) }
                 } catch (e: CancellationException) {
@@ -357,6 +390,7 @@ class AppSync private constructor(context: Context) {
     }
     /** Mutations and service telemetry preserve reliable pending uploads without a full pull. */
     suspend fun pushPendingRecords() = withTimeout(20_000) { sessionLock.withLock {
+        pluginWriteQueue.awaitIdle()
         if (ConnectionStore.state.value.config == null) return@withLock
         if (records.pending().isEmpty()) return@withLock
         ensureSession()

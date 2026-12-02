@@ -1,5 +1,13 @@
 package com.oriva.design
 
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.filled.CloudOff
@@ -24,9 +32,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import com.oriva.app.security.canRequestPluginPermission
 import com.oriva.app.security.grantedPluginPermissions
-import com.oriva.app.security.permissionKind
 import com.oriva.app.security.requestPluginPermission
 import com.oriva.plugin.PluginContribution
 import com.oriva.plugin.PluginManifest
@@ -148,24 +156,49 @@ class PluginPermissionPrompt(private val readGranted: () -> Set<PluginCapability
     }
 }
 
-/** A user may cancel before special-access settings; grants are checked again at confirmation. */
+/** Launches runtime permission dialog first for standard permissions or opens system settings directly without an extra confirmation dialog. */
 @Composable
 fun rememberPluginPermissionPrompt(): PluginPermissionPrompt {
     val context = LocalContext.current
+    val activity = remember(context) { context.feedbackActivity() }
     val prompt = remember(context) { PluginPermissionPrompt { grantedPluginPermissions(context) } }
-    val granted = rememberPermissionPresentation().granted
-    prompt.pending?.let { (manifest, request) ->
-        if (request.capabilityId !in granted) AlertDialog(
-            onDismissRequest = prompt::dismiss,
-            title = { Text(request.capabilityId.permissionKind()?.title ?: "授权说明") },
-            text = { Text("${request.reason}\n\n将打开系统设置。可以取消或返回；未授权时计划仍可继续执行。") },
-            confirmButton = { TextButton(onClick = {
-                prompt.confirm { currentManifest, currentRequest -> requestPluginPermission(context, currentManifest, currentRequest) }
-            }) { Text("前往系统设置") } },
-            dismissButton = { TextButton(onClick = prompt::dismiss) { Text("取消") } },
-        )
-        else LaunchedEffect(request) { prompt.dismiss() }
+    var activeRuntime by remember { mutableStateOf<Pair<PluginManifest, PluginContribution.CapabilityRequest>?>(null) }
+    val runtimeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+        val current = activeRuntime ?: return@rememberLauncherForActivityResult
+        activeRuntime = null
+        val denied = results.filterValues { !it }.keys
+        val canAskAgain = denied.any { activity?.shouldShowRequestPermissionRationale(it) == true }
+        if (shouldOpenSettingsAfterRuntimeDenial(denied.isEmpty(), denied, canAskAgain)) {
+            requestPluginPermission(context, current.first, current.second)
+        }
+    }
+    LaunchedEffect(prompt.pending) {
+        prompt.pending ?: return@LaunchedEffect
+        prompt.confirm { currentManifest, currentRequest ->
+            val runtimePermission = when (currentRequest.capabilityId) {
+                PluginCapability.LOCATION -> Manifest.permission.ACCESS_COARSE_LOCATION
+                PluginCapability.NOTIFICATIONS -> if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null
+                else -> null
+            }
+            if (runtimePermission != null &&
+                ContextCompat.checkSelfPermission(context, runtimePermission) != PackageManager.PERMISSION_GRANTED
+            ) {
+                activeRuntime = currentManifest to currentRequest
+                runCatching { runtimeLauncher.launch(arrayOf(runtimePermission)) }.onFailure {
+                    activeRuntime = null
+                    requestPluginPermission(context, currentManifest, currentRequest)
+                }
+            } else {
+                requestPluginPermission(context, currentManifest, currentRequest)
+            }
+        }
     }
     return prompt
+}
+
+private tailrec fun Context.feedbackActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> if (baseContext === this) null else baseContext.feedbackActivity()
+    else -> null
 }
 

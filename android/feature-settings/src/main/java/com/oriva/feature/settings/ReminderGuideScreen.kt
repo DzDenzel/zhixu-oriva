@@ -9,7 +9,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.material3.AlertDialog
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -83,8 +82,6 @@ fun ReminderGuideScreen(
     var readiness by remember { mutableStateOf<ReminderReadiness?>(null) }
     var calendarBusy by remember { mutableStateOf(false) }
     var calendarNote by remember { mutableStateOf<String?>(null) }
-    var pendingSystemGuide by remember { mutableStateOf<Triple<String, String, Intent>?>(null) }
-    val requestPrefs = remember(context) { context.getSharedPreferences("capability_requests", Context.MODE_PRIVATE) }
     fun refresh() { scope.launch { readiness = load() } }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) refresh() }
@@ -104,15 +101,38 @@ fun ReminderGuideScreen(
             } finally { calendarBusy = false; readiness = load() }
         }
     }
-    val calendarPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-        if (result.values.all { it }) applyCalendar(true) else calendarNote = "未允许日历权限，日历兜底保持关闭；可再次点击或前往应用设置开启"
-    }
-    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
-        refresh()
-    }
     fun launchSettingsIntent(intent: Intent) {
         runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             .onFailure { runCatching { context.startActivity(com.oriva.app.security.PermissionIntent.appDetails(context).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+    }
+    val calendarPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        if (result.values.all { it }) {
+            applyCalendar(true)
+        } else {
+            val denied = result.filterValues { !it }.keys
+            val canAskAgain = denied.any { activity?.shouldShowRequestPermissionRationale(it) == true }
+            if (!canAskAgain && denied.isNotEmpty()) {
+                calendarNote = "日历权限已被系统拒绝，请在应用权限设置中开启日历读写"
+                launchSettingsIntent(com.oriva.app.security.PermissionIntent.appDetails(context))
+            } else {
+                calendarNote = "未允许日历权限，日历兜底保持关闭；可再次点击允许"
+            }
+        }
+    }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted && Build.VERSION.SDK_INT >= 33 &&
+            activity?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) != true &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            launchSettingsIntent(
+                com.oriva.app.security.PermissionIntent.forKind(
+                    context,
+                    com.oriva.app.security.PermissionKind.NOTIFICATIONS,
+                ),
+            )
+        } else {
+            refresh()
+        }
     }
     fun requestCalendar(on: Boolean) {
         if (!on) return applyCalendar(false)
@@ -121,20 +141,9 @@ fun ReminderGuideScreen(
             applyCalendar(true)
             return
         }
-        val askedBefore = requestPrefs.getBoolean("CALENDAR_FALLBACK", false)
-        val canAskAgain = needed.any { activity?.shouldShowRequestPermissionRationale(it) == true }
-        if (!askedBefore || canAskAgain) {
-            requestPrefs.edit().putBoolean("CALENDAR_FALLBACK", true).apply()
-            calendarPermission.launch(needed)
-        } else {
-            pendingSystemGuide = Triple(
-                "需要日历权限",
-                "此前已选择不再弹窗，将打开系统应用权限页以允许日历读写，开启后系统日历可协助兜底提醒。",
-                com.oriva.app.security.PermissionIntent.appDetails(context),
-            )
-        }
+        calendarPermission.launch(needed)
     }
-    fun open(key: ReadinessKey, title: String, hint: String, intent: Intent?) {
+    fun open(key: ReadinessKey, intent: Intent?) {
         if (key == ReadinessKey.PUNCTUAL_START) {
             onOpenPermissions()
             return
@@ -142,31 +151,11 @@ fun ReminderGuideScreen(
         if (key == ReadinessKey.NOTIFICATIONS && Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            val askedBefore = requestPrefs.getBoolean(com.oriva.app.security.Capability.NOTIFICATIONS.name, false)
-            val canAskAgain = activity?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true
-            if (!askedBefore || canAskAgain) {
-                requestPrefs.edit().putBoolean(com.oriva.app.security.Capability.NOTIFICATIONS.name, true).apply()
-                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                return
-            }
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
         }
         intent ?: return
-        pendingSystemGuide = Triple(title, "此项属于系统或厂商专项提醒设置（$hint），将前往系统设置页面调整；随时可返回。", intent)
-    }
-
-    pendingSystemGuide?.let { (title, message, intent) ->
-        AlertDialog(
-            onDismissRequest = { pendingSystemGuide = null },
-            title = { Text(title) },
-            text = { Text(message) },
-            confirmButton = {
-                TextButton(onClick = {
-                    pendingSystemGuide = null
-                    launchSettingsIntent(intent)
-                }) { Text("前往系统设置") }
-            },
-            dismissButton = { TextButton(onClick = { pendingSystemGuide = null }) { Text("暂不") } },
-        )
+        launchSettingsIntent(intent)
     }
 
     Scaffold(
@@ -209,12 +198,12 @@ fun ReminderGuideScreen(
                         val action = when (row.state) { ReadinessState.OFF -> "去开启"; ReadinessState.UNKNOWN -> "去查看"; ReadinessState.ON -> null }
                         SettingsItem(
                             title = row.title, detail = row.hint,
-                            onClick = action?.let { { open(row.key, row.title, row.hint, intents[row.key]) } },
+                            onClick = action?.let { { open(row.key, intents[row.key]) } },
                             trailing = {
                                 if (action == null) SettingsStateTag(readinessStateLabel(row.state), true)
                                 else Column(horizontalAlignment = androidx.compose.ui.Alignment.End) {
                                     SettingsStateTag(readinessStateLabel(row.state), false)
-                                    TextButton(onClick = { open(row.key, row.title, row.hint, intents[row.key]) }, modifier = Modifier.heightIn(min = 48.dp)) { Text(action) }
+                                    TextButton(onClick = { open(row.key, intents[row.key]) }, modifier = Modifier.heightIn(min = 48.dp)) { Text(action) }
                                 }
                             },
                         )

@@ -84,7 +84,6 @@ fun PermissionSettingsScreen(
     var reminderCanAlert by remember { mutableStateOf(PlanReminderChannel.canAlert(context)) }
     var locationRequested by remember { mutableStateOf(hasRequestedLocation()) }
     var locationRationale by remember { mutableStateOf(activity?.shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_COARSE_LOCATION) == true) }
-    var pendingPermission by remember { mutableStateOf<PermissionKind?>(null) }
     // 已开启的权限也能点：说明用途，并可前往系统设置查看或关闭（v4.1）。
     var grantedPermission by remember { mutableStateOf<PermissionKind?>(null) }
     val scope = rememberCoroutineScope()
@@ -145,18 +144,6 @@ fun PermissionSettingsScreen(
         requestedBefore = locationRequested,
         shouldShowRationale = locationRationale,
     )
-
-    pendingPermission?.let { kind -> AlertDialog(
-        onDismissRequest = { pendingPermission = null },
-        title = { Text(kind.title) },
-        text = { Text("${kind.consequence}。此项属于系统专项权限（Android 不提供应用内弹窗），将打开系统设置页面手动开启；未开启仍可继续使用。") },
-        confirmButton = { TextButton(onClick = {
-            pendingPermission = null
-            states = readStates()
-            if (states[kind] != true) PermissionIntent.open(context, kind)
-        }) { Text("前往系统设置") } },
-        dismissButton = { TextButton(onClick = { pendingPermission = null }) { Text("暂不") } },
-    ) }
 
     grantedPermission?.let { kind -> AlertDialog(
         onDismissRequest = { grantedPermission = null },
@@ -232,7 +219,7 @@ fun PermissionSettingsScreen(
                                             locationRationale = activity?.shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_COARSE_LOCATION) == true
                                         }
                                     }
-                                    else -> pendingPermission = kind
+                                    else -> PermissionIntent.open(context, kind)
                                 }
                             },
                             trailing = {

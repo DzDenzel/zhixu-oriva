@@ -16,11 +16,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import com.oriva.design.InkCalendarPickerDialog
 import com.oriva.design.InkFullScreenPage
 import com.oriva.design.PresentationCard
 import com.oriva.design.SettingSwitch
 import com.oriva.design.PickerField
-import com.oriva.design.PlanDatePicker
 import com.oriva.design.PlanTimePicker
 import com.oriva.design.ChoiceChips
 import com.oriva.design.inkFormField
@@ -141,14 +141,18 @@ fun ScheduleEditorSheet(
     var title by remember(current?.id, draft) { mutableStateOf(current?.title ?: draft?.title.orEmpty()) }
     // An unresolved assistant date is intentionally blank, not silently replaced with today.
     val initialDate = current?.startDate ?: if (draft != null) draft.startDate.orEmpty() else today
-    var startDate by remember(current?.id, draft) { mutableStateOf(initialDate) }
-    var endDate by remember(current?.id, draft) { mutableStateOf(current?.endDate ?: draft?.endDate ?: initialDate) }
+    val initialEndDate = current?.endDate ?: draft?.endDate ?: initialDate
+    var dateRange by remember(current?.id, draft) {
+        mutableStateOf(ScheduleDateRange.initial(initialDate, initialEndDate))
+    }
+    val startDate = dateRange.startDate
+    val endDate = dateRange.endDate
     var editDraft by remember(current?.id, draft) { mutableStateOf(ScheduleEditDraft.fromSnapshot(current, draft)) }
     val startTime = editDraft.startTime
     val endTime = editDraft.endTime
     val reminder = editDraft.reminder
     val repeatType = editDraft.repeatType
-    var allDay by remember(current?.id, draft) { mutableStateOf(current?.allDay ?: draft?.allDay ?: false) }
+    var allDay by remember(current?.id, draft) { mutableStateOf(initialScheduleAllDay(current, draft)) }
     var location by remember(current?.id) { mutableStateOf(current?.location.orEmpty()) }
     var selectedPlace by remember(current?.id) { mutableStateOf(current?.let { row ->
         if (row.locationLat != null && row.locationLon != null && com.oriva.app.api.validCoordinates(row.locationLat,row.locationLon))
@@ -157,13 +161,21 @@ fun ScheduleEditorSheet(
     var note by remember(current?.id) { mutableStateOf(current?.note.orEmpty()) }
     var linkedPlanId by remember(current?.id) { mutableStateOf(current?.linkedPlanId) }
     val repeatOptions = remember { listOf(RepeatOption("单次", null), RepeatOption("每天", "daily"), RepeatOption("每周", "weekly"), RepeatOption("每月", "monthly"), RepeatOption("每年", "yearly")) }
-    var dateField by remember { mutableStateOf<String?>(null) }
+    var showDatePicker by remember { mutableStateOf(false) }
     var timeField by remember { mutableStateOf<String?>(null) }
-    dateField?.let { field ->
-        PlanDatePicker(if (field == "start") "开始日期" else "结束日期",
-            if (field == "start") startDate else endDate,
-            onConfirm = { if (field == "start") startDate = it else endDate = it; dateField = null },
-            onDismiss = { dateField = null })
+    if (showDatePicker) {
+        InkCalendarPickerDialog(
+            title = if (dateRange.multiDay) "选择起止日期" else "选择日程日期",
+            initialStartDate = startDate,
+            initialEndDate = endDate,
+            allowRange = true,
+            initialRangeMode = dateRange.multiDay,
+            onConfirmRange = { nextStart, nextEnd ->
+                dateRange = dateRange.withRange(nextStart, nextEnd)
+                showDatePicker = false
+            },
+            onDismiss = { showDatePicker = false },
+        )
     }
     timeField?.let { field ->
         val value = if (field == "start") startTime else endTime
@@ -247,17 +259,36 @@ fun ScheduleEditorSheet(
                     Text("时刻尚未确定，请选择开始与结束时间，或选择全天。", color = MaterialTheme.colorScheme.error)
                 }
                 ScheduleSection("日期", Modifier.inkFormField(targets, ScheduleField.DATE, cornerRadius = 18.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        PickerField("开始", startDate, Modifier.weight(1f)) { dateField = "start" }
-                        PickerField("结束", endDate, Modifier.weight(1f)) { dateField = "end" }
+                    ChoiceChips(
+                        options = listOf(false to "单日", true to "跨天"),
+                        selected = dateRange.multiDay,
+                        onSelect = { dateRange = dateRange.setMultiDayMode(it) },
+                    )
+                    if (!dateRange.multiDay) {
+                        val lunarDisplay = com.oriva.design.ChineseCalendarInfo.fromIsoDate(startDate)
+                        val valueText = if (lunarDisplay != null) {
+                            "${lunarDisplay.isoDate} · ${lunarDisplay.lunarMonthName}${lunarDisplay.lunarDayName}"
+                        } else {
+                            startDate.ifBlank { "请选择日期" }
+                        }
+                        PickerField("日期", valueText, Modifier.fillMaxWidth()) { showDatePicker = true }
+                    } else {
+                        val spanLabel = com.oriva.design.ChineseCalendarInfo.daysInclusive(startDate, endDate)
+                            ?.let { " · 共 $it 天" }
+                            .orEmpty()
+                        val valueText = if (startDate.isNotBlank() && endDate.isNotBlank()) {
+                            "$startDate 至 $endDate"
+                        } else {
+                            "请选择起止日期"
+                        }
+                        PickerField("日期范围$spanLabel", valueText, Modifier.fillMaxWidth()) { showDatePicker = true }
                     }
-                    // 结束早于开始：随时提示（不必等点保存）
                     if (validStartDate != null && validEndDate != null && endDate < startDate) {
                         Text("结束日期不能早于开始日期", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                     } else shownIssues.messageFor(ScheduleField.DATE)?.let {
                         Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                     }
-                    SettingSwitch("全天", "不设具体时刻，整天显示在日程里", allDay) { allDay = it }
+                    SettingSwitch("全天", "全天日程（仅按日期，无需设置开始/结束时间）", allDay) { allDay = it }
                 }
                 if (!allDay) ScheduleSection("时间", Modifier.inkFormField(targets, ScheduleField.TIME, cornerRadius = 18.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {

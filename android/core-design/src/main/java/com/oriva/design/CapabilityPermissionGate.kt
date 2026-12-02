@@ -39,31 +39,38 @@ fun rememberCapabilityPermissionGate(): CapabilityPermissionGate {
     val context = LocalContext.current
     val activity = remember(context) { context.permissionActivity() }
     val gate = remember(context.applicationContext) { CapabilityPermissionGate(CapabilityAccess(context)) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { gate.waitingRuntime?.let(gate::complete) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+        val capability = gate.waitingRuntime ?: return@rememberLauncherForActivityResult
+        gate.access.refresh()
+        val denied = results.filterValues { !it }.keys
+        val canAskAgain = denied.any { activity?.shouldShowRequestPermissionRationale(it) == true }
+        if (shouldOpenSettingsAfterRuntimeDenial(gate.access.check(capability), denied, canAskAgain)) {
+            gate.waitingRuntime = null
+            gate.waitingSettings = capability
+            runCatching { context.startActivity(gate.access.request(capability).settingsIntent) }
+                .onFailure { gate.complete(capability) }
+        } else {
+            gate.complete(capability)
+        }
+    }
     DisposableEffect(gate) {
         val observation = gate.access.observe { gate.waitingSettings?.let(gate::complete) }
         onDispose { observation.close() }
     }
     gate.pending?.let { capability ->
-        fun decline() { val result = gate.callback; gate.pending = null; gate.callback = {}; result(false) }
         val request = gate.access.request(capability)
         val missingRuntime = request.runtimePermissions.filter { context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        val preferences = context.getSharedPreferences("capability_requests", Context.MODE_PRIVATE)
-        val asked = preferences.getBoolean(capability.name, false)
-        val canAskAgain = missingRuntime.any { activity?.shouldShowRequestPermissionRationale(it) == true }
-        if (capabilityRequestRoute(missingRuntime.isNotEmpty(), asked, canAskAgain) == CapabilityRequestRoute.SYSTEM_DIALOG) {
-            // Trigger once after composition; no app panel precedes Android's runtime permission UI.
-            LaunchedEffect(capability) {
-                gate.pending = null
-                preferences.edit().putBoolean(capability.name, true).apply()
+        val route = capabilityRequestRoute(missingRuntime.isNotEmpty())
+        LaunchedEffect(capability, route) {
+            gate.pending = null
+            if (route == CapabilityRequestRoute.SYSTEM_DIALOG) {
                 gate.waitingRuntime = capability
                 runCatching { launcher.launch(missingRuntime.toTypedArray()) }.onFailure { gate.complete(capability) }
+            } else {
+                gate.waitingSettings = capability
+                runCatching { context.startActivity(request.settingsIntent) }.onFailure { gate.complete(capability) }
             }
-        } else CapabilityPermissionSheet(capability, onOpen = {
-            gate.pending = null
-            gate.waitingSettings = capability
-            runCatching { context.startActivity(gate.access.request(capability).settingsIntent) }.onFailure { gate.complete(capability) }
-        }, onLater = ::decline)
+        }
     }
     if (gate.saveMissing.isNotEmpty()) CapabilitySaveCheckDialog(gate.saveMissing,
         onSaveAnyway = { val save = gate.saveAction; gate.saveMissing = emptySet(); gate.saveAction = {}; save() },

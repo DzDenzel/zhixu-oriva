@@ -102,4 +102,37 @@ class ScheduleEditDraftTest {
         val request = ScheduleEditDraft.fromSnapshot(saved()).rename()
         assertEquals("Europe/Paris", request.tzId); assertEquals("  ", request.location)
     }
+
+    @Test fun scheduleDateRangeAdvancesEndDateWhenStartMovesPastItAndCollapsesToSingleDay() {
+        val initial = ScheduleDateRange.initial("2026-12-02", "2026-12-02")
+        assertFalse(initial.multiDay)
+
+        val multi = initial.setMultiDayMode(true).withRange("2026-12-02", "2026-12-05")
+        assertTrue(multi.multiDay)
+        assertEquals("2026-12-02", multi.startDate)
+        assertEquals("2026-12-05", multi.endDate)
+
+        // Adjusting startDate past old endDate automatically pushes endDate forward.
+        val shifted = multi.withStartDate("2026-12-08")
+        assertEquals("2026-12-08", shifted.startDate)
+        assertEquals("2026-12-08", shifted.endDate)
+
+        // Switching back to single-day snaps endDate to startDate.
+        val single = multi.setMultiDayMode(false)
+        assertFalse(single.multiDay)
+        assertEquals("2026-12-02", single.startDate)
+        assertEquals("2026-12-02", single.endDate)
+    }
+
+    @Test fun assistantAllDayDraftDefaultsToAllDayAndClearsTimesOnSave() {
+        val assistant = AssistantScheduleDraft("生日纪念", "2026-12-05", allDay = true)
+        val allDay = initialScheduleAllDay(null, assistant)
+        assertTrue(allDay)
+        val draft = ScheduleEditDraft.fromSnapshot(null, assistant)
+        assertTrue(draft.timesValid(allDay))
+        val request = draft.request("生日纪念", "2026-12-05", "2026-12-05", allDay, "", "", null, "Asia/Shanghai")
+        assertTrue(request.allDay)
+        assertNull(request.startTime)
+        assertNull(request.endTime)
+    }
 }

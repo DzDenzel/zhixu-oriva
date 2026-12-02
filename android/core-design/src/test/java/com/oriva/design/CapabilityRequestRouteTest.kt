@@ -1,20 +1,58 @@
 package com.oriva.design
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CapabilityRequestRouteTest {
-    @Test fun firstRequestDoesNotNeedAnAppExplanationBeforeTheSystemDialog() {
-        assertEquals(CapabilityRequestRoute.SYSTEM_DIALOG, capabilityRequestRoute(true, false, false))
+    @Test fun standardRuntimePermissionsAlwaysLaunchSystemDialogFirstRegardlessOfHistory() {
+        for (asked in listOf(false, true)) for (canAskAgain in listOf(false, true)) {
+            assertEquals(
+                CapabilityRequestRoute.SYSTEM_DIALOG,
+                capabilityRequestRoute(
+                    hasMissingRuntimePermission = true,
+                    requestedBefore = asked,
+                    canAskAgain = canAskAgain,
+                ),
+            )
+        }
     }
-    @Test fun oneDenialStillUsesTheSystemWhenItAllowsAnotherRequest() {
-        assertEquals(CapabilityRequestRoute.SYSTEM_DIALOG, capabilityRequestRoute(true, true, true))
+
+    @Test fun specialPermissionsGoDirectlyToSystemSettingsWithoutIntermediateDialog() {
+        for (asked in listOf(false, true)) for (canAskAgain in listOf(false, true)) {
+            assertEquals(
+                CapabilityRequestRoute.SYSTEM_SETTINGS,
+                capabilityRequestRoute(
+                    hasMissingRuntimePermission = false,
+                    requestedBefore = asked,
+                    canAskAgain = canAskAgain,
+                ),
+            )
+        }
     }
-    @Test fun permanentDenialRequiresTheSettingsExplanation() {
-        assertEquals(CapabilityRequestRoute.SETTINGS_EXPLANATION, capabilityRequestRoute(true, true, false))
-    }
-    @Test fun specialPermissionsAndGrantedLocationWithDisabledSystemSwitchUseSettings() {
-        for (asked in listOf(false, true)) for (again in listOf(false, true))
-            assertEquals(CapabilityRequestRoute.SETTINGS_EXPLANATION, capabilityRequestRoute(false, asked, again))
+
+    @Test fun permanentDenialAfterSystemCallbackRoutesToSettings() {
+        assertTrue(
+            shouldOpenSettingsAfterRuntimeDenial(
+                grantedAfter = false,
+                deniedPermissions = listOf("android.permission.ACCESS_COARSE_LOCATION"),
+                anyShouldShowRationale = false,
+            ),
+        )
+        assertFalse(
+            shouldOpenSettingsAfterRuntimeDenial(
+                grantedAfter = false,
+                deniedPermissions = listOf("android.permission.ACCESS_COARSE_LOCATION"),
+                anyShouldShowRationale = true,
+            ),
+        )
+        assertFalse(
+            shouldOpenSettingsAfterRuntimeDenial(
+                grantedAfter = true,
+                deniedPermissions = emptyList(),
+                anyShouldShowRationale = false,
+            ),
+        )
     }
 }

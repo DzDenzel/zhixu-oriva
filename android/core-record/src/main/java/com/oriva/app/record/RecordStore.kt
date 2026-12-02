@@ -1180,6 +1180,15 @@ class RecordStore(private val database: OrivaDatabase, private val historyScope:
 
     suspend fun effectiveUserPlugins(): List<UserPluginEntity> = scopedTransaction { userPluginDao.all() }
 
+    suspend fun pendingUserPluginIds(): Set<String> = scopedTransaction {
+        pendingDao.all()
+            .filter { it.type == "user_plugin_upsert" }
+            .mapNotNull { row ->
+                runCatching { Json.decodeFromString<UserPluginPendingUpsert>(row.payload.orEmpty()).item.pluginId }.getOrNull()
+            }
+            .toSet()
+    }
+
     suspend fun saveUserPlugin(
         pluginId: String,
         pluginVersion: String,

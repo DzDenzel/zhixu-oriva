@@ -728,17 +728,23 @@ private fun WeekIndicator(todayKey: String, selectedKey: String, plans: List<Pla
         (0..6).map { dayIndex ->
             val day = (start.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, dayIndex) }
             val key = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(day.time)
+            val lunar = com.oriva.design.ChineseCalendarInfo.fromIsoDate(key)
             WeekIndicatorDay(
                 label = listOf("一", "二", "三", "四", "五", "六", "日")[dayIndex],
                 dayOfMonth = day.get(Calendar.DAY_OF_MONTH),
                 dateKey = key,
                 count = todayListEntries(todayTimeline(key, plans, schedules, if (key == todayKey) nowMinutes else 0)).size,
+                lunarSubLabel = lunar?.primarySubLabel.orEmpty(),
+                lunarHighlight = lunar?.let {
+                    it.traditionalFestival != null || it.solarTerm != null || it.holidayBadge == com.oriva.design.HolidayBadge.REST
+                } == true,
+                lunarSpoken = lunar?.let { "${it.lunarMonthName}${it.lunarDayName}" }.orEmpty(),
             )
         }
     }
     val accent = InkTone.vermilion
     // v4.3（审查 U7f）：七格等分整行，并向两侧各借 14dp 页边距——日期格的可点区域在 360dp 屏上 ≥ 48dp
-    //（320dp 窄屏约 43dp，为七格同排的上限）；每格高度 ≥ 56dp。
+    //（320dp 窄屏约 43dp，为七格同排的上限）；每格高度 ≥ 68dp（含极轻农历/节气/假日副标）。
     Row(Modifier.fillMaxWidth().padding(top = 14.dp).inkReveal(1, introKey = TODAY_INTRO, introLeadMs = com.oriva.design.TODAY_INTRO_LEAD_MS).layout { measurable, constraints ->
             val extra = 14.dp.roundToPx()
             val width = constraints.maxWidth + extra * 2
@@ -751,10 +757,12 @@ private fun WeekIndicator(todayKey: String, selectedKey: String, plans: List<Pla
             val bg by animateColorAsState(if (selected) InkTone.inverse else androidx.compose.ui.graphics.Color.Transparent,
                 tween(240, easing = Ink.Easing), label = "week-day")
             Column(
-                Modifier.weight(1f).heightIn(min = 56.dp).clip(RoundedCornerShape(20.dp))
+                Modifier.weight(1f).heightIn(min = 68.dp).clip(RoundedCornerShape(20.dp))
                     .clickable(onClickLabel = "查看这一天") { onSelect(day.dateKey) }
                     .semantics(mergeDescendants = true) {
-                        contentDescription = "周${day.label} ${day.dayOfMonth} 日" + (if (isToday) "，今天" else "") +
+                        contentDescription = "周${day.label} ${day.dayOfMonth} 日" +
+                            (if (day.lunarSpoken.isNotEmpty()) "，${day.lunarSpoken}" else "") +
+                            (if (isToday) "，今天" else "") +
                             (if (day.count > 0) "，${day.count} 项安排" else "，无安排")
                         this.selected = day.dateKey == selectedKey
                     }
@@ -762,12 +770,25 @@ private fun WeekIndicator(todayKey: String, selectedKey: String, plans: List<Pla
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(day.label, style = InkText.caption.copy(fontSize = 11.sp), color = if (isToday) accent else InkTone.soft)
-                Box(Modifier.padding(top = 4.dp).size(32.dp).clip(androidx.compose.foundation.shape.CircleShape).background(bg),
+                Box(Modifier.padding(top = 3.dp).size(32.dp).clip(androidx.compose.foundation.shape.CircleShape).background(bg),
                     contentAlignment = Alignment.Center) {
                     Text("${day.dayOfMonth}", fontFamily = InkTone.display, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
                         color = when { selected -> InkTone.onInverse; isToday -> accent; else -> InkTone.text })
                 }
-                Box(Modifier.padding(top = 4.dp).size(4.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                if (day.lunarSubLabel.isNotEmpty()) {
+                    com.oriva.design.FitText(
+                        day.lunarSubLabel,
+                        InkText.caption.copy(
+                            fontSize = 9.sp,
+                            lineHeight = 11.sp,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        ),
+                        color = if (day.lunarHighlight) accent.copy(alpha = 0.88f) else InkTone.faint,
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp, start = 1.dp, end = 1.dp),
+                        minSize = 7.sp,
+                    )
+                }
+                Box(Modifier.padding(top = 2.dp).size(4.dp).clip(androidx.compose.foundation.shape.CircleShape)
                     .background(if (day.count > 0) InkTone.faint else androidx.compose.ui.graphics.Color.Transparent))
             }
         }
@@ -779,6 +800,9 @@ private data class WeekIndicatorDay(
     val dayOfMonth: Int,
     val dateKey: String,
     val count: Int,
+    val lunarSubLabel: String,
+    val lunarHighlight: Boolean,
+    val lunarSpoken: String,
 )
 
 @Composable
