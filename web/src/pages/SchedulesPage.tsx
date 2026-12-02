@@ -3,6 +3,7 @@ import { DeleteDialog } from '../components/Dialog';
 import type { ApiClient } from '../api/client';
 import { ApiError, StaleSessionError } from '../api/client';
 import { ConflictModal, type ConflictFieldRow } from '../components/ConflictModal';
+import { InkDatePicker } from '../components/InkDatePicker';
 import type { PlanItem, ScheduleItem } from '../types';
 import { buildSchedulesIcs, triggerTextDownload } from '../utils/export';
 import { formatScheduleRepeat, formatTimeShort, todayIsoDate } from '../utils/format';
@@ -10,7 +11,9 @@ import {
   buildScheduleUpsertPayload,
   emptyScheduleForm,
   scheduleFormFromItem,
+  withScheduleDateRange,
   withScheduleField,
+  withScheduleSingleDate,
   type ScheduleFormState,
   type ScheduleRepeatMode,
 } from '../utils/payloads';
@@ -39,9 +42,20 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
   const [errorText, setErrorText] = useState<string | null>(null);
 
   const [editing, setEditing] = useState<ScheduleFormState | null>(null);
+  const [dateSpanMode, setDateSpanMode] = useState<'single' | 'multi'>('single');
   const [pendingDelete, setPendingDelete] = useState<ScheduleItem | null>(null);
   const [saving, setSaving] = useState(false);
   const [conflictServer, setConflictServer] = useState<ScheduleItem | null>(null);
+
+  function openNewSchedule() {
+    setEditing(emptyScheduleForm());
+    setDateSpanMode('single');
+  }
+
+  function openEditSchedule(item: ScheduleItem) {
+    setEditing(scheduleFormFromItem(item));
+    setDateSpanMode(item.endDate > item.startDate ? 'multi' : 'single');
+  }
 
   async function loadAll() {
     const gen = api.getSessionGeneration();
@@ -192,7 +206,9 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
           { label: '标题', draftValue: editing.title, serverValue: conflictServer.title },
           {
             label: '日期',
-            draftValue: `${editing.startDate} ~ ${editing.endDate}`,
+            draftValue: editing.dirtyFields.has('startDate') || editing.dirtyFields.has('endDate')
+              ? `${editing.startDate} ~ ${editing.endDate}`
+              : '（未修改，将保留最新日期）',
             serverValue: `${conflictServer.startDate} ~ ${conflictServer.endDate}`,
           },
           {
@@ -233,7 +249,7 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
           <button
             type="button"
             class="btn btn-vermilion"
-            onClick={() => setEditing(emptyScheduleForm())}
+            onClick={openNewSchedule}
           >
             + 新建日程
           </button>
@@ -267,14 +283,18 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
               <div class="paper-card empty-state stack-sm">
                 <p>暂无未结束的日程。</p>
                 {schedules.length === 0 && <button type="button" class="btn btn-sm"
-                  onClick={() => setEditing(emptyScheduleForm())}>新建第一条日程</button>}
+                  onClick={openNewSchedule}>新建第一条日程</button>}
               </div>
             ) : (
               <div class="ledger-list">
                 {upcoming.map((item) => (
                   <article key={item.id} class="ledger-item">
                     <div class="ledger-time hue-amber">
-                      <div>{item.startDate}</div>
+                      <div>
+                        {item.startDate === item.endDate
+                          ? item.startDate
+                          : `${item.startDate} ~ ${item.endDate}`}
+                      </div>
                       <div class="faint">
                         {item.allDay
                           ? '全天'
@@ -305,7 +325,7 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
                       <button
                         type="button"
                         class="btn btn-sm"
-                        onClick={() => setEditing(scheduleFormFromItem(item))}
+                        onClick={() => openEditSchedule(item)}
                       >
                         编辑
                       </button>
@@ -340,7 +360,11 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
                 <div class="ledger-list">
                   {past.map((item) => (
                     <article key={item.id} class="ledger-item is-paused">
-                      <div class="ledger-time muted">{item.startDate}</div>
+                      <div class="ledger-time muted">
+                        {item.startDate === item.endDate
+                          ? item.startDate
+                          : `${item.startDate} ~ ${item.endDate}`}
+                      </div>
                       <div class="ledger-body">
                         <h3 class="ledger-title">{item.title}</h3>
                         <div class="ledger-meta">
@@ -351,7 +375,7 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
                         <button
                           type="button"
                           class="btn btn-sm"
-                          onClick={() => setEditing(scheduleFormFromItem(item))}
+                          onClick={() => openEditSchedule(item)}
                         >
                           查看/编辑
                         </button>
@@ -412,61 +436,89 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
                 />
               </label>
 
-              <div class="grid-2">
-                <label class="field">
-                  <span class="field-label">开始日期 *</span>
-                  <input
-                    type="date"
-                    class="input"
-                    required
+              <div class="schedule-date-section stack-sm">
+                <div class="row-between">
+                  <span class="field-label">日程日期 *</span>
+                  <div class="segmented" role="tablist" aria-label="日程天数模式">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={dateSpanMode === 'single'}
+                      class={`segmented-btn${dateSpanMode === 'single' ? ' is-active' : ''}`}
+                      onClick={() => {
+                        setDateSpanMode('single');
+                        setEditing(withScheduleSingleDate(editing, editing.startDate));
+                      }}
+                    >
+                      单日
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={dateSpanMode === 'multi'}
+                      class={`segmented-btn${dateSpanMode === 'multi' ? ' is-active' : ''}`}
+                      onClick={() => setDateSpanMode('multi')}
+                    >
+                      多日跨天
+                    </button>
+                  </div>
+                </div>
+
+                {dateSpanMode === 'single' ? (
+                  <InkDatePicker
+                    mode="single"
+                    id="schedule-single-date"
+                    ariaLabel="选择日程日期"
+                    presentation="inline"
                     value={editing.startDate}
-                    onInput={(evt) => {
-                      const val = (evt.currentTarget as HTMLInputElement).value;
-                      let next = withScheduleField(editing, 'startDate', val, 'startDate');
-                      if (next.endDate < val) {
-                        next = withScheduleField(next, 'endDate', val, 'endDate');
-                      }
-                      setEditing(next);
-                    }}
+                    onChange={(picked) => setEditing(withScheduleSingleDate(editing, picked))}
                   />
-                </label>
-                <label class="field">
-                  <span class="field-label">结束日期 *</span>
+                ) : (
+                  <InkDatePicker
+                    mode="range"
+                    id="schedule-range-date"
+                    ariaLabel="选择日程起止日期范围"
+                    presentation="inline"
+                    startDate={editing.startDate}
+                    endDate={editing.endDate}
+                    onRangeChange={(start, end) =>
+                      setEditing(withScheduleDateRange(editing, start, end))
+                    }
+                  />
+                )}
+              </div>
+
+              <label class={`schedule-allday-toggle${editing.allDay ? ' is-allday' : ''}`}>
+                <span class="schedule-allday-main">
                   <input
-                    type="date"
-                    class="input"
-                    required
-                    value={editing.endDate}
-                    onInput={(evt) =>
+                    type="checkbox"
+                    name="scheduleAllDay"
+                    checked={editing.allDay}
+                    onChange={(evt) =>
                       setEditing(
                         withScheduleField(
                           editing,
-                          'endDate',
-                          (evt.currentTarget as HTMLInputElement).value,
-                          'endDate',
+                          'allDay',
+                          (evt.currentTarget as HTMLInputElement).checked,
+                          'allDay',
                         ),
                       )
                     }
                   />
-                </label>
-              </div>
-
-              <label class="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={editing.allDay}
-                  onChange={(evt) =>
-                    setEditing(
-                      withScheduleField(
-                        editing,
-                        'allDay',
-                        (evt.currentTarget as HTMLInputElement).checked,
-                        'allDay',
-                      ),
-                    )
-                  }
-                />
-                <span>全天日程</span>
+                  <span>
+                    <span class="schedule-allday-title">
+                      全天日程（仅按日期，无需设置开始/结束时间）
+                    </span>
+                    <span class="schedule-allday-desc">
+                      {editing.allDay
+                        ? '已开启全天模式，按整日安排且无需填写具体时刻。'
+                        : '已关闭全天模式，请在下方设置开始与结束时间。'}
+                    </span>
+                  </span>
+                </span>
+                <span class={`tag ${editing.allDay ? 'tag-jade' : 'tag-indigo'}`}>
+                  {editing.allDay ? '无需时间' : '指定时段'}
+                </span>
               </label>
 
               {!editing.allDay && (
@@ -706,7 +758,7 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
           rows={conflictRows}
           busy={saving}
           onReloadServer={() => {
-            setEditing(scheduleFormFromItem(conflictServer));
+            openEditSchedule(conflictServer);
             setConflictServer(null);
             onNotify('已载入最新日程');
           }}

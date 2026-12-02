@@ -352,9 +352,9 @@ export function emptyScheduleForm(): ScheduleFormState {
     title: '',
     startDate: today,
     endDate: today,
-    allDay: false,
-    startTime: '14:00',
-    endTime: '15:00',
+    allDay: true,
+    startTime: '09:00',
+    endTime: '10:00',
     location: '',
     locationLat: null,
     locationLon: null,
@@ -631,6 +631,39 @@ export function withScheduleField<K extends keyof ScheduleFormState>(
     } else {
       nextDirty.delete(dirtyKey);
     }
+  }
+  return nextForm;
+}
+
+/**
+ * 单日模式选日：一次选择同步更新 startDate 与 endDate，同时维护 1409 冲突脏标记。
+ */
+export function withScheduleSingleDate(
+  form: ScheduleFormState,
+  isoDate: string,
+): ScheduleFormState {
+  return withScheduleDateRange(form, isoDate, isoDate);
+}
+
+/**
+ * 跨天范围选日：自动保证 endDate >= startDate，不残留过期旧值，同时维护脏标记。
+ */
+export function withScheduleDateRange(
+  form: ScheduleFormState,
+  startDate: string,
+  endDate: string,
+): ScheduleFormState {
+  const safeStart = startDate || form.startDate;
+  const safeEnd = endDate && endDate >= safeStart ? endDate : safeStart;
+  const dirtyFields = new Set(form.dirtyFields);
+  const nextForm = { ...form, startDate: safeStart, endDate: safeEnd, dirtyFields };
+  // 冲突重试时，用户选定的起止日期必须作为一个区间保留。
+  if (isScheduleFieldModified(nextForm, 'startDate') || isScheduleFieldModified(nextForm, 'endDate')) {
+    dirtyFields.add('startDate');
+    dirtyFields.add('endDate');
+  } else {
+    dirtyFields.delete('startDate');
+    dirtyFields.delete('endDate');
   }
   return nextForm;
 }
