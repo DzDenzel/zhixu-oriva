@@ -49,5 +49,9 @@ fun PendingRecordEntity.syncEntityKey(): String? = when (type) {
     "schedule_upsert" -> "schedule:${kotlinx.serialization.json.Json.decodeFromString<SchedulePendingUpsert>(payload.orEmpty()).localId}"
     "schedule_delete" -> "schedule:${requireNotNull(payload?.toLongOrNull())}"
     "journal_upsert" -> "journal:${kotlinx.serialization.json.Json.decodeFromString<JournalPendingUpsert>(payload.orEmpty()).localId}"
+    "user_plugin_upsert" -> "userPlugin:${kotlinx.serialization.json.Json.decodeFromString<UserPluginPendingUpsert>(payload.orEmpty()).item.pluginId}"
+    "plugin_record_upsert" -> kotlinx.serialization.json.Json.decodeFromString<PluginRecordPendingUpsert>(payload.orEmpty()).let {
+        "pluginRecord:${it.item.pluginId}:${it.item.recordKey}"
+    }
     else -> null
 }

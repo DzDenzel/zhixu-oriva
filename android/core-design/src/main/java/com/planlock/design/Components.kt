@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.EventNote
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
@@ -82,6 +83,8 @@ fun NavigationBar(
     selectedRoute: String?,
     onSelect: (TopLevelDestination) -> Unit,
     onAssistant: () -> Unit,
+    showExtension: Boolean = false,
+    onExtension: () -> Unit = {},
 ) {
     val dark = LocalDarkTheme.current
     val bar = if (dark) InkTone.high else InkTone.raised
@@ -106,7 +109,32 @@ fun NavigationBar(
                 }
                 NavItem(destination, selectedRoute == destination.route, Modifier.weight(1f)) { onSelect(destination) }
             }
+            if (showExtension) {
+                ExtensionNavItem(selected = selectedRoute == "extension", modifier = Modifier.weight(1f), onClick = onExtension)
+            }
         }
+    }
+}
+
+@Composable
+private fun ExtensionNavItem(selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val reduced = LocalReducedMotion.current
+    val hue = InkHue.amber.color()
+    val fg by animateColorAsState(if (selected) hue else InkTone.faint, tween(if (reduced) 0 else 220), label = "ext-fg")
+    val glow by animateFloatAsState(if (selected) 1f else 0f, tween(if (reduced) 0 else 220), label = "ext-glow")
+    Column(
+        modifier.fillMaxHeight()
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
+            .semantics { role = Role.Tab; this.selected = selected; contentDescription = "扩展" },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box(Modifier.size(width = 44.dp, height = 28.dp).clip(CircleShape).background(hue.copy(alpha = .14f * glow)),
+            contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.Extension, null, tint = fg, modifier = Modifier.size(20.dp))
+        }
+        Text("扩展", color = fg, fontSize = 11.sp, lineHeight = 14.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium, modifier = Modifier.padding(top = 2.dp))
     }
 }
 

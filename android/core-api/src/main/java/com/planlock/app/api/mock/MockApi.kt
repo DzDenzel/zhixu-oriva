@@ -17,6 +17,8 @@ import com.planlock.app.api.dto.MeResponse
 import com.planlock.app.api.dto.MergeRequest
 import com.planlock.app.api.dto.PlanDto
 import com.planlock.app.api.dto.PlanUpsertRequest
+import com.planlock.app.api.dto.PluginCacheSyncRequest
+import com.planlock.app.api.dto.PluginCacheSyncResponse
 import com.planlock.app.api.dto.ScheduleDto
 import com.planlock.app.api.dto.ScheduleUpsertRequest
 import com.planlock.app.api.dto.RegisterRequest
@@ -26,9 +28,11 @@ import com.planlock.app.api.dto.StrategyDto
 import com.planlock.app.api.dto.StrategyUpsertRequest
 import com.planlock.app.api.dto.SyncItemResult
 import com.planlock.app.api.dto.SyncJournalView
+import com.planlock.app.api.dto.SyncPluginRecordView
 import com.planlock.app.api.dto.SyncPullResponse
 import com.planlock.app.api.dto.SyncPushRequest
 import com.planlock.app.api.dto.SyncPushResponse
+import com.planlock.app.api.dto.SyncUserPluginView
 import com.planlock.app.api.dto.TodaySummary
 import com.planlock.app.api.dto.UnlockRecordRequest
 import com.planlock.app.api.dto.ViolationRecordRequest
@@ -47,6 +51,8 @@ class MockApi : PlanLockApi {
     private var nextJournalId = 3000L
     private val scheduleItems = mutableListOf<ScheduleDto>()
     private val journalItems = mutableListOf<JournalDto>()
+    private val userPluginItems = linkedMapOf<String, SyncUserPluginView>()
+    private val pluginRecordItems = linkedMapOf<Pair<String, String>, SyncPluginRecordView>()
 
     override suspend fun deviceRegister(req: DeviceRegisterRequest): ApiResponse<AuthResponse> =
         ApiResponse(0, "ok", token)
@@ -157,6 +163,8 @@ class MockApi : PlanLockApi {
                         updatedAt = it.updatedAt,
                     )
                 },
+                userPlugins = userPluginItems.values.toList(),
+                pluginRecords = pluginRecordItems.values.toList(),
             ),
         )
 
@@ -219,6 +227,57 @@ class MockApi : PlanLockApi {
                             status = updated.status,
                         )
                     }
+                }
+            }
+        }
+        req.userPlugins?.forEach { item ->
+            val key = "userPlugin:${item.pluginId}"
+            val old = userPluginItems[item.pluginId]
+            when {
+                old == null && item.baseVersion != null -> results += SyncItemResult(key = key, ok = false, code = 1409, message = "版本冲突")
+                old != null && old.syncVersion != item.baseVersion -> results += SyncItemResult(key = key, ok = false, code = 1409, message = "版本冲突", version = old.syncVersion)
+                else -> {
+                    val nextVersion = if (old == null) 0L else old.syncVersion + 1L
+                    userPluginItems[item.pluginId] = SyncUserPluginView(
+                        pluginId = item.pluginId,
+                        pluginVersion = item.pluginVersion,
+                        sourceId = item.sourceId,
+                        enabled = item.enabled,
+                        configJson = item.configJson,
+                        syncVersion = nextVersion,
+                        deleted = item.deleted,
+                    )
+                    results += SyncItemResult(key = key, ok = true, code = 0, message = "ok", version = nextVersion)
+                }
+            }
+        }
+        req.pluginRecords?.forEach { item ->
+            val key = "pluginRecord:${item.pluginId}:${item.recordKey}"
+            val composite = item.pluginId to item.recordKey
+            val old = pluginRecordItems[composite]
+            val duplicateClient = !item.clientId.isNullOrBlank() && old?.clientId == item.clientId
+            when {
+                item.payloadJson.toByteArray(Charsets.UTF_8).size > 16 * 1024 ->
+                    results += SyncItemResult(key = key, ok = false, code = 1001, message = "插件数据超过 16 KiB 限制", clientId = item.clientId)
+                duplicateClient && old != null ->
+                    results += SyncItemResult(key = key, ok = true, code = 0, message = "ok", version = old.version, clientId = old.clientId)
+                old == null && item.baseVersion != null ->
+                    results += SyncItemResult(key = key, ok = false, code = 1409, message = "版本冲突", clientId = item.clientId)
+                old != null && old.version != item.baseVersion ->
+                    results += SyncItemResult(key = key, ok = false, code = 1409, message = "版本冲突", version = old.version, clientId = item.clientId)
+                !item.deleted && old == null && pluginRecordItems.values.count { it.pluginId == item.pluginId && !it.deleted } >= 200 ->
+                    results += SyncItemResult(key = key, ok = false, code = 1001, message = "单插件数据条数已达上限", clientId = item.clientId)
+                else -> {
+                    val nextVersion = if (old == null) 0L else old.version + 1L
+                    pluginRecordItems[composite] = SyncPluginRecordView(
+                        pluginId = item.pluginId,
+                        recordKey = item.recordKey,
+                        payloadJson = if (item.deleted) "{}" else item.payloadJson,
+                        version = nextVersion,
+                        deleted = item.deleted,
+                        clientId = item.clientId,
+                    )
+                    results += SyncItemResult(key = key, ok = true, code = 0, message = "ok", version = nextVersion, clientId = item.clientId)
                 }
             }
         }
@@ -286,4 +345,18 @@ class MockApi : PlanLockApi {
                 JournalExportItem(it.id, it.entryDate, it.mood, it.tags, it.content)
             },
         ).toResponseBody()
+
+    override suspend fun cachePlugin(req: PluginCacheSyncRequest): ApiResponse<PluginCacheSyncResponse> =
+        ApiResponse(
+            0,
+            "ok",
+            PluginCacheSyncResponse(
+                sourceId = req.sourceId,
+                pluginId = req.pluginId,
+                version = "0.1.0",
+                sha256 = "",
+                cached = true,
+                downloadUrl = "/api/v1/plugins/artifacts/${req.sourceId}/${req.pluginId}.pljs",
+            ),
+        )
 }

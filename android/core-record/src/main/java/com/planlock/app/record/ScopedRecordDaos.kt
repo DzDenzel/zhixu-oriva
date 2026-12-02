@@ -61,5 +61,21 @@ internal class ScopedJournals(private val dao: JournalSnapshotDao, private val s
     suspend fun replaceId(old: Long, new: Long) = dao.replaceId(scope(), old, new)
     suspend fun upsertAll(rows: List<JournalSnapshotEntity>) = dao.upsertAll(rows.map { it.copy(scope = scope(), userId = scopeOwner(scope())) })
 }
+internal class ScopedUserPlugins(private val dao: UserPluginDao, private val scope: () -> String) {
+    suspend fun active() = dao.active(scope())
+    suspend fun all() = dao.all(scope())
+    suspend fun byPluginId(pluginId: String) = dao.byPluginId(scope(), pluginId)
+    suspend fun delete(pluginId: String) = dao.delete(scope(), pluginId)
+    suspend fun upsertAll(rows: List<UserPluginEntity>) = dao.upsertAll(rows.map { it.copy(scope = scope()) })
+}
+internal class ScopedPluginRecords(private val dao: PluginRecordDao, private val scope: () -> String) {
+    suspend fun all() = dao.all(scope())
+    suspend fun allForPlugin(pluginId: String) = dao.allForPlugin(scope(), pluginId)
+    suspend fun activeForPlugin(pluginId: String) = dao.activeForPlugin(scope(), pluginId)
+    suspend fun byKey(pluginId: String, recordKey: String) = dao.byKey(scope(), pluginId, recordKey)
+    suspend fun countActiveForPlugin(pluginId: String) = dao.countActiveForPlugin(scope(), pluginId)
+    suspend fun delete(pluginId: String, recordKey: String) = dao.delete(scope(), pluginId, recordKey)
+    suspend fun upsertAll(rows: List<PluginRecordEntity>) = dao.upsertAll(rows.map { it.copy(scope = scope()) })
+}
 
 internal fun scopeOwner(scope: String): Long = scope.substringAfterLast('\n').toLongOrNull() ?: 0L

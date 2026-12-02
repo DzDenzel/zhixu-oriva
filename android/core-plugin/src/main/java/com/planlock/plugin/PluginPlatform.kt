@@ -6,8 +6,12 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
@@ -17,9 +21,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 object PluginTrustAnchors {
+    const val OFFICIAL_PUBLIC_CATALOG_URL =
+        "https://raw.githubusercontent.com/DzDenzel/zhixu-oriva/main/backend/plugins/official/catalog.json"
+    const val COMMUNITY_PUBLIC_CATALOG_URL =
+        "https://dzdenzel.github.io/zhixu-oriva/catalog.json"
+
     val fingerprintsBySource: Map<String, Set<String>> = mapOf(
         "official" to setOf("C5:9E:81:65:8F:31:08:29:B4:23:BE:24:2D:C3:28:B3:76:CB:CE:1B:C6:1C:1F:F2:31:31:61:12:41:2B:8C:44"),
         "third-party" to setOf("71:DC:CF:31:C4:2D:EE:68:04:AA:18:20:0C:5B:E1:E3:7B:07:7C:59:9E:54:92:5F:DE:C9:21:F1:6E:4B:EF:67"),
+        "oriva-community-examples" to setOf("92:70:60:2B:17:33:20:CE:46:AD:93:06:EE:F9:63:CB:C0:47:32:6C:77:9D:8D:95:93:36:FE:BB:A6:D3:2E:C1"),
     )
 }
 
@@ -103,30 +113,70 @@ class PluginPlatform private constructor(context: Context) {
         reload()
     }
 
-    fun install(entry: PluginCatalogEntry, customSource: CustomPluginSource? = null): PluginInstallResult {
+    fun install(
+        entry: PluginCatalogEntry,
+        customSource: CustomPluginSource? = null,
+        enableAfterInstall: Boolean = false,
+        configJson: String? = null,
+    ): PluginInstallResult {
+        val effectiveSafeMode = if (customSource == null && entry.manifest.sourceId in PluginTrustAnchors.fingerprintsBySource) {
+            false
+        } else {
+            stateStore.snapshot().safeMode
+        }
         val result = installer.install(
             entry,
-            safeMode = stateStore.snapshot().safeMode,
+            safeMode = effectiveSafeMode,
             customSource = customSource,
         )
         if (result is PluginInstallResult.Installed) {
             synchronized(reloadLock) {
-            stateStore.save(
-                InstalledPluginRecord(
-                    manifest = result.manifest,
-                    path = result.file.absolutePath,
-                    sha256 = result.sha256,
-                    signerFingerprint = result.signerFingerprint,
+                val resolvedConfigJson = configJson ?: stateStore.record(result.manifest.id)?.configJson
+                if (enableAfterInstall && !stateStore.snapshot().globalEnabled) {
+                    stateStore.setGlobalEnabled(true)
+                }
+                stateStore.save(
+                    InstalledPluginRecord(
+                        manifest = result.manifest,
+                        path = result.file.absolutePath,
+                        sha256 = result.sha256,
+                        signerFingerprint = result.signerFingerprint,
+                        enabled = enableAfterInstall,
+                        configJson = resolvedConfigJson,
+                    )
                 )
-            )
-            reload()
+                reload()
             }
         }
         return result
     }
 
     fun setPluginEnabled(id: String, enabled: Boolean): Boolean = synchronized(reloadLock) {
+        if (enabled && !stateStore.snapshot().globalEnabled) {
+            stateStore.setGlobalEnabled(true)
+        }
         stateStore.setEnabled(id, enabled).also { reload() }
+    }
+
+    fun setPluginConfigJson(id: String, configJson: String?): Boolean = synchronized(reloadLock) {
+        stateStore.setConfigJson(id, configJson).also { changed -> if (changed) reload() }
+    }
+
+    fun markInstallFailed(id: String, message: String) = synchronized(reloadLock) {
+        if (stateStore.record(id) != null) {
+            stateStore.setEnabled(id, false)
+            stateStore.setError(id, message)
+            reload()
+        }
+    }
+
+    fun isArtifactHealthy(record: InstalledPluginRecord): Boolean {
+        if (record.lastError != null) return false
+        val artifact = File(record.path)
+        if (!artifact.isFile || artifact.length() <= 0L) return false
+        return runCatching {
+            verifier.verify(artifact, record.manifest.sourceId).sha256.equals(record.sha256, ignoreCase = true)
+        }.getOrDefault(false)
     }
 
     fun uninstall(id: String): Boolean = synchronized(reloadLock) {
@@ -169,13 +219,14 @@ data class PluginCatalogItem(
     val entryPoint: String,
     val requiredCapabilities: Set<PluginCapability> = emptySet(),
     val description: String = "",
-    val downloadUrl: String,
-    val sha256: String,
+    val downloadUrl: String = "",
+    val sha256: String = "",
     val type: PluginType = PluginType.DEX,
     val author: String? = null,
     val homepage: String? = null,
     val repository: String? = null,
     val license: String? = null,
+    val artifact: String? = null,
 ) {
     fun toEntry(document: PluginCatalogDocument) = PluginCatalogEntry(
         manifest = PluginManifest(
@@ -201,10 +252,47 @@ data class PluginCatalogItem(
 
 object PluginCatalogCodec {
     private val json = Json { ignoreUnknownKeys = true }
-    fun decode(raw: String): PluginCatalogDocument {
+
+    fun decode(
+        raw: String,
+        fallbackSourceId: String? = null,
+        fallbackSourceType: PluginSourceType? = null,
+    ): PluginCatalogDocument {
         val root = Json.parseToJsonElement(raw).jsonObject
-        if ("catalogFormatVersion" in root) {
-            val primitive = root.getValue("catalogFormatVersion") as? JsonPrimitive
+        val normalizedRaw = if (fallbackSourceId != null && fallbackSourceType != null) {
+            buildJsonObject {
+                root.forEach { (k, v) -> put(k, v) }
+                if ("sourceId" !in root) put("sourceId", fallbackSourceId)
+                if ("sourceType" !in root) put("sourceType", fallbackSourceType.name)
+                val plugins = root["plugins"] as? JsonArray
+                if (plugins != null) {
+                    put(
+                        "plugins",
+                        JsonArray(
+                            plugins.map { el ->
+                                val obj = el as? JsonObject ?: return@map el
+                                val artifact = (obj["artifact"] as? JsonPrimitive)?.content
+                                val dl = (obj["downloadUrl"] as? JsonPrimitive)?.content
+                                if (dl.isNullOrBlank() && !artifact.isNullOrBlank()) {
+                                    buildJsonObject {
+                                        obj.forEach { (k, v) -> put(k, v) }
+                                        put("downloadUrl", "./$artifact")
+                                        if ("type" !in obj && artifact.endsWith(".pljs")) put("type", "js")
+                                    }
+                                } else {
+                                    obj
+                                }
+                            }
+                        )
+                    )
+                }
+            }.toString()
+        } else {
+            raw
+        }
+        val normalizedRoot = Json.parseToJsonElement(normalizedRaw).jsonObject
+        if ("catalogFormatVersion" in normalizedRoot) {
+            val primitive = normalizedRoot.getValue("catalogFormatVersion") as? JsonPrimitive
                 ?: throw IllegalArgumentException("Invalid catalogFormatVersion")
             require(!primitive.isString) { "catalogFormatVersion must be a JSON integer, not a string" }
             val parsed = primitive.content.toIntOrNull()
@@ -212,7 +300,7 @@ object PluginCatalogCodec {
                 "Invalid catalogFormatVersion: ${primitive.content}"
             }
         }
-        return json.decodeFromString<PluginCatalogDocument>(raw).let { document ->
+        return json.decodeFromString<PluginCatalogDocument>(normalizedRaw).let { document ->
             require(document.catalogFormatVersion >= 1) {
                 "Unsupported catalogFormatVersion: ${document.catalogFormatVersion}"
             }
@@ -222,14 +310,18 @@ object PluginCatalogCodec {
                     "Catalog item missing required text field"
                 }
                 require(item.contractVersion >= 1) { "Invalid catalog contractVersion: ${item.contractVersion}" }
-                require(item.downloadUrl.isNotBlank()) { "Catalog item downloadUrl must not be blank" }
-                if (item.downloadUrl.contains(":")) {
-                    val lower = item.downloadUrl.trim().lowercase(java.util.Locale.ROOT)
+                val resolvedDownload = item.downloadUrl.ifBlank {
+                    item.artifact?.takeIf { it.isNotBlank() }?.let { "./$it" }.orEmpty()
+                }
+                require(resolvedDownload.isNotBlank()) { "Catalog item downloadUrl must not be blank" }
+                if (resolvedDownload.contains(":")) {
+                    val lower = resolvedDownload.trim().lowercase(java.util.Locale.ROOT)
                     require(lower.startsWith("http://") || lower.startsWith("https://")) {
                         "Unsafe catalog downloadUrl scheme"
                     }
                 }
                 item.copy(
+                    downloadUrl = resolvedDownload,
                     author = PluginMetadataValidator.sanitizeOptionalText(item.author),
                     homepage = PluginMetadataValidator.requireOptionalHttpUrl(item.homepage, "homepage"),
                     repository = PluginMetadataValidator.requireOptionalHttpUrl(item.repository, "repository"),
@@ -247,9 +339,18 @@ object PluginPublicTransport {
 }
 
 class PluginCatalogClient {
-    fun fetch(url: String, lanAllowed: Boolean = false): PluginCatalogDocument {
+    fun fetch(
+        url: String,
+        lanAllowed: Boolean = false,
+        fallbackSourceId: String? = null,
+        fallbackSourceType: PluginSourceType? = null,
+    ): PluginCatalogDocument {
         PluginPublicTransport.get?.let { get ->
-            val document = PluginCatalogCodec.decode(get(url).toString(Charsets.UTF_8))
+            val document = PluginCatalogCodec.decode(
+                get(url).toString(Charsets.UTF_8),
+                fallbackSourceId = fallbackSourceId,
+                fallbackSourceType = fallbackSourceType,
+            )
             return document.copy(plugins = document.plugins.map {
                 val resolved = URL(URL(url), it.downloadUrl).toString()
                 it.copy(downloadUrl = PluginSourcePolicy.validateResolvedDownloadUrl(url, resolved, lanAllowed))
@@ -262,7 +363,11 @@ class PluginCatalogClient {
             connection.requestMethod = "GET"
             connection.setRequestProperty("Accept", "application/json")
             require(connection.responseCode in 200..299) { "Catalog request failed: ${connection.responseCode}" }
-            val document = PluginCatalogCodec.decode(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
+            val document = PluginCatalogCodec.decode(
+                connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() },
+                fallbackSourceId = fallbackSourceId,
+                fallbackSourceType = fallbackSourceType,
+            )
             document.copy(plugins = document.plugins.map { item ->
                 val resolved = URL(URL(url), item.downloadUrl).toString()
                 item.copy(downloadUrl = PluginSourcePolicy.validateResolvedDownloadUrl(url, resolved, lanAllowed))

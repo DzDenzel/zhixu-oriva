@@ -59,6 +59,13 @@ import androidx.compose.ui.unit.sp
 import com.planlock.design.V2Tokens
 import com.planlock.design.planLockAtmosphere
 import com.planlock.feature.plan.*
+import com.planlock.plugin.BoundPluginContribution
+import com.planlock.plugin.PluginActionEvent
+import com.planlock.plugin.PluginActionStatus
+import com.planlock.plugin.PluginContribution
+import com.planlock.plugin.PluginRuntimeRegistry
+import com.planlock.plugin.PluginSlots
+import com.planlock.plugin.projectContributions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -67,7 +74,11 @@ import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun AssistantScreen(onOpenPage: (AssistantDestination) -> Unit = {}, onBack: () -> Unit = {}) {
+fun AssistantScreen(
+    onOpenPage: (AssistantDestination) -> Unit = {},
+    onCreatePlanDraft: (String) -> Unit = {},
+    onBack: () -> Unit = {},
+) {
     val context = LocalContext.current
     val store = remember { RecordStore(context) }
     val sync = remember { AppSync.get(context) }
@@ -111,6 +122,12 @@ fun AssistantScreen(onOpenPage: (AssistantDestination) -> Unit = {}, onBack: () 
     var draft by remember { mutableStateOf<AssistantScheduleDraft?>(null) }
     var confirming by remember { mutableStateOf<AssistantAction.ChangePlan?>(null) }
     var pendingAction by remember { mutableStateOf<PendingPlanAction?>(null) }
+    val loadedPlugins by PluginRuntimeRegistry.plugins.collectAsState()
+    val contributionRevision by PluginRuntimeRegistry.contributionRevision.collectAsState()
+    val assistantTools = remember(loadedPlugins, contributionRevision) {
+        projectContributions(loadedPlugins, PluginSlots.ASSISTANT_TOOL)
+            .mapNotNull { bound -> (bound.contribution as? PluginContribution.AssistantTool)?.let { bound to it } }
+    }
 
     PlanActionDialogHost(gate, pendingAction) { pendingAction = null }
 
@@ -120,13 +137,51 @@ fun AssistantScreen(onOpenPage: (AssistantDestination) -> Unit = {}, onBack: () 
         return loadAssistantSnapshot(store, sync)
     }
 
+    fun invokeAssistantTool(bound: BoundPluginContribution, tool: PluginContribution.AssistantTool, queryText: String, attachments: List<AssistantAttachment> = emptyList()) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                val result = PluginRuntimeRegistry.dispatchAction(
+                    bound.pluginId,
+                    PluginActionEvent(
+                        actionId = tool.actionId,
+                        kind = "assistant",
+                        queryText = queryText,
+                        value = queryText,
+                    ),
+                )
+                val actions = buildList {
+                    result.draftPlan?.let { add(AssistantAction.CreatePlanDraft(it.title)) }
+                }
+                val replyText = result.message?.takeIf { it.isNotBlank() } ?: when (result.status) {
+                    PluginActionStatus.EXECUTED -> "已处理：${tool.label}"
+                    PluginActionStatus.UNAVAILABLE -> "${tool.label}当前不可用"
+                    PluginActionStatus.FAILED_OPEN -> "${tool.label}执行未完成，请稍后重试"
+                }
+                post(AssistantReply(replyText, actions), queryText, attachments)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                post(AssistantReply("扩展工具响应失败，请稍后重试。"), queryText, attachments)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     fun submit() {
         if (busy || (input.isBlank() && pending.isEmpty())) return
-        busy = true
         val question = input.trim().ifEmpty { null }
         val sent = pending.toList()
         input = ""
         pending.clear()
+        val matchedTool = question?.let { matchAssistantPluginTool(it, assistantTools) }
+        if (matchedTool != null) {
+            invokeAssistantTool(matchedTool.first, matchedTool.second, question!!, sent)
+            return
+        }
+        busy = true
         scope.launch {
             try {
                 val answer = question?.let { AssistantCapabilityRegistry.respond(it, snapshot()) }
@@ -152,6 +207,7 @@ fun AssistantScreen(onOpenPage: (AssistantDestination) -> Unit = {}, onBack: () 
                 scope.launch { plans = store.plans(); draft = action.draft }
             }
             is AssistantAction.ChangePlan -> confirming = action
+            is AssistantAction.CreatePlanDraft -> onCreatePlanDraft(action.title)
         }
     }
 
@@ -238,6 +294,10 @@ fun AssistantScreen(onOpenPage: (AssistantDestination) -> Unit = {}, onBack: () 
             }
         },
         bottomBar = {
+            val baseSuggestions = if (thread.isEmpty()) {
+                AssistantCapabilityRegistry.entries.map { it.example } +
+                    assistantTools.flatMap { (_, tool) -> tool.hints.ifEmpty { listOf(tool.label) } }
+            } else emptyList()
             AssistantComposer(
                 value = input, onValueChange = { input = it }, busy = busy,
                 onSend = ::submit,
@@ -248,8 +308,14 @@ fun AssistantScreen(onOpenPage: (AssistantDestination) -> Unit = {}, onBack: () 
                         androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
                 },
                 onPickFiles = { pickFiles.launch(AssistantAttachmentRules.documentTypes) },
-                suggestions = if (thread.isEmpty()) AssistantCapabilityRegistry.entries.map { it.example } else emptyList(),
+                suggestions = baseSuggestions,
                 onSuggestion = { input = it },
+                tools = assistantTools,
+                onInvokeTool = { (bound, tool) ->
+                    val text = input.trim().ifEmpty { tool.label }
+                    input = ""
+                    invokeAssistantTool(bound, tool, text)
+                },
             )
         },
     ) { padding ->
@@ -409,7 +475,9 @@ private fun AssistantLetter(reply: AssistantReply, enabled: Boolean, onAction: (
         ) {
             Text(reply.text, color = InkTone.text, style = MaterialTheme.typography.bodyLarge.copy(fontFamily = InkTone.display, lineHeight = 26.sp))
             reply.actions.forEach { action ->
-                val isDraft = action is AssistantAction.EditSchedule || action is AssistantAction.ChangePlan
+                val isDraft = action is AssistantAction.EditSchedule ||
+                    action is AssistantAction.ChangePlan ||
+                    action is AssistantAction.CreatePlanDraft
                 TextButton(onClick = { onAction(action) }, enabled = enabled, modifier = Modifier.heightIn(min = 40.dp),
                     contentPadding = PaddingValues(horizontal = 0.dp)) {
                     Text((if (isDraft) "草稿 · " else "") + action.label + " →", color = InkTone.vermilion, style = MaterialTheme.typography.labelLarge)
@@ -442,6 +510,8 @@ private fun AssistantComposer(
     onRemoveAttachment: (AssistantAttachment) -> Unit = {},
     onPickImages: () -> Unit = {},
     onPickFiles: () -> Unit = {},
+    tools: List<Pair<BoundPluginContribution, PluginContribution.AssistantTool>> = emptyList(),
+    onInvokeTool: (Pair<BoundPluginContribution, PluginContribution.AssistantTool>) -> Unit = {},
 ) {
     val canSend = !busy && (value.isNotBlank() || attachments.isNotEmpty())
     Column(
@@ -451,6 +521,26 @@ private fun AssistantComposer(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (attachments.isNotEmpty()) AttachmentTray(attachments, onRemoveAttachment)
+        if (tools.isNotEmpty() && attachments.isEmpty()) {
+            androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                itemsIndexed(tools) { _, pair ->
+                    Surface(
+                        onClick = { if (!busy) onInvokeTool(pair) },
+                        shape = RoundedCornerShape(999.dp),
+                        color = InkTone.raised,
+                        modifier = Modifier.border(0.5.dp, InkTone.hairline, RoundedCornerShape(999.dp)),
+                    ) {
+                        Text(
+                            pair.second.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = InkTone.text,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
         if (suggestions.isNotEmpty() && attachments.isEmpty()) {
             androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 itemsIndexed(suggestions) { index, text ->
@@ -485,5 +575,23 @@ private fun AssistantComposer(
                 }
             }
         }
+    }
+}
+
+internal fun matchAssistantPluginTool(
+    query: String,
+    tools: List<Pair<BoundPluginContribution, PluginContribution.AssistantTool>>,
+): Pair<BoundPluginContribution, PluginContribution.AssistantTool>? {
+    val normalized = query.trim()
+    if (normalized.isEmpty()) return null
+    return tools.firstOrNull { (_, tool) ->
+        normalized.equals(tool.label, ignoreCase = true) ||
+            normalized.equals(tool.toolName, ignoreCase = true) ||
+            normalized.startsWith(tool.label, ignoreCase = true) ||
+            normalized.startsWith(tool.toolName, ignoreCase = true) ||
+            tool.hints.any { hint ->
+                val stem = hint.substringBefore('：').substringBefore(':').trim()
+                stem.length >= 2 && normalized.startsWith(stem, ignoreCase = true)
+            }
     }
 }

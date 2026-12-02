@@ -121,8 +121,21 @@ import com.planlock.design.PlanVisualState
 import com.planlock.design.UIStatePanel
 import com.planlock.design.UiState
 import com.planlock.design.V2Tokens
+import com.planlock.design.PluginSlotSection
 import com.planlock.design.planLockAtmosphere
 import com.planlock.design.PageAtmosphere
+import com.planlock.design.rememberPermissionPresentation
+import com.planlock.design.rememberPluginPermissionPrompt
+import com.planlock.plugin.BoundPluginContribution
+import com.planlock.plugin.PluginActionEvent
+import com.planlock.plugin.PluginActionStatus
+import com.planlock.plugin.PluginCapability
+import com.planlock.plugin.PluginContribution
+import com.planlock.plugin.PluginPlatform
+import com.planlock.plugin.PluginRuntimeRegistry
+import com.planlock.plugin.PluginSlots
+import com.planlock.plugin.projectContributions
+import com.planlock.plugin.visibleContributions
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Calendar
@@ -142,6 +155,7 @@ fun TodayScreen(
     localKey: TodayLocalKey,
     onAsk: () -> Unit = {},
     onOpenJournal: (Boolean) -> Unit = {},
+    onCreatePlanDraft: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val api = remember { ApiClient.create() }
@@ -184,6 +198,14 @@ fun TodayScreen(
     val listState = rememberLazyListState()
     var positionedDate by rememberSaveable { mutableStateOf<String?>(null) }
     val density = LocalDensity.current
+    val loadedPlugins by PluginRuntimeRegistry.plugins.collectAsState()
+    val contributionRevision by PluginRuntimeRegistry.contributionRevision.collectAsState()
+    val grantedCapabilities = rememberPermissionPresentation().granted
+    val permissionPrompt = rememberPluginPermissionPrompt()
+    val todayContributions = remember(loadedPlugins, contributionRevision, grantedCapabilities) {
+        visibleContributions(projectContributions(loadedPlugins, PluginSlots.TODAY_SECTION), grantedCapabilities)
+    }
+    var pluginBusy by remember { mutableStateOf(false) }
 
     PlanActionDialogHost(actionGate, pendingAction, onDismiss = { pendingAction = null })
 
@@ -303,6 +325,9 @@ fun TodayScreen(
                         timelineExpanded = timelineExpanded,
                         journals = journals,
                         customTypes = localData?.customTypes.orEmpty(),
+                        pluginContributions = todayContributions,
+                        grantedCapabilities = grantedCapabilities,
+                        pluginActionsEnabled = !pluginBusy,
                     ),
                     actions = TodayOverviewActions(
                         onWeatherInfo = { showWeatherInfo = true },
@@ -335,6 +360,29 @@ fun TodayScreen(
                         },
                         onAsk = onAsk,
                         onOpenJournal = { onOpenJournal(false) },
+                        onPluginEvent = { bound, event ->
+                            if (!pluginBusy) {
+                                pluginBusy = true
+                                scope.launch {
+                                    try {
+                                        val result = PluginRuntimeRegistry.dispatchAction(bound.pluginId, event)
+                                        result.draftPlan?.let { draft -> onCreatePlanDraft(draft.title) }
+                                        result.message?.takeIf { it.isNotBlank() }?.let { msg ->
+                                            snackbar.showSnackbar(msg)
+                                        } ?: if (result.status == PluginActionStatus.FAILED_OPEN) {
+                                            snackbar.showSnackbar("操作未完成，请稍后重试")
+                                        } else Unit
+                                    } finally {
+                                        pluginBusy = false
+                                    }
+                                }
+                            }
+                        },
+                        onPluginRequest = { bound, req ->
+                            PluginPlatform.get(context).snapshot().installed
+                                .firstOrNull { it.manifest.id == bound.pluginId }
+                                ?.let { permissionPrompt.request(it.manifest, req) }
+                        },
                     ),
                 )
             }
@@ -423,6 +471,9 @@ private data class TodayOverviewModel(
     val timelineExpanded: Boolean,
     val journals: List<JournalSnapshotEntity> = emptyList(),
     val customTypes: List<PlanTypeDefinition> = emptyList(),
+    val pluginContributions: List<BoundPluginContribution> = emptyList(),
+    val grantedCapabilities: Set<PluginCapability> = emptySet(),
+    val pluginActionsEnabled: Boolean = true,
 )
 
 private data class TodayOverviewActions(
@@ -436,6 +487,8 @@ private data class TodayOverviewActions(
     val onOpenSchedule: (Long) -> Unit,
     val onAsk: () -> Unit = {},
     val onOpenJournal: () -> Unit = {},
+    val onPluginEvent: (BoundPluginContribution, PluginActionEvent) -> Unit = { _, _ -> },
+    val onPluginRequest: (BoundPluginContribution, PluginContribution.CapabilityRequest) -> Unit = { _, _ -> },
 ) {
     companion object {
         val EMPTY = TodayOverviewActions({}, {}, {}, {}, {}, {}, {}, {})
@@ -554,6 +607,18 @@ private fun TodayOverviewContent(
                 onClick = actions.onOpenJournal,
                 modifier = Modifier.padding(top = 18.dp),
             )
+        }
+        if (model.pluginContributions.isNotEmpty()) {
+            item(key = "today-plugin-section") {
+                PluginSlotSection(
+                    items = model.pluginContributions,
+                    granted = model.grantedCapabilities,
+                    onEvent = actions.onPluginEvent,
+                    onRequest = actions.onPluginRequest,
+                    actionsEnabled = model.pluginActionsEnabled,
+                    modifier = Modifier.padding(top = 18.dp),
+                )
+            }
         }
     }
 }

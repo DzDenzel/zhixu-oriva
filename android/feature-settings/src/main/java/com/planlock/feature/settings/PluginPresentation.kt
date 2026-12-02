@@ -9,6 +9,7 @@ import com.planlock.plugin.PluginMetadataValidator
 import com.planlock.plugin.PluginPlatformSnapshot
 import com.planlock.plugin.PluginSlots
 import com.planlock.plugin.PluginSourceType
+import com.planlock.plugin.PluginTrustAnchors
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
@@ -29,13 +30,31 @@ internal fun pluginCapabilityLabel(capability: PluginCapability): String = when 
     PluginCapability.QUERY_TODAY -> "今日查询"
     PluginCapability.QUERY_PLAN -> "计划查询"
     PluginCapability.QUERY_REPORT -> "执行报告查询"
+    PluginCapability.STORAGE -> "插件存储"
 }
 
 internal fun pluginSlotLabel(slot: String): String = when (slot) {
     PluginSlots.PLAN_DETAIL_PROTECTION -> "计划详情"
     PluginSlots.PLAN_EDIT_CONFIGURATION -> "计划编辑"
+    PluginSlots.TODAY_SECTION -> "今日页"
+    PluginSlots.NAV_EXTENSION -> "扩展页"
+    PluginSlots.ASSISTANT_TOOL -> "知序助理"
     else -> "其他界面位置"
 }
+
+internal fun pluginSourceBadgeLabel(sourceId: String, sourceType: PluginSourceType): String = when {
+    sourceType == PluginSourceType.OFFICIAL -> "官方精选"
+    sourceId in PluginTrustAnchors.fingerprintsBySource -> "开源社区"
+    else -> "第三方扩展"
+}
+
+internal fun formatPermissionConfirmCopy(pluginName: String, capabilities: Set<PluginCapability>): String =
+    if (capabilities.isEmpty()) {
+        "安装并启用「$pluginName」？该扩展无需额外系统权限。"
+    } else {
+        val summary = capabilities.joinToString("、", transform = ::pluginCapabilityLabel)
+        "安装并启用「$pluginName」？它将使用：$summary。"
+    }
 
 internal fun devicePlatformLabel(platform: String?): String = when (platform?.lowercase(Locale.ROOT)) {
     "android" -> "Android"
@@ -70,17 +89,19 @@ internal fun formatPluginMetadata(
 
 internal fun formatPluginInstallError(message: String): String = when {
     message.startsWith("No trust anchors registered for source ") ->
-        "该第三方来源尚未配置信任锚，系统不会跳过签名校验，已拒绝安装。"
+        "该扩展来源未配置签名认证，系统不会跳过签名校验，已拒绝安装。"
     message.startsWith("Plugin signature is not trusted") ->
-        "插件签名未受该来源信任锚信任，已拒绝安装。"
+        "扩展包签名校验未通过，已拒绝安装。"
+    message.contains("checksum mismatch", ignoreCase = true) ->
+        "扩展包完整性校验未通过，请重试。"
     else -> message
 }
 
 internal fun customSourceTrustLabel(source: CustomPluginSource): String =
     if (source.trustedFingerprints.isEmpty()) {
-        "信任锚：未配置（仅可浏览目录，安装将拒绝未验签包）"
+        "未配置指纹（仅可浏览目录，不可安装）"
     } else {
-        "信任锚：已配置 ${source.trustedFingerprints.size} 个证书指纹"
+        "已配置 ${source.trustedFingerprints.size} 个签名指纹"
     }
 
 internal fun pluginCapabilityExplanation(capability: PluginCapability): String = when (capability) {
@@ -96,6 +117,7 @@ internal fun pluginCapabilityExplanation(capability: PluginCapability): String =
     PluginCapability.QUERY_TODAY -> "读取今日安排列表以提供当日建议"
     PluginCapability.QUERY_PLAN -> "读取计划配置信息以提供规划建议"
     PluginCapability.QUERY_REPORT -> "读取历史执行统计以生成复盘建议"
+    PluginCapability.STORAGE -> "在独立隔离空间内保存并跨端同步此扩展的数据"
 }
 
 internal fun formatPluginOverviewSummary(snapshot: PluginPlatformSnapshot): String {
@@ -105,7 +127,10 @@ internal fun formatPluginOverviewSummary(snapshot: PluginPlatformSnapshot): Stri
     }
     if (snapshot.installed.isEmpty()) return "暂未安装扩展"
     val activeCount = snapshot.installed.count {
-        it.enabled && !(snapshot.safeMode && it.manifest.sourceType == PluginSourceType.THIRD_PARTY)
+        val blockedBySafe = snapshot.safeMode &&
+            it.manifest.sourceType == PluginSourceType.THIRD_PARTY &&
+            it.manifest.sourceId !in PluginTrustAnchors.fingerprintsBySource
+        it.enabled && !blockedBySafe
     }
     return if (activeCount > 0) "已启用 $activeCount 个扩展"
     else "已安装 ${snapshot.installed.size} 个扩展 · 暂未启用"
