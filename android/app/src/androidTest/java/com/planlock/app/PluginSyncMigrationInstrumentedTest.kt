@@ -91,21 +91,45 @@ class PluginSyncMigrationInstrumentedTest {
             assertNull(store.getPluginRecord("quick-notes", "notes"))
             activeScope = "instance\n1"
 
-            // 16 KiB limit
+            // 16 KiB UTF-8 limit & strict JSON checks
+            val exact16KiB = "\"${"中".repeat(5460)}xx\""
+            assertEquals(16 * 1024, exact16KiB.toByteArray(Charsets.UTF_8).size)
+            store.setPluginRecord("quick-notes", "exact-16kib", exact16KiB)
+            assertEquals(exact16KiB, store.getPluginRecord("quick-notes", "exact-16kib"))
             assertThrows(IllegalArgumentException::class.java) {
-                runBlocking { store.setPluginRecord("quick-notes", "too-big", "a".repeat(16 * 1024 + 1)) }
+                runBlocking { store.setPluginRecord("quick-notes", "too-big", "\"${"中".repeat(5460)}xxx\"") }
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                runBlocking { store.setPluginRecord("quick-notes", "bare-str", "hello") }
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                runBlocking { store.setPluginRecord("quick-notes", "trailing", """{"a":1} extra""") }
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                runBlocking { store.setPluginRecord("quick-notes", "nan", "NaN") }
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                runBlocking { store.setPluginRecord("quick-notes", "surrogate", "\"bad-\uD800\"") }
             }
 
-            // UserPlugin + PluginRecord sync with 1409 version alignment
+            // configJson preserved when toggling with preserveConfigWhenNull = true
+            store.saveUserPlugin("quick-notes", "1.0.0", "official", enabled = true, configJson = """{"mode":"compact"}""")
+            assertEquals("""{"mode":"compact"}""", store.userPlugin("quick-notes")?.configJson)
+            store.saveUserPlugin("quick-notes", "1.0.0", "official", enabled = false)
+            assertEquals("""{"mode":"compact"}""", store.userPlugin("quick-notes")?.configJson)
             store.saveUserPlugin("quick-notes", "1.0.0", "official", enabled = true)
+
+            // UserPlugin + PluginRecord sync with 1409 version alignment on BOTH userPlugins and pluginRecords
             var remotePluginVersion = 0L
-            var return1409Once = true
+            var remoteRecordVersion = 0L
+            var returnUserPlugin1409Once = true
+            var returnRecord1409Once = true
             val api = object : PlanLockApi by MockApi() {
                 override suspend fun syncPush(req: SyncPushRequest): ApiResponse<SyncPushResponse> {
                     val results = mutableListOf<SyncItemResult>()
                     req.userPlugins?.forEach { item ->
-                        if (return1409Once) {
-                            return1409Once = false
+                        if (returnUserPlugin1409Once) {
+                            returnUserPlugin1409Once = false
                             remotePluginVersion = 3L
                             results += SyncItemResult(key = "userPlugin:${item.pluginId}", ok = false, code = 1409, version = 3L)
                         } else {
@@ -115,13 +139,26 @@ class PluginSyncMigrationInstrumentedTest {
                         }
                     }
                     req.pluginRecords?.forEach { item ->
-                        results += SyncItemResult(
-                            key = "pluginRecord:${item.pluginId}:${item.recordKey}",
-                            ok = true,
-                            code = 0,
-                            version = 0L,
-                            clientId = item.clientId,
-                        )
+                        if (item.recordKey == "notes" && returnRecord1409Once) {
+                            returnRecord1409Once = false
+                            remoteRecordVersion = 2L
+                            results += SyncItemResult(
+                                key = "pluginRecord:${item.pluginId}:${item.recordKey}",
+                                ok = false,
+                                code = 1409,
+                                version = 2L,
+                                clientId = item.clientId,
+                            )
+                        } else {
+                            remoteRecordVersion += 1L
+                            results += SyncItemResult(
+                                key = "pluginRecord:${item.pluginId}:${item.recordKey}",
+                                ok = true,
+                                code = 0,
+                                version = remoteRecordVersion,
+                                clientId = item.clientId,
+                            )
+                        }
                     }
                     return ApiResponse(0, "ok", SyncPushResponse(results))
                 }
@@ -134,10 +171,10 @@ class PluginSyncMigrationInstrumentedTest {
                         schedules = emptyList(),
                         strategies = emptyList(),
                         userPlugins = listOf(
-                            SyncUserPluginView("quick-notes", "1.0.0", "official", enabled = false, syncVersion = remotePluginVersion)
+                            SyncUserPluginView("quick-notes", "1.0.0", "official", enabled = false, configJson = """{"mode":"compact"}""", syncVersion = remotePluginVersion)
                         ),
                         pluginRecords = listOf(
-                            SyncPluginRecordView("quick-notes", "notes", """[{"id":"1","text":"买牛奶"}]""", version = 0L)
+                            SyncPluginRecordView("quick-notes", "notes", """[{"id":"1","text":"买牛奶"}]""", version = remoteRecordVersion)
                         ),
                     ),
                 )
@@ -147,6 +184,28 @@ class PluginSyncMigrationInstrumentedTest {
             assertTrue(store.pending().isEmpty())
             assertEquals(4L, store.userPlugin("quick-notes")?.syncVersion)
             assertTrue(store.userPlugin("quick-notes")?.enabled == true)
+            assertEquals("""{"mode":"compact"}""", store.userPlugin("quick-notes")?.configJson)
+
+            // Pending local disable must survive pull returning stale enabled=true when push failed
+            store.saveUserPlugin("quick-notes", "1.0.0", "official", enabled = false)
+            val stalePullApi = object : PlanLockApi by MockApi() {
+                override suspend fun syncPull() = ApiResponse(
+                    0,
+                    "ok",
+                    SyncPullResponse(
+                        plans = emptyList(),
+                        schedules = emptyList(),
+                        strategies = emptyList(),
+                        userPlugins = listOf(
+                            SyncUserPluginView("quick-notes", "1.0.0", "official", enabled = true, configJson = """{"mode":"compact"}""", syncVersion = 99L)
+                        ),
+                    ),
+                )
+            }
+            SyncClient(stalePullApi, store, owner = { 1L }).pull()
+            val mergedAfterStalePull = store.effectiveUserPlugins().single { it.pluginId == "quick-notes" }
+            assertEquals(false, mergedAfterStalePull.enabled)
+            assertEquals("""{"mode":"compact"}""", mergedAfterStalePull.configJson)
         } finally {
             db.close()
             context.deleteDatabase(name)

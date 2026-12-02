@@ -13,6 +13,7 @@ class JsPluginRuntime(
     private val limits: JsRuntimeLimits = JsRuntimeLimits(),
     private val storage: PluginStorageProvider = PluginHostStorage,
     private val onContributionsUpdated: () -> Unit = {},
+    private val installConfigJson: String? = null,
 ) : PlanLockPlugin, PluginActionHandler, PluginRichActionHandler, PluginLiveContributionProvider, Closeable {
     private val closed = AtomicBoolean(false)
     private val liveState = AtomicReference(manifest.contributions)
@@ -23,7 +24,11 @@ class JsPluginRuntime(
     override fun liveContributions(): List<PluginContribution> = liveState.get()
 
     fun initialize(capabilities: PluginCapabilities = EmptyPluginCapabilities): String {
-        val raw = execute(buildJsonObject { put("kind", "load") }, capabilities)
+        val raw = execute(buildJsonObject {
+            put("kind", "load")
+            put("config", resolveInstallConfigElement())
+            put("configuration", configuration(0L))
+        }, capabilities)
         applyResultPayload(raw)
         return raw
     }
@@ -33,6 +38,7 @@ class JsPluginRuntime(
             put("kind", "decision"); put("planId", decision.planId)
             put("packageName", decision.packageName); put("appName", decision.appName?.let(::JsonPrimitive) ?: JsonNull)
             put("shouldTrack", decision.shouldTrack)
+            put("config", resolveInstallConfigElement())
             put("configuration", configuration(decision.planId))
         }, capabilities)
     }
@@ -52,6 +58,7 @@ class JsPluginRuntime(
             put("packageName", event.packageName?.let(::JsonPrimitive) ?: JsonNull)
             put("appName", event.appName?.let(::JsonPrimitive) ?: JsonNull)
             put("activeUntilMillis", event.activeUntilMillis)
+            put("config", resolveInstallConfigElement())
             put("configuration", configuration(event.planId, event))
         }, EmptyPluginCapabilities)
         return applyResultPayload(raw)
@@ -87,8 +94,26 @@ class JsPluginRuntime(
         return PluginActionResult(PluginActionStatus.EXECUTED, message, draftPlan)
     }
 
-    private fun configuration(planId: Long, proposal: PluginActionEvent? = null): JsonObject {
-        val values = PluginHostConfiguration.read(manifest, planId).toMutableMap()
+    internal fun resolveInstallConfigElement(): JsonElement {
+        val raw = (installConfigJson ?: PluginHostConfiguration.readInstallConfig(manifest))?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return JsonNull
+        return runCatching { codec.parseToJsonElement(raw) }.getOrDefault(JsonNull)
+    }
+
+    private fun resolveInstallConfigDefaults(): Map<String, String> {
+        val obj = resolveInstallConfigElement() as? JsonObject ?: return emptyMap()
+        return buildMap {
+            obj.forEach { (key, value) ->
+                if (value is JsonPrimitive && value !is JsonNull) {
+                    put(key, value.content)
+                }
+            }
+        }
+    }
+
+    internal fun configuration(planId: Long, proposal: PluginActionEvent? = null): JsonObject {
+        val values = resolveInstallConfigDefaults().toMutableMap()
+        values.putAll(PluginHostConfiguration.read(manifest, planId))
         if (proposal?.fieldId != null && proposal.value != null) values[proposal.fieldId] = proposal.value
         return JsonObject(values.mapValues { JsonPrimitive(it.value) })
     }

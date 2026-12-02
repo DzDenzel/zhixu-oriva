@@ -18,6 +18,7 @@ data class InstalledPluginRecord(
     val signerFingerprint: String,
     val enabled: Boolean = false,
     val lastError: String? = null,
+    val configJson: String? = null,
 )
 
 data class PluginPlatformSnapshot(
@@ -59,6 +60,13 @@ class PluginStateStore(context: Context) {
     @Synchronized fun setEnabled(id: String, enabled: Boolean): Boolean {
         val current = record(id) ?: return false
         save(current.copy(enabled = enabled, lastError = null))
+        return true
+    }
+
+    @Synchronized fun setConfigJson(id: String, configJson: String?): Boolean {
+        val current = record(id) ?: return false
+        if (current.configJson == configJson) return false
+        save(current.copy(configJson = configJson))
         return true
     }
 
@@ -144,6 +152,7 @@ class ExternalPluginLoader(
                         queries = PluginHostQueries,
                         storage = PluginHostStorage,
                         onContributionsUpdated = { PluginRuntimeRegistry.notifyContributionsUpdated() },
+                        installConfigJson = record.configJson,
                     )
                     instance.initialize()
                     return@runCatching LoadedPlugin(record.manifest, instance)

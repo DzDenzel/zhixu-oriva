@@ -3,12 +3,18 @@ package com.planlock.feature.settings
 import com.planlock.plugin.CustomPluginSource
 import com.planlock.plugin.InstalledPluginRecord
 import com.planlock.plugin.PluginCapability
+import com.planlock.plugin.PluginCatalogDocument
+import com.planlock.plugin.PluginCatalogItem
+import com.planlock.plugin.PluginFormField
+import com.planlock.plugin.PluginInstallResult
 import com.planlock.plugin.PluginManifest
 import com.planlock.plugin.PluginPlatformSnapshot
 import com.planlock.plugin.PluginSlots
 import com.planlock.plugin.PluginSourceType
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.File
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 
@@ -101,5 +107,57 @@ class PluginPresentationTest {
         assertFalse(formatPluginNetworkError(ConnectException("Failed to connect to /10.0.2.2:18080")).contains("10.0.2.2"))
         assertTrue(formatPluginNetworkError(SocketTimeoutException("timeout")).contains("超时"))
         assertEquals(13, PluginCapability.entries.map(::pluginCapabilityExplanation).distinct().size)
+    }
+
+    @Test fun `store catalog keeps public fallback candidates and preserves configJson across install retry`() {
+        val backendDoc = PluginCatalogDocument(
+            sourceId = "official",
+            sourceType = PluginSourceType.OFFICIAL,
+            plugins = listOf(
+                PluginCatalogItem("quick-notes", "轻单", "1.0.0", 3, "entryPoint", downloadUrl = "http://lan/cache.pljs"),
+            ),
+        )
+        val publicDoc = PluginCatalogDocument(
+            sourceId = "official",
+            sourceType = PluginSourceType.OFFICIAL,
+            plugins = listOf(
+                PluginCatalogItem("quick-notes", "轻单", "1.0.0", 3, "entryPoint", downloadUrl = "https://public/quick-notes.pljs"),
+            ),
+        )
+        val merged = mergeStoreCatalogEntries(
+            listOf(
+                StoreCatalogEntry(backendDoc.plugins.single(), backendDoc, null, publicCatalogUrl = null),
+                StoreCatalogEntry(publicDoc.plugins.single(), publicDoc, null, publicCatalogUrl = "https://public/catalog.json"),
+            )
+        ).single()
+        assertEquals("http://lan/cache.pljs", merged.item.downloadUrl)
+        assertEquals(1, merged.fallbackCandidates.size)
+        assertEquals("https://public/quick-notes.pljs", merged.fallbackCandidates.single().item.downloadUrl)
+
+        val triedUrls = mutableListOf<String>()
+        val (result, winner) = installWithCatalogFallbacks(
+            candidates = listOf(merged) + merged.fallbackCandidates,
+            existingConfigJson = """{"mode":"strict"}""",
+        ) { candidate, cfg ->
+            assertEquals("""{"mode":"strict"}""", cfg)
+            triedUrls += candidate.item.downloadUrl
+            if (candidate.item.downloadUrl.startsWith("http://lan/")) {
+                PluginInstallResult.Failed("cache expired")
+            } else {
+                PluginInstallResult.Installed(candidate.item.toEntry(candidate.document).manifest, File("ok.pljs"), 1024L, "sha", "fp")
+            }
+        }
+        assertTrue(result is PluginInstallResult.Installed)
+        assertEquals(listOf("http://lan/cache.pljs", "https://public/quick-notes.pljs"), triedUrls)
+        assertEquals("https://public/catalog.json", winner?.publicCatalogUrl)
+    }
+
+    @Test fun `mergePluginConfigJson merges switch and text values cleanly`() {
+        val switchField = PluginFormField(id = "autoPin", kind = "switch", label = "自动置顶", value = JsonPrimitive("false"), onEvent = "cfg")
+        val textField = PluginFormField(id = "noteTitle", kind = "text", label = "默认标题", value = JsonPrimitive("便签"), onEvent = "cfg")
+        val step1 = mergePluginConfigJson(null, switchField, "true")
+        val step2 = mergePluginConfigJson(step1, textField, "今日重点")
+        assertTrue(step2.contains("\"autoPin\":true"))
+        assertTrue(step2.contains("\"noteTitle\":\"今日重点\""))
     }
 }

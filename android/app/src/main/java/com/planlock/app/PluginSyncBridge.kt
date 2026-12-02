@@ -3,12 +3,14 @@ package com.planlock.app
 import android.content.Context
 import com.planlock.app.api.ConnectionConfig
 import com.planlock.app.api.ConnectionStore
-import com.planlock.app.api.dto.SyncUserPluginView
 import com.planlock.app.record.RecordStore
+import com.planlock.app.record.entity.UserPluginEntity
 import com.planlock.app.sync.AppSync
 import com.planlock.plugin.CustomPluginSource
 import com.planlock.plugin.PluginCatalogClient
+import com.planlock.plugin.PluginCatalogDocument
 import com.planlock.plugin.PluginCatalogEntry
+import com.planlock.plugin.PluginInstallResult
 import com.planlock.plugin.PluginPlatform
 import com.planlock.plugin.PluginRuntimeRegistry
 import com.planlock.plugin.PluginSourcePolicy
@@ -58,27 +60,52 @@ internal data class ResolvedPluginCatalogCandidate(
     val customSource: CustomPluginSource? = null,
 )
 
+internal data class ReconciledPluginState(
+    val version: String,
+    val enabled: Boolean,
+    val configJson: String? = null,
+    val healthy: Boolean = true,
+)
+
 /**
- * 处理服务端拉取的 userPlugins 清单与 pluginRecords：本地缺失且有可用可信源时静默下载验签安装。
+ * 处理 Room 合并后的有效 userPlugins 清单与 pluginRecords：
+ * - 支持主源下载/验签失败时自动回退公网可信镜像；
+ * - 支持已记录插件缺失/损坏自愈重装及版本漂移重装；
+ * - 同步 configJson 与启用态至运行期。
  */
 internal object PluginSyncBridge {
     suspend fun reconcilePulledUserPlugins(
         context: Context,
-        remotePlugins: List<SyncUserPluginView>,
+        effectivePlugins: List<UserPluginEntity>,
         catalogClient: PluginCatalogClient = PluginCatalogClient(),
         connectionProvider: () -> ConnectionConfig? = { ConnectionStore.state.value.config },
-    ) {
+    ): Map<String, String> {
         val platform = PluginPlatform.get(context)
-        reconcileWithHandlers(
-            remotePlugins = remotePlugins,
-            installedIds = { platform.snapshot().installed.associate { it.manifest.id to it.enabled } },
-            onSetEnabled = { id, enabled -> platform.setPluginEnabled(id, enabled) },
-            onUninstall = { id -> platform.uninstall(id) },
-            onInstall = { candidate, enable ->
-                platform.install(candidate.entry, candidate.customSource, enableAfterInstall = enable)
+        return reconcileWithHandlers(
+            remotePlugins = effectivePlugins,
+            installedStates = {
+                platform.snapshot().installed.associate { record ->
+                    record.manifest.id to ReconciledPluginState(
+                        version = record.manifest.version,
+                        enabled = record.enabled,
+                        configJson = record.configJson,
+                        healthy = platform.isArtifactHealthy(record),
+                    )
+                }
             },
-            resolveCandidate = { remote ->
-                resolveCatalogCandidate(
+            onSetEnabled = { id, enabled -> platform.setPluginEnabled(id, enabled) },
+            onSetConfigJson = { id, configJson -> platform.setPluginConfigJson(id, configJson) },
+            onUninstall = { id -> platform.uninstall(id) },
+            onInstall = { candidate, enable, configJson ->
+                platform.install(
+                    entry = candidate.entry,
+                    customSource = candidate.customSource,
+                    enableAfterInstall = enable,
+                    configJson = configJson,
+                )
+            },
+            resolveCandidates = { remote ->
+                resolveCatalogCandidates(
                     remote = remote,
                     connection = connectionProvider(),
                     safeMode = platform.snapshot().safeMode,
@@ -86,49 +113,93 @@ internal object PluginSyncBridge {
                     catalogClient = catalogClient,
                 )
             },
+            onInstallFailed = { id, error -> platform.markInstallFailed(id, error) },
         )
     }
 
     internal suspend fun reconcileWithHandlers(
-        remotePlugins: List<SyncUserPluginView>,
-        installedIds: () -> Map<String, Boolean>,
+        remotePlugins: List<UserPluginEntity>,
+        installedStates: () -> Map<String, ReconciledPluginState>,
         onSetEnabled: (String, Boolean) -> Unit,
+        onSetConfigJson: (String, String?) -> Unit,
         onUninstall: (String) -> Unit,
-        onInstall: (ResolvedPluginCatalogCandidate, Boolean) -> Unit,
-        resolveCandidate: suspend (SyncUserPluginView) -> ResolvedPluginCatalogCandidate?,
-    ) {
-        val installed = installedIds()
+        onInstall: (ResolvedPluginCatalogCandidate, Boolean, String?) -> PluginInstallResult,
+        resolveCandidates: suspend (UserPluginEntity) -> List<ResolvedPluginCatalogCandidate>,
+        onInstallFailed: (String, String) -> Unit = { _, _ -> },
+    ): Map<String, String> {
+        val installed = installedStates()
+        val failures = linkedMapOf<String, String>()
         remotePlugins.forEach { remote ->
-            val currentEnabled = installed[remote.pluginId]
+            val current = installed[remote.pluginId]
             if (remote.deleted) {
-                if (currentEnabled != null) onUninstall(remote.pluginId)
-            } else if (currentEnabled != null) {
-                if (currentEnabled != remote.enabled) onSetEnabled(remote.pluginId, remote.enabled)
+                if (current != null) onUninstall(remote.pluginId)
+                return@forEach
+            }
+            val needsInstallOrRepair = current == null ||
+                current.version != remote.pluginVersion ||
+                !current.healthy
+            if (needsInstallOrRepair) {
+                val candidates = resolveCandidates(remote)
+                var installedOk = false
+                var lastFailure: String? = null
+                for (candidate in candidates) {
+                    val result = runCatching {
+                        onInstall(candidate, remote.enabled, remote.configJson)
+                    }.getOrElse { err ->
+                        if (err is CancellationException) throw err
+                        PluginInstallResult.Failed(err.message ?: "插件安装失败")
+                    }
+                    if (result is PluginInstallResult.Installed) {
+                        installedOk = true
+                        break
+                    } else if (result is PluginInstallResult.Failed) {
+                        lastFailure = result.message
+                    }
+                }
+                if (!installedOk) {
+                    val message = lastFailure ?: if (candidates.isEmpty()) {
+                        "所有可信目录均未找到可用安装包"
+                    } else {
+                        "所有来源下载或验签均失败"
+                    }
+                    failures[remote.pluginId] = message
+                    onInstallFailed(remote.pluginId, message)
+                }
             } else {
-                val candidate = resolveCandidate(remote)
-                if (candidate != null) {
-                    onInstall(candidate, remote.enabled)
+                if (current.configJson != remote.configJson) {
+                    onSetConfigJson(remote.pluginId, remote.configJson)
+                }
+                if (current.enabled != remote.enabled) {
+                    onSetEnabled(remote.pluginId, remote.enabled)
                 }
             }
         }
+        return failures
     }
 
-    internal fun resolveCatalogCandidate(
-        remote: SyncUserPluginView,
+    internal fun resolveCatalogCandidates(
+        remote: UserPluginEntity,
         connection: ConnectionConfig?,
         safeMode: Boolean,
         customSources: List<CustomPluginSource>,
         catalogClient: PluginCatalogClient,
-    ): ResolvedPluginCatalogCandidate? {
+    ): List<ResolvedPluginCatalogCandidate> {
+        val candidates = mutableListOf<ResolvedPluginCatalogCandidate>()
+        fun addMatching(doc: PluginCatalogDocument?, custom: CustomPluginSource? = null) {
+            if (doc == null) return
+            val matches = doc.plugins.filter { it.id == remote.pluginId }
+            val ordered = matches.sortedByDescending { it.version == remote.pluginVersion }
+            ordered.forEach { item ->
+                candidates += ResolvedPluginCatalogCandidate(item.toEntry(doc), custom)
+            }
+        }
+
         if (connection != null) {
             val sourcePath = if (remote.sourceId == "official") "official" else "third-party"
             val doc = runCatching {
                 catalogClient.fetch(connection.catalogUrl(sourcePath), lanAllowed = connection.lanAllowed)
             }.onFailure { if (it is CancellationException) throw it }.getOrNull()
-            val item = doc?.plugins?.firstOrNull { it.id == remote.pluginId }
-            if (doc != null && item != null) {
-                return ResolvedPluginCatalogCandidate(item.toEntry(doc))
-            }
+            addMatching(doc)
         }
 
         when (remote.sourceId) {
@@ -141,8 +212,7 @@ internal object PluginSyncBridge {
                         fallbackSourceType = PluginSourceType.OFFICIAL,
                     )
                 }.onFailure { if (it is CancellationException) throw it }.getOrNull()
-                val item = doc?.plugins?.firstOrNull { it.id == remote.pluginId }
-                if (doc != null && item != null) return ResolvedPluginCatalogCandidate(item.toEntry(doc))
+                addMatching(doc)
             }
             "oriva-community-examples" -> {
                 val doc = runCatching {
@@ -153,8 +223,7 @@ internal object PluginSyncBridge {
                         fallbackSourceType = PluginSourceType.THIRD_PARTY,
                     )
                 }.onFailure { if (it is CancellationException) throw it }.getOrNull()
-                val item = doc?.plugins?.firstOrNull { it.id == remote.pluginId }
-                if (doc != null && item != null) return ResolvedPluginCatalogCandidate(item.toEntry(doc))
+                addMatching(doc)
             }
             else -> if (!safeMode) {
                 val custom = customSources.firstOrNull {
@@ -165,12 +234,14 @@ internal object PluginSyncBridge {
                         val fetched = catalogClient.fetch(custom.catalogUrl, lanAllowed = custom.lanAllowed)
                         PluginSourcePolicy.validateCatalogForCustomSource(custom, fetched)
                     }.onFailure { if (it is CancellationException) throw it }.getOrNull()
-                    val item = doc?.plugins?.firstOrNull { it.id == remote.pluginId }
-                    if (doc != null && item != null) return ResolvedPluginCatalogCandidate(item.toEntry(doc), custom)
+                    addMatching(doc, custom)
                 }
             }
         }
-        return null
+
+        return candidates.distinctBy {
+            Triple(it.entry.manifest.sourceId, it.entry.manifest.version, it.entry.downloadUrl)
+        }
     }
 
     fun onPluginRecordsSynced() {

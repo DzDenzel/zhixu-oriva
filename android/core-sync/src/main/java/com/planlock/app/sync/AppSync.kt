@@ -5,6 +5,7 @@ import android.provider.Settings
 import com.planlock.app.api.*
 import com.planlock.app.api.dto.*
 import com.planlock.app.record.RecordStore
+import com.planlock.app.record.entity.UserPluginEntity
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
@@ -22,7 +23,7 @@ class AppSync private constructor(context: Context) {
     private val records = RecordStore(app)
     var beforePlanMapping: suspend (Long, Long) -> Unit = { _, _ -> }
     var afterGuestMerge: suspend (List<String>, String) -> Unit = { _, _ -> }
-    var onUserPluginsPulled: (suspend (List<SyncUserPluginView>) -> Unit)? = null
+    var onUserPluginsPulled: (suspend (List<UserPluginEntity>) -> Unit)? = null
     var onPluginRecordsPulled: (suspend (List<SyncPluginRecordView>) -> Unit)? = null
     private val client = SyncClient(api, records, owner = { TokenStore.userId }) { old, new -> beforePlanMapping(old, new) }
     val cache = SyncOverviewCache(app.planLockPreferences)
@@ -119,6 +120,12 @@ class AppSync private constructor(context: Context) {
         uploads.trySend(records.currentScope())
     }
 
+    suspend fun effectiveUserPlugins(): List<UserPluginEntity> = records.effectiveUserPlugins()
+
+    suspend fun userPlugin(pluginId: String): UserPluginEntity? = records.userPlugin(pluginId)
+
+    suspend fun userPluginConfigJson(pluginId: String): String? = records.userPlugin(pluginId)?.configJson
+
     suspend fun recordUserPluginChange(
         pluginId: String,
         pluginVersion: String,
@@ -126,6 +133,7 @@ class AppSync private constructor(context: Context) {
         enabled: Boolean,
         configJson: String? = null,
         deleted: Boolean = false,
+        preserveConfigWhenNull: Boolean = true,
     ) {
         withLocalMutation {
             records.saveUserPlugin(
@@ -135,6 +143,7 @@ class AppSync private constructor(context: Context) {
                 enabled = enabled,
                 configJson = configJson,
                 deleted = deleted,
+                preserveConfigWhenNull = preserveConfigWhenNull,
             )
         }
         localChangesCommitted()
@@ -271,7 +280,9 @@ class AppSync private constructor(context: Context) {
         pulledSnapshot?.let { pulled ->
             if (owner == TokenStore.userId) {
                 try {
-                    pulled.userPlugins?.let { onUserPluginsPulled?.invoke(it) }
+                    if (pulled.userPlugins != null) {
+                        onUserPluginsPulled?.invoke(records.effectiveUserPlugins())
+                    }
                     pulled.pluginRecords?.let { onPluginRecordsPulled?.invoke(it) }
                 } catch (e: CancellationException) {
                     throw e

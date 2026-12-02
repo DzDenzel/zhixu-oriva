@@ -1178,6 +1178,8 @@ class RecordStore(private val database: PlanLockDatabase, private val historySco
 
     suspend fun userPlugin(pluginId: String): UserPluginEntity? = scopedTransaction { userPluginDao.byPluginId(pluginId) }
 
+    suspend fun effectiveUserPlugins(): List<UserPluginEntity> = scopedTransaction { userPluginDao.all() }
+
     suspend fun saveUserPlugin(
         pluginId: String,
         pluginVersion: String,
@@ -1185,14 +1187,18 @@ class RecordStore(private val database: PlanLockDatabase, private val historySco
         enabled: Boolean,
         configJson: String? = null,
         deleted: Boolean = false,
+        preserveConfigWhenNull: Boolean = true,
     ) = scopedTransaction {
         require(pluginId.isNotBlank() && pluginId.length <= 128) { "插件标识无效" }
         require(pluginVersion.isNotBlank() && pluginVersion.length <= 64) { "插件版本无效" }
         require(sourceId.isNotBlank() && sourceId.length <= 64) { "插件来源无效" }
-        configJson?.let {
-            require(it.toByteArray(Charsets.UTF_8).size <= MAX_PLUGIN_RECORD_JSON_BYTES) { "插件配置超出大小上限" }
-        }
         val existing = userPluginDao.byPluginId(pluginId)
+        val effectiveConfigJson = when {
+            configJson != null -> configJson
+            preserveConfigWhenNull -> existing?.configJson
+            else -> null
+        }
+        effectiveConfigJson?.let { validatePluginJson(it, "插件配置") }
         val pendingRows = pendingDao.all().filter {
             it.type == "user_plugin_upsert" && Json.decodeFromString<UserPluginPendingUpsert>(it.payload.orEmpty()).item.pluginId == pluginId
         }
@@ -1210,7 +1216,7 @@ class RecordStore(private val database: PlanLockDatabase, private val historySco
                     pluginVersion = pluginVersion,
                     sourceId = sourceId,
                     enabled = enabled,
-                    configJson = configJson,
+                    configJson = effectiveConfigJson,
                     syncVersion = existing?.syncVersion ?: 0L,
                     deleted = deleted,
                     createdAt = existing?.createdAt,
@@ -1225,7 +1231,7 @@ class RecordStore(private val database: PlanLockDatabase, private val historySco
             pluginVersion = pluginVersion,
             sourceId = sourceId,
             enabled = enabled,
-            configJson = configJson,
+            configJson = effectiveConfigJson,
             baseVersion = baseVersion,
             deleted = deleted,
         )
@@ -1327,9 +1333,7 @@ class RecordStore(private val database: PlanLockDatabase, private val historySco
 
     suspend fun setPluginRecord(pluginId: String, recordKey: String, payloadJson: String) = scopedTransaction {
         validatePluginStorageKey(pluginId, recordKey)
-        require(payloadJson.toByteArray(Charsets.UTF_8).size <= MAX_PLUGIN_RECORD_JSON_BYTES) {
-            "单条插件数据不得超过 16 KiB"
-        }
+        validatePluginJson(payloadJson, "单条插件数据")
         val existing = pluginRecordDao.byKey(pluginId, recordKey)
         if (existing == null || existing.deleted) {
             val activeCount = pluginRecordDao.countActiveForPlugin(pluginId)
@@ -1515,9 +1519,33 @@ class RecordStore(private val database: PlanLockDatabase, private val historySco
         require(recordKey.isNotBlank() && recordKey.length <= 128 && recordKey.none { it.isISOControl() }) { "存储键无效" }
     }
 
+    internal fun validatePluginJson(raw: String, label: String = "单条插件数据") {
+        val trimmed = raw.trim()
+        require(trimmed.isNotEmpty()) { "${label}不能为空" }
+        require(Charsets.UTF_8.newEncoder().canEncode(raw)) { "${label}包含无效字符（无法 UTF-8 编码）" }
+        require(raw.toByteArray(Charsets.UTF_8).size <= MAX_PLUGIN_RECORD_JSON_BYTES) {
+            "${label}不得超过 16 KiB"
+        }
+        val validRoot = trimmed == "true" ||
+            trimmed == "false" ||
+            trimmed == "null" ||
+            STRICT_JSON_NUMBER.matches(trimmed) ||
+            trimmed.startsWith("{") ||
+            trimmed.startsWith("[") ||
+            trimmed.startsWith("\"")
+        require(validRoot && runCatching { strictPluginJson.parseToJsonElement(trimmed) }.isSuccess) {
+            "${label}必须是合法的单根 JSON"
+        }
+    }
+
     companion object {
         const val MAX_PLUGIN_RECORD_JSON_BYTES = 16 * 1024
         const val MAX_PLUGIN_RECORDS_PER_PLUGIN = 200
+        private val STRICT_JSON_NUMBER = Regex("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")
+        private val strictPluginJson = Json {
+            isLenient = false
+            allowSpecialFloatingPointValues = false
+        }
         private val pendingMutex = Mutex()
         private val METADATA_TYPES = setOf("plan_identity", "schedule_identity", "journal_identity", "journal_attempted", "local_confirmation", "sync_conflict", "bulk_delete", "plan_restoration", "schedule_restoration", "history_seed")
     }

@@ -113,12 +113,47 @@ private enum class StoreTab(val label: String) {
     AVAILABLE("可安装"),
 }
 
-private data class StoreCatalogEntry(
+internal data class StoreCatalogEntry(
     val item: PluginCatalogItem,
     val document: PluginCatalogDocument,
     val customSource: CustomPluginSource?,
     val publicCatalogUrl: String? = null,
+    val fallbackCandidates: List<StoreCatalogEntry> = emptyList(),
 )
+
+internal fun mergeStoreCatalogEntries(collected: List<StoreCatalogEntry>): List<StoreCatalogEntry> {
+    if (collected.isEmpty()) return emptyList()
+    val grouped = linkedMapOf<String, MutableList<StoreCatalogEntry>>()
+    collected.forEach { entry ->
+        grouped.getOrPut(entry.item.id) { mutableListOf() }.add(entry)
+    }
+    return grouped.values.map { list ->
+        val deduped = list.distinctBy { Triple(it.document.sourceId, it.item.version, it.item.downloadUrl) }
+        val primary = deduped.first()
+        primary.copy(fallbackCandidates = deduped.drop(1))
+    }
+}
+
+internal fun installWithCatalogFallbacks(
+    candidates: List<StoreCatalogEntry>,
+    existingConfigJson: String?,
+    installOne: (StoreCatalogEntry, String?) -> PluginInstallResult,
+): Pair<PluginInstallResult, StoreCatalogEntry?> {
+    var lastFailure: PluginInstallResult.Failed? = null
+    candidates.forEach { candidate ->
+        if (candidate.customSource != null) {
+            PluginSourcePolicy.validateCatalogForCustomSource(candidate.customSource, candidate.document)
+        }
+        val result = installOne(candidate, existingConfigJson)
+        if (result is PluginInstallResult.Installed) {
+            return result to candidate
+        }
+        if (result is PluginInstallResult.Failed) {
+            lastFailure = result
+        }
+    }
+    return (lastFailure ?: PluginInstallResult.Failed("未找到可用的安装包")) to null
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -172,15 +207,12 @@ fun PluginSettingsScreen(
         val (entries, firstError) = withContext(Dispatchers.IO) {
             val collected = mutableListOf<StoreCatalogEntry>()
             var error: Throwable? = null
-            var loadedOfficial = false
-            var loadedCommunity = false
 
             if (hasBackend) {
                 runCatching {
                     val doc = client.fetch(connectionConfig.catalogUrl("official"), lanAllowed = connectionConfig.lanAllowed)
                     if (doc.sourceType == PluginSourceType.OFFICIAL) {
                         doc.plugins.forEach { collected += StoreCatalogEntry(it, doc, null, publicCatalogUrl = null) }
-                        loadedOfficial = doc.plugins.isNotEmpty()
                     }
                 }.onFailure { if (it is CancellationException) throw it; if (error == null) error = it }
 
@@ -188,42 +220,37 @@ fun PluginSettingsScreen(
                     val doc = client.fetch(connectionConfig.catalogUrl("third-party"), lanAllowed = connectionConfig.lanAllowed)
                     if (doc.sourceType == PluginSourceType.THIRD_PARTY) {
                         doc.plugins.forEach { collected += StoreCatalogEntry(it, doc, null, publicCatalogUrl = null) }
-                        loadedCommunity = doc.plugins.isNotEmpty()
                     }
                 }.onFailure { if (it is CancellationException) throw it }
             }
 
-            if (!loadedOfficial) {
-                runCatching {
-                    val doc = client.fetch(
-                        url = PluginTrustAnchors.OFFICIAL_PUBLIC_CATALOG_URL,
-                        lanAllowed = false,
-                        fallbackSourceId = "official",
-                        fallbackSourceType = PluginSourceType.OFFICIAL,
-                    )
-                    if (doc.sourceType == PluginSourceType.OFFICIAL) {
-                        doc.plugins.forEach {
-                            collected += StoreCatalogEntry(it, doc, null, publicCatalogUrl = PluginTrustAnchors.OFFICIAL_PUBLIC_CATALOG_URL)
-                        }
+            runCatching {
+                val doc = client.fetch(
+                    url = PluginTrustAnchors.OFFICIAL_PUBLIC_CATALOG_URL,
+                    lanAllowed = false,
+                    fallbackSourceId = "official",
+                    fallbackSourceType = PluginSourceType.OFFICIAL,
+                )
+                if (doc.sourceType == PluginSourceType.OFFICIAL) {
+                    doc.plugins.forEach {
+                        collected += StoreCatalogEntry(it, doc, null, publicCatalogUrl = PluginTrustAnchors.OFFICIAL_PUBLIC_CATALOG_URL)
                     }
-                }.onFailure { if (it is CancellationException) throw it; if (error == null) error = it }
-            }
+                }
+            }.onFailure { if (it is CancellationException) throw it; if (error == null) error = it }
 
-            if (!loadedCommunity) {
-                runCatching {
-                    val doc = client.fetch(
-                        url = PluginTrustAnchors.COMMUNITY_PUBLIC_CATALOG_URL,
-                        lanAllowed = false,
-                        fallbackSourceId = "oriva-community-examples",
-                        fallbackSourceType = PluginSourceType.THIRD_PARTY,
-                    )
-                    if (doc.sourceType == PluginSourceType.THIRD_PARTY) {
-                        doc.plugins.forEach {
-                            collected += StoreCatalogEntry(it, doc, null, publicCatalogUrl = PluginTrustAnchors.COMMUNITY_PUBLIC_CATALOG_URL)
-                        }
+            runCatching {
+                val doc = client.fetch(
+                    url = PluginTrustAnchors.COMMUNITY_PUBLIC_CATALOG_URL,
+                    lanAllowed = false,
+                    fallbackSourceId = "oriva-community-examples",
+                    fallbackSourceType = PluginSourceType.THIRD_PARTY,
+                )
+                if (doc.sourceType == PluginSourceType.THIRD_PARTY) {
+                    doc.plugins.forEach {
+                        collected += StoreCatalogEntry(it, doc, null, publicCatalogUrl = PluginTrustAnchors.COMMUNITY_PUBLIC_CATALOG_URL)
                     }
-                }.onFailure { if (it is CancellationException) throw it }
-            }
+                }
+            }.onFailure { if (it is CancellationException) throw it }
 
             if (!snapshot.safeMode) {
                 customSources.forEach { custom ->
@@ -236,7 +263,7 @@ fun PluginSettingsScreen(
                     }.onFailure { if (it is CancellationException) throw it }
                 }
             }
-            collected.distinctBy { it.item.id } to error
+            mergeStoreCatalogEntries(collected) to error
         }
         storeEntries = entries
         catalogError = if (entries.isEmpty() && firstError != null) formatPluginNetworkError(firstError) else null
@@ -252,15 +279,18 @@ fun PluginSettingsScreen(
         scope.launch {
             installingId = entry.item.id
             val msg = try {
-                if (entry.customSource != null) {
-                    PluginSourcePolicy.validateCatalogForCustomSource(entry.customSource, entry.document)
-                }
-                val result = withContext(Dispatchers.IO) {
-                    platform.install(
-                        entry = entry.item.toEntry(entry.document),
-                        customSource = entry.customSource,
-                        enableAfterInstall = true,
-                    )
+                val existingConfig = platform.snapshot().installed.firstOrNull { it.manifest.id == entry.item.id }?.configJson
+                    ?: sync.userPluginConfigJson(entry.item.id)
+                val candidates = listOf(entry) + entry.fallbackCandidates
+                val (result, succeededEntry) = withContext(Dispatchers.IO) {
+                    installWithCatalogFallbacks(candidates, existingConfig) { candidate, preservedConfig ->
+                        platform.install(
+                            entry = candidate.item.toEntry(candidate.document),
+                            customSource = candidate.customSource,
+                            enableAfterInstall = true,
+                            configJson = preservedConfig,
+                        )
+                    }
                 }
                 refreshSnapshot()
                 when (result) {
@@ -270,13 +300,16 @@ fun PluginSettingsScreen(
                             pluginVersion = result.manifest.version,
                             sourceId = result.manifest.sourceId,
                             enabled = true,
+                            configJson = existingConfig,
                             deleted = false,
                         )
-                        if (hasBackend && entry.publicCatalogUrl != null) {
+                        val publicUrl = succeededEntry?.publicCatalogUrl
+                            ?: entry.fallbackCandidates.firstOrNull { it.publicCatalogUrl != null }?.publicCatalogUrl
+                        if (hasBackend && publicUrl != null) {
                             sync.bestEffortCachePlugin(
                                 sourceId = result.manifest.sourceId,
                                 pluginId = result.manifest.id,
-                                catalogUrl = entry.publicCatalogUrl,
+                                catalogUrl = publicUrl,
                             )
                         }
                         "${result.manifest.name} 已安装并启用"
@@ -599,6 +632,7 @@ fun PluginSettingsScreen(
                                             pluginVersion = record.manifest.version,
                                             sourceId = record.manifest.sourceId,
                                             enabled = nextEnabled,
+                                            configJson = record.configJson,
                                             deleted = false,
                                         )
                                     }
@@ -653,6 +687,7 @@ fun PluginSettingsScreen(
                                             pluginVersion = record.manifest.version,
                                             sourceId = record.manifest.sourceId,
                                             enabled = nextEnabled,
+                                            configJson = record.configJson,
                                             deleted = false,
                                         )
                                     }
@@ -991,8 +1026,14 @@ fun PluginRepositoryScreen(sourceType: PluginSourceType, onBack: () -> Unit) {
                                 if (activeCustomSource != null) {
                                     PluginSourcePolicy.validateCatalogForCustomSource(activeCustomSource, doc)
                                 }
+                                val existingConfig = installed?.configJson ?: sync.userPluginConfigJson(item.id)
                                 val result = withContext(Dispatchers.IO) {
-                                    platform.install(item.toEntry(doc), activeCustomSource, enableAfterInstall = true)
+                                    platform.install(
+                                        entry = item.toEntry(doc),
+                                        customSource = activeCustomSource,
+                                        enableAfterInstall = true,
+                                        configJson = existingConfig,
+                                    )
                                 }
                                 platformSnapshot = platform.snapshot()
                                 when (result) {
@@ -1002,6 +1043,7 @@ fun PluginRepositoryScreen(sourceType: PluginSourceType, onBack: () -> Unit) {
                                             pluginVersion = result.manifest.version,
                                             sourceId = result.manifest.sourceId,
                                             enabled = true,
+                                            configJson = existingConfig,
                                             deleted = false,
                                         )
                                         "${result.manifest.name} 已安装并启用"

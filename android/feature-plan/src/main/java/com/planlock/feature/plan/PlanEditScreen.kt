@@ -450,8 +450,15 @@ fun PlanEditScreen(planId: Long?, initialTitle: String? = null, onDone: () -> Un
             editorContributions.forEach { bound ->
                 val form = bound.contribution as? PluginContribution.FormSection
                 if (form != null) androidx.compose.runtime.key("plugin:${bound.pluginId}:${form.id}") {
-                    val values = remember(configRevision, draftPlanId, form, authState.dataScope) {
-                        if (authState.dataScope == editorScope) configuration.values(editorScope, draftPlanId, bound.pluginId, form.fields) else emptyMap()
+                    val installDefaults = remember(bound.pluginId, configRevision) {
+                        val rawConfig = com.planlock.plugin.PluginPlatform.get(context).snapshot().installed
+                            .firstOrNull { it.manifest.id == bound.pluginId }?.configJson
+                        com.planlock.plugin.parseInstallConfigDefaults(rawConfig)
+                    }
+                    val values = remember(configRevision, draftPlanId, form, authState.dataScope, installDefaults) {
+                        if (authState.dataScope == editorScope) {
+                            configuration.values(editorScope, draftPlanId, bound.pluginId, form.fields, defaults = installDefaults)
+                        } else emptyMap()
                     }
                     PluginFormContent(form, values, pluginBusy) { field, value ->
                         if (!pluginBusy) {

@@ -79,9 +79,7 @@ class JsPluginBridge(
                     val rawValue = args["value"] ?: throw IllegalArgumentException("Storage value required")
                     require(rawValue !is JsonNull) { "Storage value cannot be null" }
                     val valueJson = if (rawValue is JsonPrimitive && rawValue.isString) rawValue.content else rawValue.toString()
-                    require(valueJson.toByteArray(Charsets.UTF_8).size <= MAX_STORAGE_VALUE_BYTES) {
-                        "Storage value exceeds 16 KiB"
-                    }
+                    requireValidJsonPayload(valueJson, MAX_STORAGE_VALUE_BYTES)
                     storage.set(ownerId, key, valueJson)
                     success(buildJsonObject { put("ok", true) })
                 }
@@ -199,6 +197,7 @@ class JsPluginBridge(
         const val MAX_STORAGE_KEYS = 200
         private const val MAX_STORAGE_KEY_LEN = 128
         private const val MAX_CALLS = 256
+        private val strictJson = Json { isLenient = false; allowSpecialFloatingPointValues = false }
         private val OPERATIONS = mapOf(
             "overlay" to PluginCapability.OVERLAY, "home" to PluginCapability.HOME,
             "haptic" to PluginCapability.HAPTIC, "feedback" to PluginCapability.FEEDBACK,
@@ -209,5 +208,29 @@ class JsPluginBridge(
             "storage.remove" to PluginCapability.STORAGE,
             "storage.list" to PluginCapability.STORAGE,
         )
+
+        private val STRICT_JSON_NUMBER = Regex("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")
+
+        internal fun requireValidJsonPayload(raw: String, maxBytes: Int = MAX_STORAGE_VALUE_BYTES) {
+            val trimmed = raw.trim()
+            require(trimmed.isNotEmpty()) { "Storage value must not be blank" }
+            require(Charsets.UTF_8.newEncoder().canEncode(raw)) { "Storage value contains invalid UTF-8" }
+            require(raw.toByteArray(Charsets.UTF_8).size <= maxBytes) {
+                "Storage value exceeds $maxBytes UTF-8 bytes"
+            }
+            val validRoot = trimmed == "true" ||
+                trimmed == "false" ||
+                trimmed == "null" ||
+                STRICT_JSON_NUMBER.matches(trimmed) ||
+                trimmed.startsWith("{") ||
+                trimmed.startsWith("[") ||
+                trimmed.startsWith("\"")
+            require(validRoot) { "Storage value must be valid complete JSON" }
+            try {
+                strictJson.parseToJsonElement(trimmed)
+            } catch (error: Exception) {
+                throw IllegalArgumentException("Storage value must be valid complete JSON", error)
+            }
+        }
     }
 }

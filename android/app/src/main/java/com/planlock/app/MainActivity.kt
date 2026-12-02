@@ -324,11 +324,36 @@ private fun AppContent(
             sync.onPluginRecordsPulled = { PluginSyncBridge.onPluginRecordsSynced() }
             val configuration = com.planlock.plugin.PluginConfigurationStore(context)
             configuration.registerLegacyOwner(com.planlock.app.api.TokenStore.legacyOwnerScope(context.planLockPreferences.data.first()))
-            com.planlock.plugin.PluginHostConfiguration.read = { manifest, planId ->
-                configuration.values(com.planlock.app.api.TokenStore.state.value.dataScope, planId, manifest.id,
-                    manifest.contributions.filterIsInstance<com.planlock.plugin.PluginContribution.FormSection>().flatMap { it.fields })
+            com.planlock.plugin.PluginHostConfiguration.readInstallConfig = { manifest ->
+                com.planlock.plugin.PluginPlatform.get(context).snapshot().installed
+                    .firstOrNull { it.manifest.id == manifest.id }?.configJson
             }
-            com.planlock.plugin.PluginPlatform.get(context)
+            com.planlock.plugin.PluginHostConfiguration.read = { manifest, planId ->
+                val defaults = com.planlock.plugin.parseInstallConfigDefaults(
+                    com.planlock.plugin.PluginHostConfiguration.readInstallConfig(manifest)
+                )
+                configuration.values(
+                    com.planlock.app.api.TokenStore.state.value.dataScope,
+                    planId,
+                    manifest.id,
+                    manifest.contributions.filterIsInstance<com.planlock.plugin.PluginContribution.FormSection>().flatMap { it.fields },
+                    defaults = defaults,
+                )
+            }
+            val platform = com.planlock.plugin.PluginPlatform.get(context)
+            val localEffective = runCatching { sync.effectiveUserPlugins() }.getOrDefault(emptyList())
+            val needsStartupReconcile = localEffective.any { row ->
+                val current = platform.snapshot().installed.firstOrNull { it.manifest.id == row.pluginId }
+                if (row.deleted) current != null
+                else current == null ||
+                    current.manifest.version != row.pluginVersion ||
+                    !platform.isArtifactHealthy(current) ||
+                    current.enabled != row.enabled ||
+                    current.configJson != row.configJson
+            }
+            if (needsStartupReconcile) {
+                runCatching { PluginSyncBridge.reconcilePulledUserPlugins(context, localEffective) }
+            }
         }
     }
 

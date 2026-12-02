@@ -117,6 +117,7 @@ class PluginPlatform private constructor(context: Context) {
         entry: PluginCatalogEntry,
         customSource: CustomPluginSource? = null,
         enableAfterInstall: Boolean = false,
+        configJson: String? = null,
     ): PluginInstallResult {
         val effectiveSafeMode = if (customSource == null && entry.manifest.sourceId in PluginTrustAnchors.fingerprintsBySource) {
             false
@@ -130,6 +131,7 @@ class PluginPlatform private constructor(context: Context) {
         )
         if (result is PluginInstallResult.Installed) {
             synchronized(reloadLock) {
+                val resolvedConfigJson = configJson ?: stateStore.record(result.manifest.id)?.configJson
                 if (enableAfterInstall && !stateStore.snapshot().globalEnabled) {
                     stateStore.setGlobalEnabled(true)
                 }
@@ -140,6 +142,7 @@ class PluginPlatform private constructor(context: Context) {
                         sha256 = result.sha256,
                         signerFingerprint = result.signerFingerprint,
                         enabled = enableAfterInstall,
+                        configJson = resolvedConfigJson,
                     )
                 )
                 reload()
@@ -153,6 +156,27 @@ class PluginPlatform private constructor(context: Context) {
             stateStore.setGlobalEnabled(true)
         }
         stateStore.setEnabled(id, enabled).also { reload() }
+    }
+
+    fun setPluginConfigJson(id: String, configJson: String?): Boolean = synchronized(reloadLock) {
+        stateStore.setConfigJson(id, configJson).also { changed -> if (changed) reload() }
+    }
+
+    fun markInstallFailed(id: String, message: String) = synchronized(reloadLock) {
+        if (stateStore.record(id) != null) {
+            stateStore.setEnabled(id, false)
+            stateStore.setError(id, message)
+            reload()
+        }
+    }
+
+    fun isArtifactHealthy(record: InstalledPluginRecord): Boolean {
+        if (record.lastError != null) return false
+        val artifact = File(record.path)
+        if (!artifact.isFile || artifact.length() <= 0L) return false
+        return runCatching {
+            verifier.verify(artifact, record.manifest.sourceId).sha256.equals(record.sha256, ignoreCase = true)
+        }.getOrDefault(false)
     }
 
     fun uninstall(id: String): Boolean = synchronized(reloadLock) {

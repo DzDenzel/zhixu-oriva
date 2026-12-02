@@ -33,4 +33,18 @@ object PluginHostStorage : PluginStorageProvider {
 
 object PluginHostConfiguration {
     @Volatile var read: (PluginManifest, Long) -> Map<String, String> = { _, _ -> emptyMap() }
+    @Volatile var readInstallConfig: (PluginManifest) -> String? = { null }
+}
+
+fun parseInstallConfigDefaults(rawJson: String?): Map<String, String> {
+    val trimmed = rawJson?.trim()?.takeIf { it.isNotEmpty() } ?: return emptyMap()
+    val obj = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(trimmed) }.getOrNull()
+        as? kotlinx.serialization.json.JsonObject ?: return emptyMap()
+    return buildMap {
+        obj.forEach { (key, el) ->
+            if (el is kotlinx.serialization.json.JsonPrimitive && el !is kotlinx.serialization.json.JsonNull) {
+                put(key, el.content)
+            }
+        }
+    }
 }

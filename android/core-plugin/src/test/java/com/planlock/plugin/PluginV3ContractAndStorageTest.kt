@@ -1,9 +1,12 @@
 package com.planlock.plugin
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -203,5 +206,85 @@ class PluginV3ContractAndStorageTest {
         assertEquals("official", decoded.sourceId)
         assertEquals("./plugin-focus-advice-0.1.0.pljs", decoded.plugins.single().downloadUrl)
         assertEquals(PluginType.JS, decoded.plugins.single().type)
+    }
+
+    @Test
+    fun storageSetEnforcesStrictSingleRootJsonAndExact16KiBUtf8Boundary() {
+        val backing = linkedMapOf<Pair<String, String>, String>()
+        val provider = object : PluginStorageProvider {
+            override fun get(pluginId: String, key: String): String? = backing[pluginId to key]
+            override fun set(pluginId: String, key: String, valueJson: String) { backing[pluginId to key] = valueJson }
+            override fun remove(pluginId: String, key: String) { backing.remove(pluginId to key) }
+            override fun list(pluginId: String, prefix: String?): List<Pair<String, String>> = emptyList()
+        }
+        val bridge = JsPluginBridge(setOf(PluginCapability.STORAGE), EmptyPluginCapabilities, EmptyPluginQueryProvider, "quick-notes", provider)
+
+        // Reject bare string, blank, trailing tokens, NaN, and invalid UTF-16 surrogates
+        assertTrue(bridge.postMessage("""{"op":"storage.set","args":{"key":"k1","value":"hello"}}""").contains("INVALID_REQUEST"))
+        assertTrue(bridge.postMessage("""{"op":"storage.set","args":{"key":"k1","value":""}}""").contains("INVALID_REQUEST"))
+        assertTrue(bridge.postMessage("""{"op":"storage.set","args":{"key":"k1","value":"   "}}""").contains("INVALID_REQUEST"))
+        assertTrue(bridge.postMessage("""{"op":"storage.set","args":{"key":"k1","value":"{\"a\":1} extra"}}""").contains("INVALID_REQUEST"))
+        assertTrue(bridge.postMessage("""{"op":"storage.set","args":{"key":"k1","value":"NaN"}}""").contains("INVALID_REQUEST"))
+        assertTrue(bridge.postMessage("""{"op":"storage.set","args":{"key":"k1","value":"\"broken-\uD800\""}}""").contains("INVALID_REQUEST"))
+        assertNull(backing["quick-notes" to "k1"])
+
+        // Exact 16384 UTF-8 bytes with multibyte CJK characters:
+        // quotes (2) + 5460 * 3 bytes ("中") + 2 bytes ("xx") = 16384 bytes
+        val exact16KiB = "\"${"中".repeat(5460)}xx\""
+        assertEquals(16 * 1024, exact16KiB.toByteArray(Charsets.UTF_8).size)
+        val okReq = Json.parseToJsonElement(
+            kotlinx.serialization.json.buildJsonObject {
+                put("op", kotlinx.serialization.json.JsonPrimitive("storage.set"))
+                put("args", kotlinx.serialization.json.buildJsonObject {
+                    put("key", kotlinx.serialization.json.JsonPrimitive("exact"))
+                    put("value", kotlinx.serialization.json.JsonPrimitive(exact16KiB))
+                })
+            }.toString()
+        )
+        val exactResp = bridge.postMessage(okReq.toString())
+        assertTrue(exactResp, exactResp.contains("\"ok\":true"))
+
+        // 16385 UTF-8 bytes fails
+        val over16KiB = "\"${"中".repeat(5460)}xxx\""
+        assertEquals(16 * 1024 + 1, over16KiB.toByteArray(Charsets.UTF_8).size)
+        val overReq = kotlinx.serialization.json.buildJsonObject {
+            put("op", kotlinx.serialization.json.JsonPrimitive("storage.set"))
+            put("args", kotlinx.serialization.json.buildJsonObject {
+                put("key", kotlinx.serialization.json.JsonPrimitive("over"))
+                put("value", kotlinx.serialization.json.JsonPrimitive(over16KiB))
+            })
+        }.toString()
+        assertTrue(bridge.postMessage(overReq).contains("INVALID_REQUEST"))
+    }
+
+    @Test
+    fun jsRuntimeReadsInstallConfigDefaultsAndMergesPerPlanConfiguration() {
+        val manifest = PluginManifestCodec.decode(v3ManifestJson)
+        val previousReader = PluginHostConfiguration.read
+        try {
+            PluginHostConfiguration.read = { _, planId ->
+                if (planId == 42L) mapOf("mode" to "strict") else emptyMap()
+            }
+            val runtime = JsPluginRuntime(
+                manifest = manifest,
+                source = "function entryPoint() {}",
+                queries = EmptyPluginQueryProvider,
+                installConfigJson = """{"mode":"gentle","dailyGoal":3,"enabled":true}""",
+            )
+            val parsedConfig = runtime.resolveInstallConfigElement().jsonObject
+            assertEquals("gentle", parsedConfig["mode"]!!.jsonPrimitive.content)
+            assertEquals("3", parsedConfig["dailyGoal"]!!.jsonPrimitive.content)
+
+            val defaultsOnly = runtime.configuration(planId = 1L)
+            assertEquals("gentle", defaultsOnly["mode"]!!.jsonPrimitive.content)
+            assertEquals("3", defaultsOnly["dailyGoal"]!!.jsonPrimitive.content)
+            assertEquals("true", defaultsOnly["enabled"]!!.jsonPrimitive.content)
+
+            val overridden = runtime.configuration(planId = 42L)
+            assertEquals("strict", overridden["mode"]!!.jsonPrimitive.content)
+            assertEquals("3", overridden["dailyGoal"]!!.jsonPrimitive.content)
+        } finally {
+            PluginHostConfiguration.read = previousReader
+        }
     }
 }

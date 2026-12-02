@@ -52,10 +52,20 @@ class PluginConfigurationStore(context: Context) {
         }
     }
 
-    fun values(scope: String, planId: Long, pluginId: String, fields: List<PluginFormField>): Map<String, String> = synchronized(namespaceLock) {
+    fun values(
+        scope: String,
+        planId: Long,
+        pluginId: String,
+        fields: List<PluginFormField>,
+        defaults: Map<String, String> = emptyMap(),
+    ): Map<String, String> = synchronized(namespaceLock) {
         val canonical = canonicalPlanId(scope, planId)
-        fields.associate { field -> field.id to (preferences.getString("${namespace(scope)}$canonical:${pluginId.length}:$pluginId:${field.id}", null)
-            ?.takeIf { validFormValue(field, it) } ?: field.value.content) }
+        fields.associate { field ->
+            val saved = preferences.getString("${namespace(scope)}$canonical:${pluginId.length}:$pluginId:${field.id}", null)
+                ?.takeIf { validFormValue(field, it) }
+            val fallback = defaults[field.id]?.takeIf { validFormValue(field, it) }
+            field.id to (saved ?: fallback ?: field.value.content)
+        }
     }
 
     fun save(scope: String, planId: Long, pluginId: String, field: PluginFormField, value: String) = synchronized(namespaceLock) {
@@ -117,10 +127,20 @@ class PluginConfigurationStore(context: Context) {
         }
     }
 
-    fun values(userId: Long?, planId: Long, pluginId: String, fields: List<PluginFormField>): Map<String, String> = synchronized(namespaceLock) {
+    fun values(
+        userId: Long?,
+        planId: Long,
+        pluginId: String,
+        fields: List<PluginFormField>,
+        defaults: Map<String, String> = emptyMap(),
+    ): Map<String, String> = synchronized(namespaceLock) {
         val canonical = canonicalPlanId(userId, planId)
-        fields.associate { field -> field.id to (preferences.getString(prefix(userId, canonical, pluginId) + field.id, null)
-            ?.takeIf { validFormValue(field, it) } ?: field.value.content) }
+        fields.associate { field ->
+            val saved = preferences.getString(prefix(userId, canonical, pluginId) + field.id, null)
+                ?.takeIf { validFormValue(field, it) }
+            val fallback = defaults[field.id]?.takeIf { validFormValue(field, it) }
+            field.id to (saved ?: fallback ?: field.value.content)
+        }
     }
 
     fun save(userId: Long?, planId: Long, pluginId: String, field: PluginFormField, value: String) = synchronized(namespaceLock) {

@@ -16,6 +16,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,17 +42,45 @@ import com.planlock.design.DestructiveButton
 import com.planlock.design.InkText
 import com.planlock.design.InkTone
 import com.planlock.design.PersistentStatus
+import com.planlock.design.PluginFormContent
 import com.planlock.design.UIStatePanel
 import com.planlock.design.UiState
 import com.planlock.design.rememberPermissionPresentation
 import com.planlock.design.rememberPluginPermissionPrompt
 import com.planlock.plugin.PluginCapabilityCatalog
 import com.planlock.plugin.PluginContribution
+import com.planlock.plugin.PluginFormField
+import com.planlock.plugin.PluginLiveContributionProvider
 import com.planlock.plugin.PluginPlatform
 import com.planlock.plugin.PluginRuntimeRegistry
 import com.planlock.plugin.PluginSourceType
 import com.planlock.plugin.PluginTrustAnchors
+import com.planlock.plugin.parseInstallConfigDefaults
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+
+internal fun mergePluginConfigJson(
+    existingJson: String?,
+    field: PluginFormField,
+    value: String,
+): String {
+    val base = existingJson?.trim()?.takeIf { it.isNotEmpty() }
+        ?.let { runCatching { Json.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+    val updated = buildJsonObject {
+        base?.forEach { (k, v) -> put(k, v) }
+        val encoded = when (field.kind) {
+            "switch" -> JsonPrimitive(value == "true")
+            else -> JsonPrimitive(value)
+        }
+        put(field.id, encoded)
+    }.toString()
+    require(updated.toByteArray(Charsets.UTF_8).size <= 16 * 1024) { "插件配置超出 16 KiB 上限" }
+    return updated
+}
 
 @Composable
 fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
@@ -59,6 +88,7 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
     val platform = remember { PluginPlatform.get(context) }
     val sync = remember { AppSync.get(context) }
     val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
     val owner = LocalLifecycleOwner.current
     val loaded by PluginRuntimeRegistry.plugins.collectAsState()
     var snapshot by remember { mutableStateOf(platform.snapshot()) }
@@ -66,6 +96,7 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
     val granted = rememberPermissionPresentation().granted
     val permissionPrompt = rememberPluginPermissionPrompt()
     var confirmUninstall by remember { mutableStateOf(false) }
+    var configBusy by remember { mutableStateOf(false) }
     var showDeveloperOptions by rememberSaveable { mutableStateOf(false) }
 
     DisposableEffect(owner, platform) {
@@ -105,7 +136,7 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
         )
     }
 
-    PluginScaffold("扩展详情", onBack) { padding ->
+    PluginScaffold("扩展详情", onBack, snackbar = snackbar) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -145,6 +176,7 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                                             pluginVersion = manifest.version,
                                             sourceId = manifest.sourceId,
                                             enabled = enabled,
+                                            configJson = record.configJson,
                                             deleted = false,
                                         )
                                     }
@@ -223,6 +255,51 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                                             val current = platform.snapshot().installed.firstOrNull { it.manifest.id == pluginId }
                                             current?.let { permissionPrompt.request(it.manifest, contribution) }
                                         }) { Text("前往开启") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                val liveContributions = (loaded.firstOrNull { it.manifest.id == pluginId }?.instance as? PluginLiveContributionProvider)
+                    ?.liveContributions() ?: manifest.contributions
+                val formSections = liveContributions.filterIsInstance<PluginContribution.FormSection>()
+                if (formSections.isNotEmpty()) {
+                    item {
+                        val configDefaults = remember(record.configJson) { parseInstallConfigDefaults(record.configJson) }
+                        PluginCard {
+                            Text("扩展配置", style = MaterialTheme.typography.titleMedium)
+                            formSections.forEach { form ->
+                                val values = form.fields.associate { field ->
+                                    field.id to (configDefaults[field.id] ?: field.value.content)
+                                }
+                                PluginFormContent(form, values, busy = configBusy) { field, value ->
+                                    if (!configBusy) {
+                                        configBusy = true
+                                        scope.launch {
+                                            val feedbackMsg = try {
+                                                val updatedJson = mergePluginConfigJson(record.configJson, field, value)
+                                                platform.setPluginConfigJson(manifest.id, updatedJson)
+                                                snapshot = platform.snapshot()
+                                                sync.recordUserPluginChange(
+                                                    pluginId = manifest.id,
+                                                    pluginVersion = manifest.version,
+                                                    sourceId = manifest.sourceId,
+                                                    enabled = record.enabled,
+                                                    configJson = updatedJson,
+                                                    deleted = false,
+                                                    preserveConfigWhenNull = false,
+                                                )
+                                                "配置已保存并加入同步队列"
+                                            } catch (cancelled: CancellationException) {
+                                                throw cancelled
+                                            } catch (e: IllegalArgumentException) {
+                                                e.message ?: "配置格式或大小无效"
+                                            } finally {
+                                                configBusy = false
+                                            }
+                                            snackbar.showSnackbar(feedbackMsg)
+                                        }
                                     }
                                 }
                             }
