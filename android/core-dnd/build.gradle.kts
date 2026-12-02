@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace = "com.planlock.core.dnd"
+    namespace = "com.oriva.core.dnd"
     compileSdk = 36
 
     defaultConfig {

@@ -169,7 +169,7 @@ class AuditAndWindowsTests(unittest.TestCase):
      with self.assertRaises(r.ReleaseError):r.audit_archive(z)
  def test_required_backend_env_contract_is_preserved(self):
   buffer=r.io.BytesIO()
-  with zipfile.ZipFile(buffer,'w') as z:z.writestr('zhixu-oriva-2.0.0/backend/planlock-app/src/main/resources/application.yml','password: ${PLANLOCK_DB_PASSWORD:example-only-password}')
+  with zipfile.ZipFile(buffer,'w') as z:z.writestr('zhixu-oriva-2.0.0/backend/oriva-app/src/main/resources/application.yml','password: ${ORIVA_DB_PASSWORD:example-only-password}')
   with zipfile.ZipFile(r.io.BytesIO(buffer.getvalue())) as z:
    with self.assertRaises(r.ReleaseError):r.audit_archive(z)
  def test_invalid_api_endpoints_are_rejected_by_cli(self):

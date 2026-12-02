@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace = "com.planlock.core.security"
+    namespace = "com.oriva.core.security"
     compileSdk = 36
 
     defaultConfig {

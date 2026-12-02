@@ -25,8 +25,8 @@ import {
 
 describe('security URL & catalog boundary checks (B5 & B8)', () => {
   it('allows clean http/https URLs and blocks dangerous schemes, credentials, and control chars', () => {
-    expect(safeHttpUrl('https://github.com/DzDenzel/PlanLock')).toBe(
-      'https://github.com/DzDenzel/PlanLock',
+    expect(safeHttpUrl('https://github.com/DzDenzel/zhixu-oriva')).toBe(
+      'https://github.com/DzDenzel/zhixu-oriva',
     );
     expect(safeHttpUrl('http://127.0.0.1:8080/plugins')).toBe('http://127.0.0.1:8080/plugins');
 

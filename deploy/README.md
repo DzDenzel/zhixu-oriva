@@ -52,11 +52,11 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -ShowSetup
 
 | 项目 | 用途 |
 |---|---|
-| ORIVA_IMAGE | 指定已发布版本或 `ghcr.io/…@sha256:…`；默认 `ghcr.io/dzdenzel/zhixu-oriva-backend:2.5.0` |
+| ORIVA_IMAGE | 指定已发布版本或 `ghcr.io/…@sha256:…`；默认 `ghcr.io/dzdenzel/zhixu-oriva-backend:2.6.0` |
 | ORIVA_PORT | 主机端口，默认 8080；与其他服务冲突时换为 18080 等空闲端口 |
 | ORIVA_BIND_ADDRESS | 默认 `0.0.0.0`，允许家中其他设备访问；启用 HTTPS 后仅绑定回环 |
 | ORIVA_DOMAIN | 可选 HTTPS 域名，默认空；填写后安装脚本自动加入 Caddy 编排 |
-| PLANLOCK_PUBLIC_PLUGINS_CATALOG_URL | 可选独立公共插件目录前缀（HTTPS），空值使用本实例 `/api/v1/plugins/catalog/` |
+| ORIVA_PUBLIC_PLUGINS_CATALOG_URL | 可选独立公共插件目录前缀（HTTPS），空值使用本实例 `/api/v1/plugins/catalog/` |
 | ORIVA_TIMEZONE | 默认 UTC，与既有部署一致；已有数据不要随意修改，否则会改变时间解释 |
 | COMPOSE_PROJECT_NAME | 默认 `oriva`；同一台主机多套实例须在首次启动前设不同项目名和端口 |
 
@@ -68,7 +68,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -ShowSetup
 
 浏览器初始化时填写 HTTPS 域名。公网机器不要使用 HTTP 提交初始化口令或账号密码；首次配置可通过 SSH 端口转发在 localhost 打开页面，再确认 HTTPS 访问地址。
 
-认证来源默认取实际连接地址。HTTPS overlay 只显式信任 `caddy` 服务解析得到的地址，按 `X-Forwarded-For` 从右向左跳过受信代理，以最近的不受信地址计数；直连请求中的转发头无效。使用其他代理时，在 `.env` 设置 `PLANLOCK_TRUSTED_PROXIES`，逗号分隔填写代理的精确 IP 或内部服务名；不要填客户端地址或整个内网网段。普通 HTTP 部署留空。后端不全局改写请求地址，初始化仍由用户明确确认访问地址。
+认证来源默认取实际连接地址。HTTPS overlay 只显式信任 `caddy` 服务解析得到的地址，按 `X-Forwarded-For` 从右向左跳过受信代理，以最近的不受信地址计数；直连请求中的转发头无效。使用其他代理时，在 `.env` 设置 `ORIVA_TRUSTED_PROXIES`（兼容旧 `PLANLOCK_TRUSTED_PROXIES`），逗号分隔填写代理的精确 IP 或内部服务名；不要填客户端地址或整个内网网段。普通 HTTP 部署留空。后端不全局改写请求地址，初始化仍由用户明确确认访问地址。
 
 ## 两台设备连接同一实例
 

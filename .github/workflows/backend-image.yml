@@ -49,8 +49,8 @@ jobs:
           F37_DB_PORT: '3306'
           F37_DB_USER: root
           F37_DB_PASSWORD: ci-f37-only-password
-          PLANLOCK_JWT_SECRET: ci-f37-synthetic-signing-key-not-for-production
-          PLANLOCK_REDIS_PASSWORD: ''
+          ORIVA_JWT_SECRET: ci-f37-synthetic-signing-key-not-for-production
+          ORIVA_REDIS_PASSWORD: ''
         run: mvn -B -ntp -f backend/pom.xml clean verify
       - name: Require migration and idempotency tests to execute
         run: |
@@ -58,7 +58,7 @@ jobs:
           from pathlib import Path
           import xml.etree.ElementTree as ET
           for name in ('DatabaseMigrationTest', 'CreationIdempotencyTest'):
-              path = Path('backend/planlock-app/target/surefire-reports') / ('TEST-com.planlock.migration.' + name + '.xml')
+              path = Path('backend/oriva-app/target/surefire-reports') / ('TEST-com.oriva.migration.' + name + '.xml')
               suite = ET.parse(path).getroot()
               assert int(suite.get('tests', '0')) > 0, name + ' did not execute'
               assert all(int(suite.get(key, '0')) == 0 for key in ('failures', 'errors', 'skipped')), name + ' was not fully green'
@@ -118,7 +118,7 @@ jobs:
           VERSION: ${{ steps.image.outputs.version }}
         run: |
           docker pull "$IMAGE@$DIGEST"
-          actual="$(docker run --rm --entrypoint /usr/bin/printenv "$IMAGE@$DIGEST" PLANLOCK_VERSION)"
+          actual="$(docker run --rm --entrypoint /usr/bin/printenv "$IMAGE@$DIGEST" ORIVA_VERSION)"
           test "$actual" = "$VERSION"
       - name: First publication visibility reminder
         run: |
@@ -180,7 +180,7 @@ jobs:
           assert proof['image'] == os.environ['IMAGE_NAME'] + '@' + os.environ['IMAGE_DIGEST']
           assert proof['version'] == os.environ['IMAGE_VERSION'] and proof['sourceCommit'] == os.environ['GITHUB_SHA']
           migrations = [{"file": p.name, "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
-                        for p in sorted(Path('backend/planlock-app/src/main/resources/db/migration').glob('V*__*.sql'))]
+                        for p in sorted(Path('backend/oriva-app/src/main/resources/db/migration').glob('V*__*.sql'))]
           data = {"sourceCommit": os.environ['GITHUB_SHA'], "image": os.environ['IMAGE_NAME'],
                   "version": os.environ['IMAGE_VERSION'], "digest": os.environ['IMAGE_DIGEST'],
                   "platforms": ["linux/amd64", "linux/arm64"], "arm64Verified": True,

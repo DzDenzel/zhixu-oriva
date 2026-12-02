@@ -1,8 +1,8 @@
 param(
     [string]$Package = (Join-Path $PSScriptRoot '..\dist\plugin-focus-advice-0.1.0.unsigned.pljs'),
     [string]$Destination = (Join-Path $PSScriptRoot '..\dist\plugin-focus-advice-0.1.0.pljs'),
-    [string]$Keystore = (Join-Path $PSScriptRoot '..\..\..\.plugin-signing\planlock-plugin-dev.p12'),
-    [string]$Alias = 'planlock-plugin-dev',
+    [string]$Keystore = (Join-Path $PSScriptRoot '..\..\..\.plugin-signing\oriva-plugin-dev.p12'),
+    [string]$Alias = 'oriva-plugin-dev',
     [string]$JavaRoot = 'C:\Program Files\Java\jdk-21'
 )
 $ErrorActionPreference = 'Stop'

@@ -6,7 +6,7 @@ from pathlib import Path
 
 FIXTURES = (
     'android/core-record/src/test/resources/rhythm-golden.json',
-    'backend/planlock-record/src/test/resources/rhythm-golden.json',
+    'backend/oriva-record/src/test/resources/rhythm-golden.json',
 )
 
 

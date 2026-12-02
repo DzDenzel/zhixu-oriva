@@ -10,7 +10,8 @@ destination=$1
 mkdir -m 700 "$destination"
 remote="/tmp/oriva-backup-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n').sql"
 trap 'compose exec -T mysql rm -f "$remote"' EXIT HUP INT TERM
-compose exec -T mysql sh -c 'umask 077; MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump --user=root --single-transaction --routines --triggers --no-tablespaces --set-gtid-purged=OFF --default-character-set=utf8mb4 planlock > '"$remote"
+DB_NAME=$(env_value ORIVA_DB_NAME); [ -n "$DB_NAME" ] || DB_NAME=planlock
+compose exec -T mysql sh -c 'umask 077; MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump --user=root --single-transaction --routines --triggers --no-tablespaces --set-gtid-purged=OFF --default-character-set=utf8mb4 '"$DB_NAME"' > '"$remote"
 compose cp "mysql:$remote" "$destination/database.sql"
 cp "$ENV_FILE" "$destination/.env"
 chmod 600 "$destination/database.sql" "$destination/.env"

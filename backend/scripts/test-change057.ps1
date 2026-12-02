@@ -10,8 +10,8 @@ $env:F37_DB_USER='root'
 # Dedicated workspace-only MySQL instance; this is never a deployment credential.
 $env:F37_DB_PASSWORD='change057-isolated-only'
 $env:F37_EVIDENCE_DIR=Join-Path $backend 'test-evidence/change057/migrations'
-$env:PLANLOCK_REDIS_PASSWORD='isolated-test-unused'
-$env:PLANLOCK_JWT_SECRET='change057-isolated-test-jwt-secret-0123456789abcdef'
+$env:ORIVA_REDIS_PASSWORD='isolated-test-unused'
+$env:ORIVA_JWT_SECRET='change057-isolated-test-jwt-secret-0123456789abcdef'
 Get-Process java -ErrorAction SilentlyContinue | Select-Object Id,Path
 $args=@('-B','-ntp','-o','-s','C:/Users/Administrator/.m2/settings.xml','-f',(Join-Path $backend 'pom.xml'))
 if($Verify){$args+=@('clean','verify')}

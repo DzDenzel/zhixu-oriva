@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-    namespace = "com.planlock.core.sync"
+    namespace = "com.oriva.core.sync"
     compileSdk = 36
 
     defaultConfig {

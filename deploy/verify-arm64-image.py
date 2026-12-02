@@ -74,7 +74,7 @@ def main():
             labels = image['Config']['Labels']
             require(labels['org.opencontainers.image.version'] == args.version, 'OCI version does not match tag')
             require(labels['org.opencontainers.image.revision'] == args.revision, 'OCI revision does not match source')
-            require('PLANLOCK_VERSION=' + args.version in image['Config']['Env'], 'Runtime version does not match tag')
+            require('ORIVA_VERSION=' + args.version in image['Config']['Env'], 'Runtime version does not match tag')
             save('image.json', {'reference': args.image, 'id': image['Id'], 'os': image['Os'],
                                 'architecture': image['Architecture'], 'labels': labels})
             for name in ('install.sh', 'common.sh', 'docker-compose.yml'):
@@ -83,9 +83,9 @@ def main():
             # of the installer's public default tag. All services and volumes are fresh.
             values = {'COMPOSE_PROJECT_NAME': project, 'ORIVA_IMAGE': args.image,
                       'ORIVA_BIND_ADDRESS': '127.0.0.1', 'ORIVA_PORT': '18080', 'ORIVA_TIMEZONE': 'UTC',
-                      'PLANLOCK_PUBLIC_PLUGINS_CATALOG_URL': '', 'ORIVA_DOMAIN': ''}
-            for key in ('MYSQL_ROOT_PASSWORD', 'PLANLOCK_DB_PASSWORD', 'PLANLOCK_REDIS_PASSWORD',
-                        'PLANLOCK_JWT_SECRET', 'PLANLOCK_SETUP_TOKEN'):
+                      'ORIVA_DB_NAME': 'oriva', 'ORIVA_PUBLIC_PLUGINS_CATALOG_URL': '', 'ORIVA_DOMAIN': ''}
+            for key in ('MYSQL_ROOT_PASSWORD', 'ORIVA_DB_PASSWORD', 'ORIVA_REDIS_PASSWORD',
+                        'ORIVA_JWT_SECRET', 'ORIVA_SETUP_TOKEN'):
                 values[key] = secrets.token_hex(32)
                 redactions.append(values[key])
             (kit / '.env').write_text(''.join(key + '=' + value + '\n' for key, value in values.items()), encoding='utf-8')
@@ -139,7 +139,7 @@ def main():
                 require(body.get('code') == 0, 'API rejected ' + path)
                 return body['data']
 
-            migration_files = list((ROOT / 'backend/planlock-app/src/main/resources/db/migration').glob('V*__*.sql'))
+            migration_files = list((ROOT / 'backend/oriva-app/src/main/resources/db/migration').glob('V*__*.sql'))
             versions = sorted((p.name.split('__', 1)[0][1:] for p in migration_files),
                               key=lambda version: tuple(int(part) for part in version.split('.')))
             require(bool(versions), 'No source migrations found')
@@ -149,7 +149,7 @@ def main():
                     'Fresh deployment migration or initialization state mismatch')
             save('health-before.json', health)
             history = run(compose + ['exec', '-T', 'mysql', 'sh', '-c',
-                          'MYSQL_PWD="$MYSQL_PASSWORD" mysql --user=oriva --database=planlock --batch --skip-column-names '
+                          'MYSQL_PWD="$MYSQL_PASSWORD" mysql --user=oriva --database=oriva --batch --skip-column-names '
                           '--execute="SELECT version, success FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank"'])
             rows = [line.split('\t') for line in history.splitlines()]
             require(rows == [[version, '1'] for version in versions], 'Migration history does not match all source versions')
@@ -160,7 +160,7 @@ def main():
             account = 'arm64-ci@example.org'
             password = secrets.token_hex(20)
             redactions.append(password)
-            setup = request('/api/v1/setup', {'setupToken': values['PLANLOCK_SETUP_TOKEN'],
+            setup = request('/api/v1/setup', {'setupToken': values['ORIVA_SETUP_TOKEN'],
                             'instanceLabel': 'ORIVA arm64 CI', 'account': account,
                             'password': password, 'accessUrl': base})
             require(setup['connection']['apiBaseUrl'] == base + '/api/v1/', 'Initialization connection URL mismatch')

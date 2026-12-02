@@ -14,7 +14,7 @@ val domesticMapKey = localMapProperties.getProperty("TIANDITU_KEY", "").trim()
 require(domesticMapKey.matches(Regex("[A-Za-z0-9_-]*"))) { "TIANDITU_KEY 格式无效" }
 
 android {
-    namespace = "com.planlock.feature.plan"
+    namespace = "com.oriva.feature.plan"
     compileSdk = 36
 
     defaultConfig {

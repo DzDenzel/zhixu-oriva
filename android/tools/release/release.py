@@ -622,7 +622,7 @@ def make_plan(root, api_base_url=None, maven='mvn', npm='npm', maven_repo=None, 
         maven_cmd.extend(['-s', str(Path(maven_settings).resolve())])
     maven_cmd.extend(['clean', 'test', 'package'])
     commands = [
-        [wrapper, '-g', home, '--console=plain', 'clean', 'testReleaseUnitTest', 'lintRelease', ':app:assembleRelease', '-PPLANLOCK_USE_MOCK=false'],
+        [wrapper, '-g', home, '--console=plain', 'clean', 'testReleaseUnitTest', 'lintRelease', ':app:assembleRelease', '-PORIVA_USE_MOCK=false'],
         [wrapper, '--stop', '-g', home],
         maven_cmd,
         [npm, 'ci'],
@@ -631,7 +631,7 @@ def make_plan(root, api_base_url=None, maven='mvn', npm='npm', maven_repo=None, 
         [npm, 'test'],
         [npm, 'run', 'build'],
     ]
-    if api_base_url: commands[0].append('-PPLANLOCK_API_BASE_URL='+api_base_url)
+    if api_base_url: commands[0].append('-PORIVA_API_BASE_URL='+api_base_url)
     return dict(
         root=str(root), version=name, versionCode=code, tag='v'+name, mavenRepo=repo_path,
         assets=str(root/'release'/('github-v'+name)), evidence=str(root/'work/releases'/('v'+name)),
@@ -803,8 +803,8 @@ def audit_archive(z):
                 value = match[1].strip().strip(b'\"\'')
                 actions_secret = rel.parts[:2] == ('.github','workflows') and re.fullmatch(rb'\$\{\{\s*secrets\.[A-Z][A-Z0-9_]*\s*\}\}', value)
                 need(not value or re.fullmatch(rb'\$\{[A-Z][A-Z0-9_]*\}', value) or actions_secret, 'Plain credential/config fallback: '+str(rel))
-        if str(rel) == 'backend/planlock-app/src/main/resources/application.yml':
-            for key in ['PLANLOCK_DB_PASSWORD','PLANLOCK_REDIS_PASSWORD','PLANLOCK_JWT_SECRET']:
+        if str(rel) == 'backend/oriva-app/src/main/resources/application.yml':
+            for key in ['ORIVA_DB_PASSWORD','ORIVA_REDIS_PASSWORD','ORIVA_JWT_SECRET']:
                 need(('${'+key+'}').encode() in data, 'Required backend secret env missing: '+key)
     need(count > 0, 'Empty source archive')
     return count
@@ -842,7 +842,7 @@ def dex_config(data):
     types = [strings[struct.unpack_from('<I', data, to+4*i)[0]] for i in range(nt)]
     for i in range(nc):
         row = struct.unpack_from('<8I', data, co+32*i)
-        if types[row[0]] != 'Lcom/planlock/core/api/BuildConfig;': continue
+        if types[row[0]] != 'Lcom/oriva/core/api/BuildConfig;': continue
         pos = row[6]; nstatic, pos = uleb(data, pos)
         for _ in range(3): _, pos = uleb(data, pos)
         fields = []; idx = 0
@@ -1023,12 +1023,12 @@ def package(root, plan, args, env):
     need(match and match[1].upper() == expected, 'APK signing certificate differs')
     need('Android Debug' not in verify_out, 'Debug signing certificate forbidden')
     badging = execute([tools/('aapt.exe' if os.name == 'nt' else 'aapt'), 'dump', 'badging', apk], root, env, w/'aapt-badging.log')
-    need("versionName='"+plan['version']+"'" in badging and "versionCode='"+str(plan['versionCode'])+"'" in badging and "name='com.planlock.app'" in badging and 'application-debuggable' not in badging, 'APK version/application/release mismatch')
+    need("versionName='"+plan['version']+"'" in badging and "versionCode='"+str(plan['versionCode'])+"'" in badging and "name='com.oriva.app'" in badging and 'application-debuggable' not in badging, 'APK version/application/release mismatch')
     config = apk_config(apk); need(config.get('USE_MOCK') is False and config.get('BUILD_TYPE') == 'release', 'APK must use release real API')
     if record.get('apiBaseUrl'): need(config['API_BASE_URL'] == record['apiBaseUrl'], 'Built API endpoint differs')
     source = directory/('zhixu-oriva-'+plan['version']+'-source.zip'); count = archive_source(root, commit, plan['version'], source)
     shutil.copy2(certificate, directory/'oriva-release.cer')
-    m = dict(product='知序 ORIVA', versionName=plan['version'], versionCode=plan['versionCode'], commit=commit, applicationId='com.planlock.app', buildType='release', useMock=False, apiBaseUrl=config['API_BASE_URL'], certificateSHA256=expected, sourceFiles=count, assets=[])
+    m = dict(product='知序 ORIVA', versionName=plan['version'], versionCode=plan['versionCode'], commit=commit, applicationId='com.oriva.app', buildType='release', useMock=False, apiBaseUrl=config['API_BASE_URL'], certificateSHA256=expected, sourceFiles=count, assets=[])
     for path in [apk, source, directory/'oriva-release.cer']: m['assets'].append(dict(name=path.name, size=path.stat().st_size, sha256=sha256(path).upper()))
     require_clean(root); need(git(root, 'rev-parse', 'HEAD') == commit, 'Commit changed during packaging')
     write_json(directory/'release-manifest.json', m)

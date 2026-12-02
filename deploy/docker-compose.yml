@@ -8,18 +8,19 @@ services:
     ports:
       - "${ORIVA_BIND_ADDRESS:-0.0.0.0}:${ORIVA_PORT:-8080}:8080"
     environment:
-      PLANLOCK_DEPLOYMENT_ENABLED: "true"
-      PLANLOCK_TRUSTED_PROXIES: ${PLANLOCK_TRUSTED_PROXIES:-}
-      PLANLOCK_SETUP_TOKEN: ${PLANLOCK_SETUP_TOKEN:?Missing setup token}
-      PLANLOCK_PUBLIC_PLUGINS_CATALOG_URL: ${PLANLOCK_PUBLIC_PLUGINS_CATALOG_URL:-}
-      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/planlock?useUnicode=true&characterEncoding=utf8&serverTimezone=${ORIVA_TIMEZONE:-UTC}&useSSL=false&allowPublicKeyRetrieval=true
-      PLANLOCK_DB_USER: oriva
-      PLANLOCK_DB_PASSWORD: ${PLANLOCK_DB_PASSWORD:?Missing DB password}
-      PLANLOCK_REDIS_HOST: redis
-      PLANLOCK_REDIS_PASSWORD: ${PLANLOCK_REDIS_PASSWORD:?Missing Redis password}
-      PLANLOCK_JWT_SECRET: ${PLANLOCK_JWT_SECRET:?Missing JWT secret}
+      ORIVA_DEPLOYMENT_ENABLED: "true"
+      ORIVA_TRUSTED_PROXIES: ${ORIVA_TRUSTED_PROXIES:-${PLANLOCK_TRUSTED_PROXIES:-}}
+      ORIVA_SETUP_TOKEN: ${ORIVA_SETUP_TOKEN:-${PLANLOCK_SETUP_TOKEN:-}}
+      ORIVA_PUBLIC_PLUGINS_CATALOG_URL: ${ORIVA_PUBLIC_PLUGINS_CATALOG_URL:-${PLANLOCK_PUBLIC_PLUGINS_CATALOG_URL:-}}
+      ORIVA_DB_NAME: ${ORIVA_DB_NAME:-planlock}
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/${ORIVA_DB_NAME:-planlock}?useUnicode=true&characterEncoding=utf8&serverTimezone=${ORIVA_TIMEZONE:-UTC}&useSSL=false&allowPublicKeyRetrieval=true
+      ORIVA_DB_USER: oriva
+      ORIVA_DB_PASSWORD: ${ORIVA_DB_PASSWORD:-${PLANLOCK_DB_PASSWORD:-}}
+      ORIVA_REDIS_HOST: redis
+      ORIVA_REDIS_PASSWORD: ${ORIVA_REDIS_PASSWORD:-${PLANLOCK_REDIS_PASSWORD:-}}
+      ORIVA_JWT_SECRET: ${ORIVA_JWT_SECRET:-${PLANLOCK_JWT_SECRET:-}}
       JAVA_TOOL_OPTIONS: -Duser.timezone=${ORIVA_TIMEZONE:-UTC}
-      LOGGING_LEVEL_COM_PLANLOCK: INFO
+      LOGGING_LEVEL_COM_ORIVA: INFO
     depends_on:
       mysql:
         condition: service_healthy
@@ -38,15 +39,15 @@ services:
     image: mysql:8.0.43
     restart: unless-stopped
     environment:
-      MYSQL_DATABASE: planlock
+      MYSQL_DATABASE: ${ORIVA_DB_NAME:-planlock}
       MYSQL_USER: oriva
-      MYSQL_PASSWORD: ${PLANLOCK_DB_PASSWORD:?Missing DB password}
+      MYSQL_PASSWORD: ${ORIVA_DB_PASSWORD:-${PLANLOCK_DB_PASSWORD:-}}
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Missing root password}
       TZ: ${ORIVA_TIMEZONE:-UTC}
     volumes:
       - mysql-data:/var/lib/mysql
     healthcheck:
-      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql --user=oriva --database=planlock --execute='SELECT 1' >/dev/null 2>&1"]
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql --user=oriva --database=\"$${MYSQL_DATABASE:-planlock}\" --execute='SELECT 1' >/dev/null 2>&1"]
       interval: 5s
       timeout: 5s
       retries: 30
@@ -55,7 +56,7 @@ services:
     image: redis:7.4.5-alpine
     restart: unless-stopped
     environment:
-      REDIS_PASSWORD: ${PLANLOCK_REDIS_PASSWORD:?Missing Redis password}
+      REDIS_PASSWORD: ${ORIVA_REDIS_PASSWORD:-${PLANLOCK_REDIS_PASSWORD:-}}
     command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
     volumes:
       - redis-data:/data

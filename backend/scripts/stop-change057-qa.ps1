@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 $backend=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $evidence=Join-Path $backend 'test-evidence/change057'
 $qa=Get-Content -Raw -Encoding UTF8 (Join-Path $evidence 'qa-context.json')|ConvertFrom-Json
-if($qa.schema -notmatch '^planlock_f101_qa_[0-9a-f]{32}$'){throw 'Unsafe QA schema; refusing cleanup'}
+if($qa.schema -notmatch '^oriva_f101_qa_[0-9a-f]{32}$'){throw 'Unsafe QA schema; refusing cleanup'}
 $mysqlId=[int](Get-Content -Encoding UTF8 (Join-Path $evidence 'mysql.pid'))
 $mysql=Get-CimInstance Win32_Process -Filter "ProcessId = $mysqlId" -ErrorAction SilentlyContinue
 $expectedData=Join-Path $evidence 'mysql-data'
@@ -11,7 +11,7 @@ if(-not $mysql -or $mysql.Name -ne 'mysqld.exe' -or $mysql.CommandLine -notlike 
 $process=Get-CimInstance Win32_Process -Filter "ProcessId = $([int]$qa.pid)" -ErrorAction SilentlyContinue
 if($process){
     $backendVersion=([xml](Get-Content -LiteralPath (Join-Path $backend 'pom.xml') -Raw -Encoding UTF8)).project.version
-    $expectedJar=Join-Path $backend "planlock-app/target/planlock-app-$backendVersion.jar"
+    $expectedJar=Join-Path $backend "oriva-app/target/oriva-app-$backendVersion.jar"
     if($process.Name -ne 'java.exe' -or $process.CommandLine -notlike "*$expectedJar*" -or $process.CommandLine -notlike "*--server.port=$($qa.port)*"){throw 'QA PID identity changed; refusing stop'}
     Stop-Process -Id $qa.pid
 }

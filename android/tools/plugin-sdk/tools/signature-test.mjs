@@ -41,8 +41,8 @@ for (const item of checks) await writeFile(resolve(destination, `signature-${ite
 const metadata = {
   path: packagePath, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex').toUpperCase(),
   signerSha256: checks[0].log.match(/SIGNER_SHA256=(.+)/)?.[1],
-  keystore: resolve(sdk, '../../.plugin-signing/planlock-plugin-dev.p12'),
-  source: 'official', alias: 'planlock-plugin-dev', verification: 'java.util.jar.JarFile with X.509 source anchor; all payload entries verified',
+  keystore: resolve(sdk, '../../.plugin-signing/oriva-plugin-dev.p12'),
+  source: 'official', alias: 'oriva-plugin-dev', verification: 'java.util.jar.JarFile with X.509 source anchor; all payload entries verified',
   checks: checks.map(({ log, ...item }) => item),
 };
 await writeFile(resolve(destination, 'signed-artifact.json'), JSON.stringify(metadata, null, 2) + '\n', 'utf8');

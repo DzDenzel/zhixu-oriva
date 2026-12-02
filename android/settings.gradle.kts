@@ -25,7 +25,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "planlock-android"
+rootProject.name = "oriva-android"
 include(
     ":app",
     ":core-api",

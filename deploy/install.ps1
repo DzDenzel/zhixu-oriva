@@ -13,11 +13,11 @@ if (!(Test-Path -LiteralPath $script:EnvFile)) {
     }
     $configuration = @(
         'COMPOSE_PROJECT_NAME=oriva',
-        'ORIVA_IMAGE=ghcr.io/dzdenzel/zhixu-oriva-backend:2.5.0',
-        'ORIVA_BIND_ADDRESS=0.0.0.0', 'ORIVA_PORT=8080', 'ORIVA_TIMEZONE=UTC',
-        "MYSQL_ROOT_PASSWORD=$(New-OrivaSecret)", "PLANLOCK_DB_PASSWORD=$(New-OrivaSecret)",
-        "PLANLOCK_REDIS_PASSWORD=$(New-OrivaSecret)", "PLANLOCK_JWT_SECRET=$(New-OrivaSecret)",
-        "PLANLOCK_SETUP_TOKEN=$(New-OrivaSecret)", 'PLANLOCK_PUBLIC_PLUGINS_CATALOG_URL=', 'ORIVA_DOMAIN='
+        'ORIVA_IMAGE=ghcr.io/dzdenzel/zhixu-oriva-backend:2.6.0',
+        'ORIVA_BIND_ADDRESS=0.0.0.0', 'ORIVA_PORT=8080', 'ORIVA_TIMEZONE=UTC', 'ORIVA_DB_NAME=oriva',
+        "MYSQL_ROOT_PASSWORD=$(New-OrivaSecret)", "ORIVA_DB_PASSWORD=$(New-OrivaSecret)",
+        "ORIVA_REDIS_PASSWORD=$(New-OrivaSecret)", "ORIVA_JWT_SECRET=$(New-OrivaSecret)",
+        "ORIVA_SETUP_TOKEN=$(New-OrivaSecret)", 'ORIVA_PUBLIC_PLUGINS_CATALOG_URL=', 'ORIVA_DOMAIN='
     ) -join "`n"
     Write-PrivateText $script:EnvFile ($configuration+"`n")
 }
@@ -116,6 +116,7 @@ else {
     } else {
         Write-Output 'No private IPv4 address detected; run ipconfig and choose an address your phone can reach.'
     }
-    Write-Output ('One-time initialization password: '+$values['PLANLOCK_SETUP_TOKEN'])
+    $setupToken = if ($values['ORIVA_SETUP_TOKEN']) { $values['ORIVA_SETUP_TOKEN'] } else { $values['PLANLOCK_SETUP_TOKEN'] }
+    Write-Output ('One-time initialization password: '+$setupToken)
     Write-Output 'On the setup page, confirm an address your phone can reach (LAN IP or HTTPS domain).'
 }

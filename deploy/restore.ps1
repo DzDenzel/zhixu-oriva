@@ -48,10 +48,12 @@ $text = [regex]::Replace($text, '(?m)^ORIVA_DOMAIN=.*$', 'ORIVA_DOMAIN=')
 Write-PrivateText (Join-Path $target '.env') $text
 $script:Kit = $target; $script:EnvFile = Join-Path $target '.env'
 $remote = '/tmp/oriva-restore-'+[guid]::NewGuid().ToString('N')+'.sql'
+$dbName = if ($original['ORIVA_DB_NAME']) { $original['ORIVA_DB_NAME'] } else { 'planlock' }
+if ($dbName -notmatch '^[a-zA-Z0-9_]+$') { throw 'Invalid ORIVA_DB_NAME.' }
 Invoke-OrivaCompose up -d --wait --wait-timeout 240 mysql redis
 try {
     Invoke-OrivaCompose cp (Join-Path $backup 'database.sql') ('mysql:'+$remote)
-    Invoke-OrivaCompose exec -T mysql sh -c ('MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --user=root --default-character-set=utf8mb4 planlock < '+$remote)
+    Invoke-OrivaCompose exec -T mysql sh -c ('MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --user=root --default-character-set=utf8mb4 '+$dbName+' < '+$remote)
 } finally { Invoke-OrivaCompose exec -T mysql rm -f $remote }
 Invoke-OrivaCompose up -d --wait --wait-timeout 240 --no-build
 $health = Get-OrivaHealth

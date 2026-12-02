@@ -153,12 +153,12 @@ export function buildSchedulesIcs(schedules: ScheduleItem[]): string {
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//ORIVA PlanLock Web//V1.0//CN',
+    'PRODID:-//ORIVA Web//V2.6//CN',
   ];
 
   for (const s of schedules) {
     lines.push('BEGIN:VEVENT');
-    lines.push(`UID:schedule-${s.id}@planlock`);
+    lines.push(`UID:schedule-${s.id}@oriva`);
     lines.push(`DTSTAMP:${nowStamp}`);
     if (s.allDay) {
       lines.push(`DTSTART;VALUE=DATE:${formatIcsDate(s.startDate)}`);

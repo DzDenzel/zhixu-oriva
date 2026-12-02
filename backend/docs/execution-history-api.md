@@ -45,6 +45,6 @@ statusLog 入参必须是最多 50 条的 JSON 数组，每条 date 必须是可
 
 ## 统计夹具
 
-`planlock-app/src/test/resources/stats-golden.json` 是服务端与 Android 共同读取的一份黄金夹具。固定 today，包含 executions、unlocks 和按 day/week/month 的 expected 执行统计字段。服务端通过真实 MySQL 聚合验证它，不改动现行统计公式。
+`oriva-app/src/test/resources/stats-golden.json` 是服务端与 Android 共同读取的一份黄金夹具。固定 today，包含 executions、unlocks 和按 day/week/month 的 expected 执行统计字段。服务端通过真实 MySQL 聚合验证它，不改动现行统计公式。
 
 现状边界：week 指最近 7 个自然日；连续达成仅在当前尺度内；解锁查询保留既有 BETWEEN 包含次日零点的口径；提前结束列表最多 50 条。未执行与 statusLog 的日期投影属于客户端逻辑，服务端没有对应汇总字段。

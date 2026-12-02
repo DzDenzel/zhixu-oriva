@@ -2,7 +2,7 @@ param([int]$Port=18081)
 $ErrorActionPreference='Stop'
 $backend=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $qa=Get-Content -Raw -Encoding UTF8 (Join-Path $backend 'test-evidence/change057/qa-context.json')|ConvertFrom-Json
-if($qa.schema -notmatch '^planlock_f101_qa_[0-9a-f]{32}$'){throw 'Unsafe QA schema'}
+if($qa.schema -notmatch '^oriva_f101_qa_[0-9a-f]{32}$'){throw 'Unsafe QA schema'}
 $base="http://127.0.0.1:$Port/api/v1"
 function Register-QaDevice([string]$Uid,[string]$Name){
     $body=@{deviceUid=$Uid;deviceName=$Name;platform='android'}|ConvertTo-Json

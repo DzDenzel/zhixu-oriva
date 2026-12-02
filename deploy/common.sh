@@ -9,11 +9,15 @@ check_env() {
     [ -f "$ENV_FILE" ] || fail 'Run install.sh first; .env not found.'
     [ ! -L "$ENV_FILE" ] || fail '.env must not be a symbolic link.'
     awk '/^#/ || /^$/ {next} !/^[A-Z][A-Z0-9_]*=[^\r]*$/ {exit 1} {split($0,a,"="); if(seen[a[1]]++) exit 1}' "$ENV_FILE" || fail 'Invalid .env format; file preserved.'
-    for key in PLANLOCK_JWT_SECRET PLANLOCK_DB_PASSWORD MYSQL_ROOT_PASSWORD PLANLOCK_REDIS_PASSWORD PLANLOCK_SETUP_TOKEN; do
-        value=$(env_value "$key")
-        [ "${#value}" -ge 64 ] || fail "Invalid or missing $key; original .env preserved."
-        case "$value" in *[!0-9a-f]*) fail "Invalid $key; original .env preserved.";; esac
+    for suffix in JWT_SECRET DB_PASSWORD REDIS_PASSWORD SETUP_TOKEN; do
+        value=$(env_value "ORIVA_$suffix")
+        [ -n "$value" ] || value=$(env_value "PLANLOCK_$suffix")
+        [ "${#value}" -ge 64 ] || fail "Invalid or missing ORIVA_$suffix; original .env preserved."
+        case "$value" in *[!0-9a-f]*) fail "Invalid ORIVA_$suffix; original .env preserved.";; esac
     done
+    root_pw=$(env_value MYSQL_ROOT_PASSWORD)
+    [ "${#root_pw}" -ge 64 ] || fail 'Invalid or missing MYSQL_ROOT_PASSWORD; original .env preserved.'
+    case "$root_pw" in *[!0-9a-f]*) fail 'Invalid MYSQL_ROOT_PASSWORD; original .env preserved.';; esac
     PROJECT=$(env_value COMPOSE_PROJECT_NAME)
     case "$PROJECT" in ''|[!a-z0-9]*|*[!a-z0-9_-]*) fail 'Invalid compose project name.';; esac
     PORT=$(env_value ORIVA_PORT)

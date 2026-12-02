@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-    namespace = "com.planlock.design"
+    namespace = "com.oriva.design"
     compileSdk = 36
 
     defaultConfig { minSdk = 24 }

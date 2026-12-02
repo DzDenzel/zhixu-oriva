@@ -49,9 +49,13 @@ function Get-OrivaEnv {
         if ($result.ContainsKey($Matches[1])) { throw 'Duplicate key in .env' }
         $result[$Matches[1]] = $Matches[2]
     }
-    foreach ($key in @('PLANLOCK_JWT_SECRET','PLANLOCK_DB_PASSWORD','MYSQL_ROOT_PASSWORD','PLANLOCK_REDIS_PASSWORD','PLANLOCK_SETUP_TOKEN')) {
-        if ($result[$key] -notmatch '^[0-9a-f]{64,}$') { throw "Invalid or missing $key in .env; original file preserved." }
+    foreach ($suffix in @('JWT_SECRET','DB_PASSWORD','REDIS_PASSWORD','SETUP_TOKEN')) {
+        $orivaKey = "ORIVA_$suffix"
+        $legacyKey = "PLANLOCK_$suffix"
+        $effective = if ($result.ContainsKey($orivaKey) -and $result[$orivaKey]) { $result[$orivaKey] } else { $result[$legacyKey] }
+        if ($effective -notmatch '^[0-9a-f]{64,}$') { throw "Invalid or missing $orivaKey in .env; original file preserved." }
     }
+    if ($result['MYSQL_ROOT_PASSWORD'] -notmatch '^[0-9a-f]{64,}$') { throw 'Invalid or missing MYSQL_ROOT_PASSWORD in .env; original file preserved.' }
     if ($result['COMPOSE_PROJECT_NAME'] -notmatch '^[a-z0-9][a-z0-9_-]{0,62}$') { throw 'Invalid compose project name.' }
     if ($result['ORIVA_PORT'] -notmatch '^\d{1,5}$' -or [int]$result['ORIVA_PORT'] -lt 1 -or [int]$result['ORIVA_PORT'] -gt 65535) { throw 'Invalid backend port.' }
     if (!$result['ORIVA_IMAGE'] -or $result['ORIVA_IMAGE'] -match '[\s$`"'']') { throw 'Invalid backend image.' }

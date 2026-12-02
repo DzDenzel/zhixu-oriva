@@ -19,7 +19,7 @@ $env:ANDROID_HOME = 'G:/SDK'
 $env:PATH = 'G:/Node/Node22;G:/Maven/apache-maven-3.9.10/bin;' + $env:PATH
 ```
 
-后端所需 `PLANLOCK_DB_PASSWORD`、`PLANLOCK_REDIS_PASSWORD`、`PLANLOCK_JWT_SECRET` 从自己的本地凭据管理方式注入。不要将口令写进脚本或提交仓库。
+后端所需 `ORIVA_DB_PASSWORD`、`ORIVA_REDIS_PASSWORD`、`ORIVA_JWT_SECRET` 从自己的本地凭据管理方式注入。不要将口令写进脚本或提交仓库。
 
 ```powershell
 python android/tools/release/release.py build

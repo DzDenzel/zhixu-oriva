@@ -33,10 +33,11 @@ awk -v project="$project" -v port="$port" '
 chmod 600 "$target/.env"
 KIT=$(CDPATH= cd -- "$target" && pwd); ENV_FILE="$KIT/.env"
 remote="/tmp/oriva-restore-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n').sql"
+DB_NAME=$(env_value ORIVA_DB_NAME); [ -n "$DB_NAME" ] || DB_NAME=planlock
 compose up -d --wait --wait-timeout 240 mysql redis
 trap 'compose exec -T mysql rm -f "$remote"' EXIT HUP INT TERM
 compose cp "$backup/database.sql" "mysql:$remote"
-compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --user=root --default-character-set=utf8mb4 planlock < '"$remote"
+compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql --user=root --default-character-set=utf8mb4 '"$DB_NAME"' < '"$remote"
 compose exec -T mysql rm -f "$remote"; trap - EXIT HUP INT TERM
 compose up -d --wait --wait-timeout 240 --no-build
 result=$(health)

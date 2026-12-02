@@ -113,7 +113,7 @@ describe('Web plugin runtime and sync', () => {
       parent,
       document,
       window: { addEventListener: (_: string, handler: typeof onMessage) => { onMessage = handler; } },
-      location: { href: 'https://planlock.test/plugin-sandbox.html' },
+      location: { href: 'https://oriva.test/plugin-sandbox.html' },
       URL: Object.assign(class extends URL {}, { createObjectURL: () => 'blob:null/test', revokeObjectURL: vi.fn() }),
       Blob,
       Worker: class { constructor() { return worker; } },
@@ -121,7 +121,7 @@ describe('Web plugin runtime and sync', () => {
       setTimeout: (finish: () => void, delay: number) => { expect(delay).toBe(2000); trigger = finish; return 1; },
       clearTimeout: vi.fn(),
     });
-    onMessage({ source: parent, origin: 'https://planlock.test', ports: [{ postMessage, close() {} }],
+    onMessage({ source: parent, origin: 'https://oriva.test', ports: [{ postMessage, close() {} }],
       data: { type: 'run-plugin', script: 'function entryPoint() { while (true) {} }', snapshot: {} } });
     expect(worker.postMessage).toHaveBeenCalledOnce();
     expect(worker.terminate).not.toHaveBeenCalled();

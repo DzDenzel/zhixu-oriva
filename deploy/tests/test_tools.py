@@ -48,7 +48,7 @@ if 'cp' in a:
  if a[i+1].startswith('mysql:'):
   Path(a[i+2]).write_bytes('-- 中文备份\\nSELECT 1;\\n'.encode('utf-8'))
 if os.environ.get('ORIVA_TEST_CAPTURE_ENV'):
- Path(os.environ['ORIVA_TEST_CAPTURE_ENV']).write_text(json.dumps({k:os.environ.get(k) for k in ['ORIVA_PORT','PLANLOCK_DB_PASSWORD']}),encoding='utf-8')
+ Path(os.environ['ORIVA_TEST_CAPTURE_ENV']).write_text(json.dumps({k:os.environ.get(k) for k in ['ORIVA_PORT','ORIVA_DB_PASSWORD']}),encoding='utf-8')
 ''', encoding='utf-8')
         import sys
         (self.bin / 'docker.cmd').write_text(f'@"{sys.executable}" "{fake}" %*\r\n', encoding='utf-8')
@@ -87,17 +87,17 @@ if($rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid){throw 'Sec
             import stat
             self.assertEqual(stat.S_IMODE((self.kit / '.env').stat().st_mode), 0o600)
         entries = dict(line.split('=', 1) for line in data.decode('utf-8-sig').splitlines() if line and not line.startswith('#'))
-        for key in ['PLANLOCK_JWT_SECRET', 'PLANLOCK_DB_PASSWORD', 'PLANLOCK_REDIS_PASSWORD', 'PLANLOCK_SETUP_TOKEN']:
+        for key in ['ORIVA_JWT_SECRET', 'ORIVA_DB_PASSWORD', 'ORIVA_REDIS_PASSWORD', 'ORIVA_SETUP_TOKEN']:
             self.assertGreaterEqual(len(bytes.fromhex(entries[key])), 32)
         self.assertEqual(len({entries[k] for k in entries if k.endswith('PASSWORD') or k.endswith('SECRET') or k.endswith('TOKEN')}), 5)
         self.assertIn('/setup', first.stdout)
-        self.assertNotIn(entries['PLANLOCK_DB_PASSWORD'], first.stdout+first.stderr)
-        self.assertNotIn(entries['PLANLOCK_JWT_SECRET'], first.stdout+first.stderr)
+        self.assertNotIn(entries['ORIVA_DB_PASSWORD'], first.stdout+first.stderr)
+        self.assertNotIn(entries['ORIVA_JWT_SECRET'], first.stdout+first.stderr)
         self.env['ORIVA_TEST_INITIALIZED'] = 'true'
         second = self.invoke(platform, *args)
         self.assertEqual(second.returncode, 0, second.stdout+second.stderr)
         self.assertEqual(hashlib.sha256(data).digest(), hashlib.sha256((self.kit / '.env').read_bytes()).digest())
-        self.assertNotIn(entries['PLANLOCK_SETUP_TOKEN'], second.stdout+second.stderr)
+        self.assertNotIn(entries['ORIVA_SETUP_TOKEN'], second.stdout+second.stderr)
         calls = [json.loads(x) for x in self.log.read_text().splitlines()]
         self.assertTrue(any('up' in x and '--wait' in x for x in calls))
         self.assertFalse(any('down' in x or '-v' in x for x in calls))
@@ -119,7 +119,7 @@ if($rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid){throw 'Sec
         self.assertNotIn('/setup', result.stdout)
 
     def test_existing_malformed_env_is_not_replaced(self):
-        (self.kit / '.env').write_text('PLANLOCK_JWT_SECRET=short\n', encoding='utf-8')
+        (self.kit / '.env').write_text('ORIVA_JWT_SECRET=short\n', encoding='utf-8')
         before = (self.kit / '.env').read_bytes()
         for platform in ['ps1','sh']:
             with self.subTest(platform=platform):
@@ -159,12 +159,12 @@ if($rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid){throw 'Sec
                 capture = self.home / 'captured-env.json'
                 self.env['ORIVA_TEST_CAPTURE_ENV'] = str(capture)
                 self.env['ORIVA_PORT'] = '19999'
-                self.env['PLANLOCK_DB_PASSWORD'] = 'stale-development-password'
+                self.env['ORIVA_DB_PASSWORD'] = 'stale-development-password'
                 result = self.invoke(platform)
                 self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
                 actual = json.loads(capture.read_text())
                 self.assertEqual(actual['ORIVA_PORT'], '8080')
-                self.assertNotEqual(actual['PLANLOCK_DB_PASSWORD'], 'stale-development-password')
+                self.assertNotEqual(actual['ORIVA_DB_PASSWORD'], 'stale-development-password')
 
     def test_backup_restore_retains_utf8_and_secrets_in_fresh_project(self):
         result = self.invoke('ps1')
@@ -332,6 +332,30 @@ function Get-NetRoute { param($AddressFamily,$DestinationPrefix,$ErrorAction)
             '**/*.keystore',
         ):
             self.assertIn(required_rule, dockerignore_lines)
+
+    def test_legacy_planlock_env_keys_remain_supported_on_upgrade(self):
+        legacy_secret = 'ab' * 32
+        legacy_env = '\n'.join([
+            'COMPOSE_PROJECT_NAME=oriva',
+            'ORIVA_IMAGE=ghcr.io/dzdenzel/zhixu-oriva-backend:2.6.0',
+            'ORIVA_BIND_ADDRESS=0.0.0.0',
+            'ORIVA_PORT=18080',
+            'ORIVA_TIMEZONE=Asia/Shanghai',
+            f'MYSQL_ROOT_PASSWORD={legacy_secret}',
+            f'PLANLOCK_DB_PASSWORD={legacy_secret}',
+            f'PLANLOCK_REDIS_PASSWORD={legacy_secret}',
+            f'PLANLOCK_JWT_SECRET={legacy_secret}',
+            f'PLANLOCK_SETUP_TOKEN={legacy_secret}',
+            'PLANLOCK_PUBLIC_PLUGINS_CATALOG_URL=',
+            'ORIVA_DOMAIN=',
+        ]) + '\n'
+        self.env['ORIVA_TEST_INITIALIZED'] = 'true'
+        for platform in ['ps1', 'sh']:
+            with self.subTest(platform=platform):
+                (self.kit / '.env').write_text(legacy_env, encoding='utf-8')
+                result = self.invoke(platform)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual((self.kit / '.env').read_text(encoding='utf-8'), legacy_env)
 
 
 if __name__ == '__main__': unittest.main()

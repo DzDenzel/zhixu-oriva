@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-    namespace = "com.planlock.core.plugin"
+    namespace = "com.oriva.core.plugin"
     compileSdk = 36
     ndkVersion = "27.0.12077973"
     defaultConfig {

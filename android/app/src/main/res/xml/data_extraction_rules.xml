@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
-        <exclude domain="file" path="datastore/planlock.preferences_pb" />
+        <exclude domain="file" path="datastore/oriva.preferences_pb" />
         <exclude domain="sharedpref" path="plan_alarm_delivery.xml" />
         <exclude domain="sharedpref" path="plan_alert_actions.xml" />
         <exclude domain="sharedpref" path="plan_live_dismissals.xml" />
         <exclude domain="sharedpref" path="plan_calendar_fallback.xml" />
     </cloud-backup>
     <device-transfer>
-        <exclude domain="file" path="datastore/planlock.preferences_pb" />
+        <exclude domain="file" path="datastore/oriva.preferences_pb" />
         <exclude domain="sharedpref" path="plan_alarm_delivery.xml" />
         <exclude domain="sharedpref" path="plan_alert_actions.xml" />
         <exclude domain="sharedpref" path="plan_live_dismissals.xml" />

@@ -11,22 +11,22 @@
         <relativePath/>
     </parent>
 
-    <groupId>com.planlock</groupId>
-    <artifactId>planlock-backend</artifactId>
-    <version>2.5.0</version>
+    <groupId>com.oriva</groupId>
+    <artifactId>oriva-backend</artifactId>
+    <version>2.6.0</version>
     <packaging>pom</packaging>
-    <name>planlock-backend</name>
-    <description>律刻 PlanLock Backend（V1.0，Maven 多模块）</description>
+    <name>oriva-backend</name>
+    <description>知序 ORIVA Backend（Maven 多模块）</description>
 
     <modules>
-        <module>planlock-common</module>
-        <module>planlock-account</module>
-        <module>planlock-plan</module>
-        <module>planlock-schedule</module>
-        <module>planlock-strategy</module>
-        <module>planlock-record</module>
-        <module>planlock-sync</module>
-        <module>planlock-app</module>
+        <module>oriva-common</module>
+        <module>oriva-account</module>
+        <module>oriva-plan</module>
+        <module>oriva-schedule</module>
+        <module>oriva-strategy</module>
+        <module>oriva-record</module>
+        <module>oriva-sync</module>
+        <module>oriva-app</module>
     </modules>
 
     <properties>
@@ -40,43 +40,43 @@
     <dependencyManagement>
         <dependencies>
             <dependency>
-                <groupId>com.planlock</groupId>
-                <artifactId>planlock-common</artifactId>
+                <groupId>com.oriva</groupId>
+                <artifactId>oriva-common</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.planlock</groupId>
-                <artifactId>planlock-account</artifactId>
+                <groupId>com.oriva</groupId>
+                <artifactId>oriva-account</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.planlock</groupId>
-                <artifactId>planlock-plan</artifactId>
+                <groupId>com.oriva</groupId>
+                <artifactId>oriva-plan</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.planlock</groupId>
-                <artifactId>planlock-schedule</artifactId>
+                <groupId>com.oriva</groupId>
+                <artifactId>oriva-schedule</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.planlock</groupId>
-                <artifactId>planlock-strategy</artifactId>
+                <groupId>com.oriva</groupId>
+                <artifactId>oriva-strategy</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.planlock</groupId>
-                <artifactId>planlock-record</artifactId>
+                <groupId>com.oriva</groupId>
+                <artifactId>oriva-record</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.planlock</groupId>
-                <artifactId>planlock-sync</artifactId>
+                <groupId>com.oriva</groupId>
+                <artifactId>oriva-sync</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.planlock</groupId>
-                <artifactId>planlock-app</artifactId>
+                <groupId>com.oriva</groupId>
+                <artifactId>oriva-app</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

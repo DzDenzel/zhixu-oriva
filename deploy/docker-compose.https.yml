@@ -2,7 +2,7 @@
 services:
   backend:
     environment:
-      PLANLOCK_TRUSTED_PROXIES: caddy
+      ORIVA_TRUSTED_PROXIES: caddy
     ports: !override
       - "127.0.0.1:${ORIVA_PORT:-8080}:8080"
   caddy:

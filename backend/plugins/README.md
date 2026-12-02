@@ -2,7 +2,7 @@
 
 目录数据由 UTF-8 `catalog.json` 提供，平台代码不登记插件实例。支持两种部署形态：
 
-1. **后端目录服务（`PluginCatalogController`）**：`planlock.plugins.directory` 指向本目录（默认 `plugins`），按 `/api/v1/plugins/catalog/{source}` 提供 `official` 与 `third-party` 目录，由服务端实时计算 `downloadUrl` 与文件 `sha256`。
+1. **后端目录服务（`PluginCatalogController`）**：`oriva.plugins.directory` 指向本目录（默认 `plugins`），按 `/api/v1/plugins/catalog/{source}` 提供 `official` 与 `third-party` 目录，由服务端实时计算 `downloadUrl` 与文件 `sha256`。
 2. **静态托管（GitHub Pages / GitHub Raw / 对象存储）**：无后端控制器时，客户端 `PluginCatalogClient` 直接拉取静态 `catalog.json`，静态文件必须包含 `sourceId`、`sourceType` 及每条插件预计算的 `downloadUrl`（支持相对路径）与 `sha256`。
 
 ---

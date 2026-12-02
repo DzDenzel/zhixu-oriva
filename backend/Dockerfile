@@ -11,9 +11,9 @@ RUN npm run build && \
 FROM --platform=$BUILDPLATFORM maven:3.9.10-eclipse-temurin-21 AS build
 WORKDIR /src
 COPY backend/ .
-COPY --from=web-build /web/dist/index.html /src/planlock-app/src/main/resources/web/index.html
-COPY --from=web-build /web/dist/plugin-sandbox.html /src/planlock-app/src/main/resources/web/plugin-sandbox.html
-COPY --from=web-build /web/dist/web-assets/ /src/planlock-app/src/main/resources/static/web-assets/
+COPY --from=web-build /web/dist/index.html /src/oriva-app/src/main/resources/web/index.html
+COPY --from=web-build /web/dist/plugin-sandbox.html /src/oriva-app/src/main/resources/web/plugin-sandbox.html
+COPY --from=web-build /web/dist/web-assets/ /src/oriva-app/src/main/resources/static/web-assets/
 ARG MAVEN_MIRROR_URL=
 RUN set -eu; \
     set -- -B -ntp -DskipTests; \
@@ -115,11 +115,11 @@ RUN set -eu; \
     fi; \
     set -- "$@" package; \
     mvn "$@" && \
-    cp /src/planlock-app/target/planlock-app-*.jar /src/app.jar && \
+    cp /src/oriva-app/target/oriva-app-*.jar /src/app.jar && \
     javac -d /health /src/docker/Healthcheck.java
 
 FROM eclipse-temurin:21.0.8_9-jre-jammy
-ARG VERSION=2.5.0
+ARG VERSION=2.6.0
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="知序 ORIVA backend" \
       org.opencontainers.image.source="https://github.com/DzDenzel/zhixu-oriva" \
@@ -131,8 +131,8 @@ WORKDIR /opt/oriva
 COPY --from=build --chown=10001:10001 /src/app.jar app.jar
 COPY --from=build --chown=10001:10001 /health /opt/oriva/health
 COPY --chown=10001:10001 backend/plugins /opt/oriva/plugins
-ENV PLANLOCK_PLUGIN_DIRECTORY=/opt/oriva/plugins \
-    PLANLOCK_VERSION=$VERSION
+ENV ORIVA_PLUGIN_DIRECTORY=/opt/oriva/plugins \
+    ORIVA_VERSION=$VERSION
 USER 10001:10001
 EXPOSE 8080
 HEALTHCHECK --interval=15s --timeout=5s --start-period=90s --retries=5 \

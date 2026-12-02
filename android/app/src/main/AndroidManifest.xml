@@ -21,12 +21,18 @@
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+    <uses-permission android:name="com.planlock.app.permission.MIGRATION_BRIDGE" />
+    <permission
+        android:name="${legacyBridgePermission}"
+        android:protectionLevel="signature" />
     <!-- ADR-006 L1/L2 须识别未知厂商的无桌面入口系统组件，有限 queries 无法穷举。
          全包事实仅用于本机执行判定，不上传；此条权限用途须随严格模式交付复核。 -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
 
     <queries>
+        <package android:name="com.planlock.app" />
+        <package android:name="com.oriva.app" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -42,7 +48,14 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.PlanLock">
+        android:theme="@style/Theme.Oriva">
+
+        <provider
+            android:name=".migration.LegacyBridgeContentProvider"
+            android:authorities="${legacyBridgeAuthority}"
+            android:enabled="${legacyBridgeEnabled}"
+            android:exported="${legacyBridgeEnabled}"
+            android:permission="${legacyBridgePermission}" />
 
         <receiver android:name=".PlanAlarmReceiver" android:exported="false">
             <intent-filter>

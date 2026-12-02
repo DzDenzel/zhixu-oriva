@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-    namespace = "com.planlock.feature.guide"
+    namespace = "com.oriva.feature.guide"
     compileSdk = 36
 
     defaultConfig {

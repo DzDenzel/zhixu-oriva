@@ -8,7 +8,7 @@ plugins {
 }
 
 android {
-    namespace = "com.planlock.core.record"
+    namespace = "com.oriva.core.record"
     compileSdk = 36
 
     defaultConfig {

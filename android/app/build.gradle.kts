@@ -8,16 +8,33 @@ plugins {
 
 android {
     sourceSets.getByName("androidTest").assets.srcDir("../core-record/schemas")
-    namespace = "com.planlock.app"
+    namespace = "com.oriva.app"
     compileSdk = 36
 
     defaultConfig {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        applicationId = providers.gradleProperty("qaApplicationId").getOrElse("com.planlock.app")
+        val resolvedAppId = providers.gradleProperty("orivaApplicationId")
+            .orElse(providers.gradleProperty("qaApplicationId"))
+            .getOrElse("com.oriva.app")
+        val legacyBridge = (providers.gradleProperty("orivaLegacyBridge").orNull?.toBooleanStrictOrNull() ?: false) ||
+            resolvedAppId == "com.planlock.app"
+        applicationId = resolvedAppId
         minSdk = 24
         targetSdk = 35
-        versionCode = 8
-        versionName = "2.5.0"
+        versionCode = 9
+        versionName = if (legacyBridge) "2.6.0-bridge" else "2.6.0"
+        buildConfigField("boolean", "IS_LEGACY_BRIDGE", "$legacyBridge")
+        manifestPlaceholders["legacyBridgeEnabled"] = legacyBridge.toString()
+        manifestPlaceholders["legacyBridgeAuthority"] = if (legacyBridge) {
+            "com.planlock.app.migration.bridge"
+        } else {
+            "$resolvedAppId.migration.bridge.disabled"
+        }
+        manifestPlaceholders["legacyBridgePermission"] = if (legacyBridge) {
+            "com.planlock.app.permission.MIGRATION_BRIDGE"
+        } else {
+            "$resolvedAppId.permission.MIGRATION_BRIDGE_DISABLED"
+        }
     }
 
     buildTypes {
@@ -37,6 +54,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

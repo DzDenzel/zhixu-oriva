@@ -15,16 +15,17 @@ if [ ! -e "$ENV_FILE" ]; then
         secret() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
         (set -C; cat > "$ENV_FILE" <<EOF
 COMPOSE_PROJECT_NAME=oriva
-ORIVA_IMAGE=ghcr.io/dzdenzel/zhixu-oriva-backend:2.5.0
+ORIVA_IMAGE=ghcr.io/dzdenzel/zhixu-oriva-backend:2.6.0
 ORIVA_BIND_ADDRESS=0.0.0.0
 ORIVA_PORT=8080
 ORIVA_TIMEZONE=UTC
+ORIVA_DB_NAME=oriva
 MYSQL_ROOT_PASSWORD=$(secret)
-PLANLOCK_DB_PASSWORD=$(secret)
-PLANLOCK_REDIS_PASSWORD=$(secret)
-PLANLOCK_JWT_SECRET=$(secret)
-PLANLOCK_SETUP_TOKEN=$(secret)
-PLANLOCK_PUBLIC_PLUGINS_CATALOG_URL=
+ORIVA_DB_PASSWORD=$(secret)
+ORIVA_REDIS_PASSWORD=$(secret)
+ORIVA_JWT_SECRET=$(secret)
+ORIVA_SETUP_TOKEN=$(secret)
+ORIVA_PUBLIC_PLUGINS_CATALOG_URL=
 ORIVA_DOMAIN=
 EOF
         ) || fail 'Could not create .env without overwriting an existing file.'
@@ -134,7 +135,8 @@ if printf '%s' "$result" | grep -Eq '"initialized"[[:space:]]*:[[:space:]]*true'
 else
     domain=$(env_value ORIVA_DOMAIN)
     if [ -n "$domain" ]; then url="https://$domain/setup"; else url="http://localhost:$PORT/setup"; fi
-    printf 'Open %s\nOne-time initialization password: %s\n' "$url" "$(env_value PLANLOCK_SETUP_TOKEN)"
+    setup_token=$(env_value ORIVA_SETUP_TOKEN); [ -n "$setup_token" ] || setup_token=$(env_value PLANLOCK_SETUP_TOKEN)
+    printf 'Open %s\nOne-time initialization password: %s\n' "$url" "$setup_token"
     addresses=$(private_ipv4)
     if [ -n "$addresses" ]; then
         for candidate in $addresses; do

@@ -124,7 +124,7 @@ static void throw_js(JNIEnv *env, JSContext *context, Invocation *call) {
 }
 
 JNIEXPORT jbyteArray JNICALL
-Java_com_planlock_plugin_QuickJsEngine_evaluateNative(JNIEnv *env, jobject self, jbyteArray source_bytes,
+Java_com_oriva_plugin_QuickJsEngine_evaluateNative(JNIEnv *env, jobject self, jbyteArray source_bytes,
     jbyteArray entry_bytes, jbyteArray event_bytes, jobject bridge, jlong memory_bytes,
     jlong stack_bytes, jlong timeout_millis) {
     (void) self;

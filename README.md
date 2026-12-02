@@ -124,7 +124,7 @@ App 的所有写入先落到本机 Room 数据库，界面只读本机数据；�
 | `android/core-*` | 接口、本地库、同步、执行引擎、免打扰、安全、设计组件、插件宿主 |
 | `android/feature-*` | 今日 / 计划、统计、设置、引导等界面 |
 | `android/tools/plugin-sdk` | JS/TS 插件 SDK、模板、打包与校验工具 |
-| `backend/planlock-*` | Java 21 / Spring Boot / MyBatis：账户、计划、日程、策略、记录、同步 |
+| `backend/oriva-*` | Java 21 / Spring Boot / MyBatis：账户、计划、日程、策略、记录、同步 |
 | `backend/plugins` | 插件目录与已签名示例包 |
 | `deploy` | Docker 镜像、Compose 编排、安装 / 备份 / 恢复脚本、可选 HTTPS（Caddy） |
 
@@ -140,9 +140,9 @@ cd android
 ./gradlew testDebugUnitTest lintDebug assembleDebug
 ```
 
-- debug 构建默认使用本地模拟数据接口；连接真实后端时加 `-PPLANLOCK_USE_MOCK=false`。
+- debug 构建默认使用本地模拟数据接口；连接真实后端时加 `-PORIVA_USE_MOCK=false`（兼容 `-PPLANLOCK_USE_MOCK=false`）。
 - 地图与地点搜索使用[天地图](https://www.tianditu.gov.cn/)，需要在 `android/local.properties` 中配置自己申请的 Key：`TIANDITU_KEY=你的Key`（该文件不入库）。未配置时地图回退为 OpenStreetMap 瓦片，地点搜索使用系统 Geocoder。
-- release 构建始终使用真实接口，输出未签名 APK：`./gradlew :app:assembleRelease -PPLANLOCK_USE_MOCK=false`，再用 `zipalign` 和 `apksigner` 以你自己的密钥签名。自行签名的 APK 证书与官方版本不同，不能覆盖安装官方版本。
+- release 构建始终使用真实接口，输出未签名 APK：`./gradlew :app:assembleRelease -PORIVA_USE_MOCK=false`，再用 `zipalign` 和 `apksigner` 以你自己的密钥签名。自行签名的 APK 证书与官方版本不同，不能覆盖安装官方版本。
 - 最低支持 Android 7.0（API 24）。
 
 </details>
@@ -150,20 +150,20 @@ cd android
 <details>
 <summary><b>后端（不使用 Docker）</b></summary>
 
-需要 JDK 21、Maven 3.9+、MySQL 8 与 Redis。先创建 UTF-8 数据库 `planlock`，并通过环境变量提供凭据：
+需要 JDK 21、Maven 3.9+、MySQL 8 与 Redis。先创建 UTF-8 数据库 `oriva`（或 `ORIVA_DB_NAME`，默认兼容 `planlock`），并通过环境变量提供凭据：
 
 | 环境变量 | 说明 |
 |---|---|
-| `PLANLOCK_DB_USER` / `PLANLOCK_DB_PASSWORD` | MySQL 用户与口令（口令必填） |
-| `PLANLOCK_REDIS_HOST` / `PLANLOCK_REDIS_PORT` / `PLANLOCK_REDIS_PASSWORD` | Redis 连接，默认 `localhost:6379` |
-| `PLANLOCK_JWT_SECRET` | 至少 32 字节的随机密钥（必填） |
-| `PLANLOCK_PLUGIN_DIRECTORY` | 插件目录，默认为启动目录下的 `plugins` |
-| `SPRING_DATASOURCE_URL` | 需要时覆盖默认连接串 `localhost:3306/planlock` |
+| `ORIVA_DB_USER` / `ORIVA_DB_PASSWORD` | MySQL 用户与口令（口令必填；兼容旧 `PLANLOCK_*` 前缀） |
+| `ORIVA_REDIS_HOST` / `ORIVA_REDIS_PORT` / `ORIVA_REDIS_PASSWORD` | Redis 连接，默认 `localhost:6379` |
+| `ORIVA_JWT_SECRET` | 至少 32 字节的随机密钥（必填） |
+| `ORIVA_PLUGIN_DIRECTORY` | 插件目录，默认为启动目录下的 `plugins` |
+| `SPRING_DATASOURCE_URL` | 需要时覆盖默认连接串 `localhost:3306/${ORIVA_DB_NAME:planlock}` |
 
 ```sh
 cd backend
 mvn clean verify
-java -jar planlock-app/target/planlock-app-2.5.0.jar
+java -jar oriva-app/target/oriva-app-2.6.0.jar
 ```
 
 默认监听 8080 端口。Flyway 会在空库上自动建表；已有数据库接入前请先备份并核对迁移历史，不要对存量库直接导入建表脚本。

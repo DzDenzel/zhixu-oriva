@@ -1,11 +1,11 @@
-/** 后端统一响应包装（对应 com.planlock.common.ApiResponse） */
+/** 后端统一响应包装（对应 com.oriva.common.ApiResponse） */
 export interface ApiResponse<T> {
   code: number;
   message: string;
   data: T;
 }
 
-/** GET /api/v1/me（对应 com.planlock.account.dto.MeResponse） */
+/** GET /api/v1/me（对应 com.oriva.account.dto.MeResponse） */
 export interface MeResponse {
   userId: number;
   deviceId: number | null;
