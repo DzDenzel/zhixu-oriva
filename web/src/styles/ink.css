@@ -2098,12 +2098,12 @@ a.now-strip:hover .now-strip-title {
 }
 
 .ink-calendar-cell {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 1px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(12px, auto) auto auto;
+  align-content: center;
+  justify-items: center;
+  row-gap: 2px;
   min-height: 46px;
   padding: 5px 2px 4px;
   border-radius: var(--ink-radius-sm);
@@ -2159,11 +2159,13 @@ a.now-strip:hover .now-strip-title {
 }
 
 .ink-cal-day {
+  grid-row: 2;
   font-size: 13px;
   line-height: 1.15;
 }
 
 .ink-cal-lunar {
+  grid-row: 3;
   font-size: 10px;
   line-height: 1.2;
   color: var(--ink-text-soft);
@@ -2184,9 +2186,9 @@ a.now-strip:hover .now-strip-title {
 }
 
 .ink-cal-badge {
-  position: absolute;
-  top: 2px;
-  right: 2px;
+  grid-row: 1;
+  justify-self: end;
+  align-self: start;
   font-size: 9px;
   line-height: 1;
   padding: 1px 3px;
@@ -2316,6 +2318,11 @@ a.now-strip:hover .now-strip-title {
 }
 
 @media (max-width: 640px) {
+  .schedule-date-section,
+  .ink-calendar-panel {
+    padding-inline: 8px;
+  }
+
   .ink-calendar-panel.is-popover {
     position: static;
     width: 100%;
