@@ -417,6 +417,161 @@ class PluginCloudInteropInstrumentedTest {
             }
         }
 
+    @Test fun autoRepairPreservesProjectedSyncVersionSoFirstConfirmSucceedsWithoutRefresh() =
+        onAccount("signer-isolation-fixture") { fixture ->
+            val (records, scope, sync, platform) = fixture
+            val id = "signer-isolation-fixture"
+            val source = CustomPluginSource(
+                "signer-isolation-source",
+                "Signer test",
+                "https://example.com/test/catalog.json",
+                trustedFingerprints = setOf(SIGNER_ONE, SIGNER_TWO),
+            )
+            val manifest = PluginManifest(
+                id, "Signer isolation", "1", 3, "main", source.id, PluginSourceType.THIRD_PARTY,
+                setOf(PluginCapability.STORAGE), type = PluginType.JS,
+            )
+            val entry = PluginCatalogEntry(manifest, "https://example.com/test/signer-two.pljs", "")
+            val artifact = PluginArtifactIdentity(id, source.id, "1", SIGNER_TWO)
+            val archive = InstrumentationRegistry.getInstrumentation().context.assets
+                .open("signing/signer-two.pljs").use { it.readBytes() }
+            PluginPublicTransport.get = { url ->
+                when (url) {
+                    entry.downloadUrl -> archive
+                    source.catalogUrl -> """{"sourceId":"${source.id}","sourceType":"THIRD_PARTY","plugins":[
+                        {"id":"$id","name":"Signer isolation","version":"1","contractVersion":3,
+                         "type":"js","entryPoint":"main","downloadUrl":"${entry.downloadUrl}","requiredCapabilities":["STORAGE"]}
+                    ]}""".toByteArray()
+                    else -> error("unexpected $url")
+                }
+            }
+            platform.setSafeMode(false)
+            platform.setGlobalEnabled(true)
+            platform.addCustomSource(source)
+            try {
+                val configB = """{"owner":"B"}"""
+                assertTrue(
+                    platform.install(
+                        entry,
+                        source,
+                        enableAfterInstall = true,
+                        configJson = configB,
+                        expectedSignerSha256 = SIGNER_TWO,
+                    ) is PluginInstallResult.Installed,
+                )
+                awaitPlugin(artifact)
+                records.saveUserPlugin(id, "1", source.id, true, configB, signerSha256 = SIGNER_TWO)
+                val cloud = FixtureCloud()
+                val client = SyncClient(cloud, records)
+                client.pushPendingRecords()
+                assertTrue(records.pending().none { it.type == "user_plugin_upsert" })
+
+                // Remote update flags cloudUpdateNeedsApproval=true with non-zero syncVersion=8.
+                cloud.plugin = SyncUserPluginView(id, "2", source.id, enabled = false, configJson = """{"owner":"A"}""", syncVersion = 8L)
+                client.pull()
+                assertTrue(java.io.File(checkNotNull(platform.installedPlugin(id)).path).delete())
+
+                // Reconciliation triggers auto-repair (!localInstall) and must retain syncVersion=8L.
+                checkNotNull(sync.onUserPluginsPulled).invoke(scope, records.effectiveUserPluginsSnapshot().plugins)
+                awaitPlugin(artifact)
+                val repaired = checkNotNull(platform.installedPlugin(id))
+                assertTrue(repaired.cloudUpdateNeedsApproval)
+                assertEquals(8L, repaired.syncVersion)
+
+                val identity = sync.captureUserPluginWriteIdentity()
+                assertTrue(
+                    sync.confirmLocalPluginSettings(
+                        platform = platform,
+                        artifact = repaired.identity,
+                        identity = identity,
+                        expectedSyncVersion = repaired.syncVersion,
+                    ),
+                )
+                assertFalse(checkNotNull(platform.installedPlugin(id)).cloudUpdateNeedsApproval)
+                assertFalse(checkNotNull(records.userPlugin(id)).cloudUpdateNeedsApproval)
+                assertTrue(records.pending().any { it.type == "user_plugin_upsert" })
+            } finally {
+                platform.removeCustomSource(source.id)
+            }
+        }
+
+    @Test fun concurrentRemoveCustomSourceAfterApprovalPrecheckStillCommitsRoomAndNotifiesUploadWithoutTrustingPlugin() =
+        onAccount("signer-isolation-fixture") { fixture ->
+            val (records, scope, sync, platform) = fixture
+            val id = "signer-isolation-fixture"
+            val source = CustomPluginSource(
+                "signer-isolation-source",
+                "Signer test",
+                "https://example.com/test/catalog.json",
+                trustedFingerprints = setOf(SIGNER_ONE, SIGNER_TWO),
+            )
+            val manifest = PluginManifest(
+                id, "Signer isolation", "1", 3, "main", source.id, PluginSourceType.THIRD_PARTY,
+                setOf(PluginCapability.STORAGE), type = PluginType.JS,
+            )
+            val entry = PluginCatalogEntry(manifest, "https://example.com/test/signer-two.pljs", "")
+            val artifact = PluginArtifactIdentity(id, source.id, "1", SIGNER_TWO)
+            val archive = InstrumentationRegistry.getInstrumentation().context.assets
+                .open("signing/signer-two.pljs").use { it.readBytes() }
+            PluginPublicTransport.get = { url -> check(url == entry.downloadUrl); archive }
+            platform.setSafeMode(false)
+            platform.setGlobalEnabled(true)
+            platform.addCustomSource(source)
+            try {
+                val configB = """{"owner":"B"}"""
+                assertTrue(
+                    platform.install(
+                        entry,
+                        source,
+                        enableAfterInstall = true,
+                        configJson = configB,
+                        expectedSignerSha256 = SIGNER_TWO,
+                    ) is PluginInstallResult.Installed,
+                )
+                awaitPlugin(artifact)
+                records.saveUserPlugin(id, "1", source.id, true, configB, signerSha256 = SIGNER_TWO)
+                val cloud = FixtureCloud()
+                val client = SyncClient(cloud, records)
+                client.pushPendingRecords()
+
+                cloud.plugin = SyncUserPluginView(id, "2", source.id, enabled = false, configJson = """{"owner":"A"}""", syncVersion = 8L)
+                client.pull()
+                checkNotNull(sync.onUserPluginsPulled).invoke(scope, records.effectiveUserPluginsSnapshot().plugins)
+                val seen = checkNotNull(platform.installedPlugin(id))
+                assertTrue(seen.cloudUpdateNeedsApproval)
+                assertEquals(8L, seen.syncVersion)
+
+                val identity = sync.captureUserPluginWriteIdentity()
+                sync.coordinator.clearError()
+                sync.beforeApprovalRoomWrite = {
+                    sync.beforeApprovalRoomWrite = null
+                    platform.removeCustomSource(source.id)
+                }
+
+                assertTrue(
+                    sync.confirmLocalPluginSettings(
+                        platform = platform,
+                        artifact = seen.identity,
+                        identity = identity,
+                        expectedSyncVersion = seen.syncVersion,
+                    ),
+                )
+                assertFalse(checkNotNull(records.userPlugin(id)).cloudUpdateNeedsApproval)
+                assertTrue(records.pending().any { it.type == "user_plugin_upsert" })
+                assertTrue(sync.coordinator.state.value.error?.startsWith("未同步，已保留本机数据") == true)
+
+                val refreshed = checkNotNull(platform.installedPlugin(id))
+                assertFalse(refreshed.cloudUpdateNeedsApproval)
+                kotlinx.coroutines.delay(250)
+                assertTrue(PluginRuntimeRegistry.plugins.value.none { it.manifest.id == id })
+                assertNull(platform.readInstallConfig(scope, seen.identity))
+                assertFalse(platform.hasMatchingArtifact(scope, seen.identity))
+            } finally {
+                sync.beforeApprovalRoomWrite = null
+                platform.removeCustomSource(source.id)
+            }
+        }
+
     @Test fun migratingPoisonedV14CustomRowBlocksOfflineProjectionAndSameValuePull() =
         onAccount("signer-isolation-fixture") { fixture ->
             val (_, baseScope, _, platform) = fixture

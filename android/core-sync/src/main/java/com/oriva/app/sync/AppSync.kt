@@ -283,7 +283,7 @@ class AppSync private constructor(context: Context) {
         expectedSignerSha256: String? = null,
         expectedSyncVersion: Long? = null,
         preparePlatform: () -> PendingApprovalWritePlan?,
-        onCommittedPlatform: (Long) -> Unit,
+        onCommittedPlatform: (Long, UserPluginDurableState?) -> Unit,
         onRejectedRefreshPlatform: (UserPluginDurableState?) -> Unit,
     ): Boolean {
         checkPluginWriteIdentity(identity)
@@ -316,12 +316,13 @@ class AppSync private constructor(context: Context) {
                         syncVersion = effectiveSyncVersion,
                     ),
                 )
+                val latestDurable = scopedRecords.userPlugin(pluginId)?.toDurableState()
                 if (saved) {
-                    onCommittedPlatform(effectiveSyncVersion)
+                    onCommittedPlatform(effectiveSyncVersion, latestDurable)
                     committed = true
                     targetScope = identity.scope
                 } else {
-                    onRejectedRefreshPlatform(scopedRecords.userPlugin(pluginId)?.toDurableState())
+                    onRejectedRefreshPlatform(latestDurable)
                 }
             }
             if (committed && targetScope != null) {

@@ -67,14 +67,19 @@ suspend fun AppSync.confirmLocalPluginSettings(
             )
         }
     },
-    onCommittedPlatform = { committedSyncVersion ->
-        check(
-            platform.confirmCloudUpdateApproval(
-                identity = artifact,
-                expectedScope = identity.scope,
-                expectedSyncVersion = committedSyncVersion,
-            ),
+    onCommittedPlatform = { committedSyncVersion, durable ->
+        val applied = platform.confirmCloudUpdateApproval(
+            identity = artifact,
+            expectedScope = identity.scope,
+            expectedSyncVersion = committedSyncVersion,
         )
+        if (!applied) {
+            platform.syncAccountPluginState(
+                id = artifact.pluginId,
+                state = durable?.toPluginAccountState(),
+                expectedScope = identity.scope,
+            )
+        }
     },
     onRejectedRefreshPlatform = { durable ->
         platform.syncAccountPluginState(
@@ -118,17 +123,22 @@ suspend fun AppSync.dismissPendingCloudPlugin(
             )
         }
     },
-    onCommittedPlatform = { committedSyncVersion ->
-        check(
-            platform.dismissPendingCloudApproval(
-                pluginId = pluginId,
-                expectedSourceId = sourceId,
-                expectedVersion = version,
-                expectedSignerSha256 = expectedSignerSha256,
-                expectedSyncVersion = committedSyncVersion,
-                expectedScope = identity.scope,
-            ),
+    onCommittedPlatform = { committedSyncVersion, durable ->
+        val applied = platform.dismissPendingCloudApproval(
+            pluginId = pluginId,
+            expectedSourceId = sourceId,
+            expectedVersion = version,
+            expectedSignerSha256 = expectedSignerSha256,
+            expectedSyncVersion = committedSyncVersion,
+            expectedScope = identity.scope,
         )
+        if (!applied) {
+            platform.syncAccountPluginState(
+                id = pluginId,
+                state = durable?.toPluginAccountState(),
+                expectedScope = identity.scope,
+            )
+        }
     },
     onRejectedRefreshPlatform = { durable ->
         platform.syncAccountPluginState(

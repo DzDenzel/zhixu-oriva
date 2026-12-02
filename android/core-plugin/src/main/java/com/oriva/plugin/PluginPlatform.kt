@@ -219,7 +219,8 @@ class PluginPlatform private constructor(context: Context) {
                     synchronized(reloadLock) {
                         val current = if (localInstall) intentEpoch(pluginId) == epoch else canReconcile(pluginId, epoch)
                         val verifiedIdentity = PluginArtifactIdentity(pluginId, sourceId, verified.manifest.version, verified.signerFingerprint)
-                        val stillAuthorized = stateStore.accountState(pluginId)?.let {
+                        val previousAccount = stateStore.accountState(pluginId)
+                        val stillAuthorized = previousAccount?.let {
                             it.sourceId == sourceId && (it.signerSha256 == null || it.signerSha256 == verifiedIdentity.signerSha256)
                         } ?: (localInstall || sourceId in PluginTrustAnchors.fingerprintsBySource)
                         if (current && matchesScope(expectedScope) && stillAuthorized && isSignerTrusted(verifiedIdentity)) {
@@ -232,7 +233,8 @@ class PluginPlatform private constructor(context: Context) {
                                 enabled = enableAfterInstall,
                                 configJson = configJson,
                                 cloudUpdateNeedsApproval = !localInstall &&
-                                    stateStore.accountState(pluginId)?.cloudUpdateNeedsApproval == true,
+                                    previousAccount?.cloudUpdateNeedsApproval == true,
+                                syncVersion = previousAccount?.syncVersion ?: 0L,
                             )
                             stateStore.save(record)
                             if (localInstall) bumpIntentEpoch(pluginId)
