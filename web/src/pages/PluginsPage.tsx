@@ -11,9 +11,9 @@ const PERMISSIONS: Record<string, string> = {
   FEEDBACK: '显示操作反馈',
 };
 
+const RESERVED_SOURCE_IDS = new Set(['official', 'third-party']);
+
 const TRUSTED_FINGERPRINTS = new Map([
-  ['official', 'C59E81658F310829B423BE242DC328B376CBCE1BC61C1FF231316112412B8C44'],
-  ['third-party', '71DCCF31C42DEE6804AA18200C5BE1E37B077C599E545FDEC921F16E4BEF67'],
   ['oriva-community-examples', '9270602B173320CE46AD9306EEF963CBC047326C779D8D959336FEBBA6D32EC1'],
 ]);
 
@@ -58,6 +58,10 @@ export function PluginsPage({ session, state, onNotify }: PluginsPageProps) {
     const pluginId = String(form.get('pluginId') ?? '').trim();
     const catalogUrl = String(form.get('catalogUrl') ?? '').trim();
     const fingerprint = String(form.get('fingerprint') ?? '').trim().replace(/:/g, '').toUpperCase();
+    if (RESERVED_SOURCE_IDS.has(sourceId)) {
+      onNotify('官方或默认社区来源已内置，请使用自定义来源标识。', 'error');
+      return;
+    }
     if (!fingerprint || TRUSTED_FINGERPRINTS.get(sourceId) !== fingerprint) {
       onNotify('来源和签名指纹与当前信任配置不符。', 'error');
       return;

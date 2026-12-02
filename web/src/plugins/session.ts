@@ -1,7 +1,7 @@
 import { ApiError, StaleSessionError, type ApiClient } from '../api/client';
 import type { PluginCatalogEntry, PluginRecord, PluginSyncPush, SyncPlanTypeView, UserPlugin } from '../types';
 import { evaluateTodayPlans, mergePlanTypes, resolvePlanTypeMeta, todayIsoDate } from '../utils/format';
-import { verifyPluginPackage, type PluginPackage } from './package';
+import { assertPackagePolicy, validPackagePolicy, verifyPluginPackage, type PackagePolicy, type PluginPackage } from './package';
 import { runPlugin, type PluginEvent, type PluginSnapshot } from './sandbox';
 
 export interface StoreEntry extends PluginCatalogEntry {
@@ -33,10 +33,74 @@ export function configFor(install: UserPlugin, planId?: number): Record<string, 
   return Object.fromEntries(Object.entries(fields ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
 }
 
+const MAX_PLUGIN_RECORDS = 200;
+const MAX_PLUGIN_JSON_BYTES = 16384;
+const GRANT_STORAGE_KEY = 'oriva.web.pluginGrants.v1';
+const utf8Encoder = new TextEncoder();
+
+function validRecordKey(key: string): boolean {
+  return typeof key === 'string' && key.trim().length > 0 && key.length <= 128 && !/[\x00-\x1f\x7f-\x9f]/.test(key);
+}
+
 export function storageSnapshot(records: PluginRecord[], pluginId: string): Record<string, unknown> {
-  return Object.fromEntries(records
-    .filter(record => record.pluginId === pluginId && !record.deleted)
-    .map(record => [record.recordKey, record.payloadJson]));
+  const own = records.filter(record => record.pluginId === pluginId && !record.deleted);
+  if (own.length > MAX_PLUGIN_RECORDS) throw new Error('插件存储已满。');
+  const snapshot: Record<string, unknown> = {};
+  for (const record of own) {
+    if (!validRecordKey(record.recordKey) || typeof record.payloadJson !== 'string' ||
+        utf8Encoder.encode(record.payloadJson).length > MAX_PLUGIN_JSON_BYTES) {
+      throw new Error('插件数据超出允许范围。');
+    }
+    JSON.parse(record.payloadJson);
+    snapshot[record.recordKey] = record.payloadJson;
+  }
+  return snapshot;
+}
+
+function grantKey(sourceId: string, pluginId: string, version: string): string {
+  return JSON.stringify([sourceId, pluginId, version]);
+}
+
+function policyOf(value: unknown): PackagePolicy | null {
+  if (!validPackagePolicy(value)) return null;
+  return {
+    id: value.id,
+    version: value.version,
+    sourceId: value.sourceId,
+    sha256: value.sha256.toLowerCase(),
+    contractVersion: value.contractVersion,
+    entryPoint: value.entryPoint,
+    requiredCapabilities: [...value.requiredCapabilities],
+  };
+}
+
+function samePolicy(left: PackagePolicy, right: PackagePolicy): boolean {
+  const a = new Set(left.requiredCapabilities);
+  const b = new Set(right.requiredCapabilities);
+  return left.id === right.id && left.version === right.version && left.sourceId === right.sourceId &&
+    left.sha256.toLowerCase() === right.sha256.toLowerCase() && left.contractVersion === right.contractVersion &&
+    left.entryPoint === right.entryPoint && a.size === b.size && [...a].every(cap => b.has(cap));
+}
+
+function readGrantStorage(): Map<string, PackagePolicy> {
+  const map = new Map<string, PackagePolicy>();
+  try {
+    const raw = globalThis.sessionStorage?.getItem(GRANT_STORAGE_KEY);
+    if (!raw) return map;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return map;
+    for (const [key, value] of Object.entries(parsed)) {
+      const policy = policyOf(value);
+      if (policy) map.set(key, policy);
+    }
+  } catch { /* ignore unavailable storage */ }
+  return map;
+}
+
+function writeGrantStorage(grants: Map<string, PackagePolicy>) {
+  try {
+    globalThis.sessionStorage?.setItem(GRANT_STORAGE_KEY, JSON.stringify(Object.fromEntries(grants)));
+  } catch { /* ignore unavailable storage */ }
 }
 
 function writeInstall(item: UserPlugin): NonNullable<PluginSyncPush['userPlugins']>[number] {
@@ -53,6 +117,7 @@ export class PluginSession {
   private installed: UserPlugin[] = [];
   private planTypes: SyncPlanTypeView[] = [];
   private bundles = new Map<string, { digest: string; bundle: PluginPackage }>();
+  private grants = readGrantStorage();
   private extraOffers: StoreEntry[] = [];
 
   constructor(private readonly api: ApiClient, private readonly publish: (state: PluginState) => void) {
@@ -103,18 +168,37 @@ export class PluginSession {
     return catalogs.some(item => item.status === 'rejected');
   }
 
-  private async bundle(entry: StoreEntry) {
-    const key = JSON.stringify([entry.sourceId, entry.id, entry.version]);
+  private recordGrant(policy: PackagePolicy) {
+    this.grants.set(grantKey(policy.sourceId, policy.id, policy.version), policy);
+    writeGrantStorage(this.grants);
+  }
+
+  private removeGrant(sourceId: string, pluginId: string, version: string) {
+    if (this.grants.delete(grantKey(sourceId, pluginId, version))) {
+      writeGrantStorage(this.grants);
+    }
+  }
+
+  private async bundle(policy: PackagePolicy, downloadUrl: string) {
+    if (!validPackagePolicy(policy)) throw new Error('缺少有效的插件校验信息');
+    const key = grantKey(policy.sourceId, policy.id, policy.version);
     const previous = this.bundles.get(key);
-    if (previous && previous.digest.toLowerCase() === entry.sha256?.toLowerCase()) return previous.bundle;
-    const data = await this.api.getPluginArtifact(entry.downloadUrl!);
-    const bundle = await verifyPluginPackage(data, entry, entry.sourceId);
+    if (previous) {
+      if (previous.digest.toLowerCase() !== policy.sha256.toLowerCase()) {
+        throw new Error('插件校验信息与已批准版本不一致');
+      }
+      assertPackagePolicy(previous.bundle.manifest, policy);
+      return previous.bundle;
+    }
+    const data = await this.api.getPluginArtifact(downloadUrl);
+    const bundle = await verifyPluginPackage(data, policy);
     this.assertCurrent();
-    this.bundles.set(key, { digest: entry.sha256!, bundle });
+    this.bundles.set(key, { digest: policy.sha256.toLowerCase(), bundle });
     return bundle;
   }
 
-  private async resolveCached(request: Parameters<ApiClient['cachePlugin']>[0], expectedVersion?: string) {
+  private async resolveCached(request: Parameters<ApiClient['cachePlugin']>[0], expectedVersion?: string,
+    expectedPolicy?: PackagePolicy) {
     const cached = await this.api.cachePlugin(request);
     if (!cached.cached || cached.pluginId !== request.pluginId || cached.sourceId !== request.sourceId ||
         (expectedVersion !== undefined && cached.version !== expectedVersion)) {
@@ -124,13 +208,22 @@ export class PluginSession {
     if (!cached.downloadUrl.startsWith('/api/v1/plugins/artifacts/' + channel + '/')) {
       throw new Error('插件下载地址无效。');
     }
-    const bundle = await verifyPluginPackage(await this.api.getPluginArtifact(cached.downloadUrl),
-      { id: cached.pluginId, version: cached.version, sha256: cached.sha256 }, cached.sourceId);
+    const cachedPolicy = policyOf({
+      id: cached.pluginId, version: cached.version, sourceId: cached.sourceId, sha256: cached.sha256,
+      contractVersion: cached.contractVersion, entryPoint: cached.entryPoint,
+      requiredCapabilities: cached.requiredCapabilities,
+    });
+    const policy = expectedPolicy ?? cachedPolicy;
+    if (!policy || (expectedPolicy && expectedPolicy.sha256.toLowerCase() !== cached.sha256.toLowerCase()) ||
+        (expectedPolicy && cachedPolicy && !samePolicy(expectedPolicy, cachedPolicy))) {
+      throw new Error('缺少有效的插件校验信息');
+    }
+    const bundle = await verifyPluginPackage(await this.api.getPluginArtifact(cached.downloadUrl), policy);
     this.assertCurrent();
-    const key = JSON.stringify([cached.sourceId, cached.pluginId, cached.version]);
-    this.bundles.set(key, { digest: cached.sha256, bundle });
+    const key = grantKey(cached.sourceId, cached.pluginId, cached.version);
+    this.bundles.set(key, { digest: policy.sha256.toLowerCase(), bundle });
     const entry: StoreEntry = {
-      ...bundle.manifest, channel, downloadUrl: cached.downloadUrl, sha256: cached.sha256,
+      ...bundle.manifest, channel, downloadUrl: cached.downloadUrl, sha256: policy.sha256,
       name: bundle.manifest.name.slice(0, 200),
       description: typeof bundle.manifest.description === 'string' ? bundle.manifest.description.slice(0, 1000) : '',
       author: typeof bundle.manifest.author === 'string' ? bundle.manifest.author.slice(0, 200) : undefined,
@@ -139,7 +232,27 @@ export class PluginSession {
     if (!this.state.catalog.some(offer => offer.id === entry.id && offer.sourceId === entry.sourceId && offer.version === entry.version)) {
       this.update({ catalog: [...this.state.catalog, entry] });
     }
-    return { entry, bundle };
+    return { entry, policy, bundle };
+  }
+
+  private async verifyInstall(install: { pluginId: string; pluginVersion: string; sourceId: string }) {
+    const key = grantKey(install.sourceId, install.pluginId, install.pluginVersion);
+    const grant = this.grants.get(key);
+    const entry = this.state.catalog.find(item => item.id === install.pluginId &&
+      item.version === install.pluginVersion && item.sourceId === install.sourceId);
+    if (entry) {
+      const policy = policyOf(entry);
+      if (!policy || !entry.downloadUrl) throw new Error('缺少有效的插件校验信息');
+      if (grant && !samePolicy(grant, policy)) throw new Error('插件校验信息与已批准版本不一致');
+      const bundle = await this.bundle(policy, entry.downloadUrl);
+      if (!grant) this.recordGrant(policy);
+      return bundle;
+    }
+    const resolved = await this.resolveCached(
+      { sourceId: install.sourceId, pluginId: install.pluginId }, install.pluginVersion, grant);
+    if (grant && !samePolicy(grant, resolved.policy)) throw new Error('插件校验信息与已批准版本不一致');
+    if (!grant) this.recordGrant(resolved.policy);
+    return resolved.bundle;
   }
 
   private async hydrate() {
@@ -149,11 +262,12 @@ export class PluginSession {
       item.pluginId === plugin.install.pluginId && item.pluginVersion === plugin.install.pluginVersion &&
       item.sourceId === plugin.install.sourceId)) });
     const results = await Promise.allSettled(enabled.map(async install => {
-      const entry = this.state.catalog.find(item => item.id === install.pluginId &&
-        item.version === install.pluginVersion && item.sourceId === install.sourceId);
-      const bundle = entry ? await this.bundle(entry)
-        : (await this.resolveCached({ sourceId: install.sourceId, pluginId: install.pluginId }, install.pluginVersion)).bundle;
-      return { ...bundle, install };
+      const bundle = await this.verifyInstall(install);
+      return {
+        script: bundle.script,
+        manifest: { ...bundle.manifest, requiredCapabilities: [...bundle.manifest.requiredCapabilities] },
+        install,
+      };
     }));
     this.update({
       active: results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []),
@@ -215,17 +329,28 @@ export class PluginSession {
       if (previous && previous.sourceId !== entry.sourceId) {
         throw new Error('当前账号已从其他来源使用过同名插件。');
       }
-      const { entry: verified } = await this.resolveCached({ sourceId: entry.sourceId, pluginId: entry.id }, entry.version);
-      if (verified.sha256?.toLowerCase() !== entry.sha256?.toLowerCase() ||
-          verified.requiredCapabilities.some(capability => !entry.requiredCapabilities.includes(capability))) {
+      const entryPolicy = policyOf(entry);
+      if (!entryPolicy) throw new Error('缺少有效的插件校验信息');
+      const hadGrant = this.grants.has(grantKey(entry.sourceId, entry.id, entry.version));
+      const { policy } = await this.resolveCached({ sourceId: entry.sourceId, pluginId: entry.id },
+        entry.version, entryPolicy);
+      if (!samePolicy(policy, entryPolicy)) {
         throw new Error('插件已更新，请刷新商店后确认安装。');
       }
+      this.recordGrant(policy);
       const item = writeInstall({
         pluginId: entry.id, pluginVersion: entry.version, sourceId: entry.sourceId, enabled: true,
         deleted: false, configJson: previous?.sourceId === entry.sourceId ? previous.configJson : null,
         syncVersion: previous?.syncVersion ?? 0,
       });
-      await this.push({ userPlugins: [item] }, ['userPlugin:' + item.pluginId]);
+      try {
+        await this.push({ userPlugins: [item] }, ['userPlugin:' + item.pluginId]);
+      } catch (error) {
+        const synced = this.installed.some(value => value.pluginId === entry.id &&
+          value.sourceId === entry.sourceId && value.pluginVersion === entry.version && !value.deleted);
+        if (!hadGrant && !synced) this.removeGrant(entry.sourceId, entry.id, entry.version);
+        throw error;
+      }
     });
   }
 
@@ -233,14 +358,12 @@ export class PluginSession {
     return this.transact(async () => {
       const item = this.installed.find(value => value.pluginId === pluginId && !value.deleted);
       if (!item) return;
-      if (enabled) {
-        const entry = this.state.catalog.find(value => value.id === pluginId &&
-          value.version === item.pluginVersion && value.sourceId === item.sourceId);
-        if (entry) await this.bundle(entry);
-        else await this.resolveCached({ sourceId: item.sourceId, pluginId: item.pluginId }, item.pluginVersion);
-      }
+      if (enabled) await this.verifyInstall(item);
       await this.push({ userPlugins: [writeInstall({ ...item, enabled, deleted })] }, ['userPlugin:' + pluginId]);
-      if (deleted) this.bundles.delete(JSON.stringify([item.sourceId, pluginId, item.pluginVersion]));
+      if (deleted) {
+        this.bundles.delete(grantKey(item.sourceId, pluginId, item.pluginVersion));
+        this.removeGrant(item.sourceId, pluginId, item.pluginVersion);
+      }
     });
   }
 

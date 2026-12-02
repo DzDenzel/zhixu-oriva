@@ -1,5 +1,3 @@
-import type { PluginCatalogEntry } from '../types';
-
 export const MAX_PLUGIN_BYTES = 25 * 1024 * 1024;
 const LIMITS = { 'plugin.json': 128 * 1024, 'index.js': 2 * 1024 * 1024 };
 const utf8 = new TextDecoder('utf-8', { fatal: true });
@@ -84,17 +82,47 @@ async function readMembers(bytes: ArrayBuffer) {
   return members;
 }
 
-type PackageEntry = Pick<PluginCatalogEntry, 'id' | 'version' | 'sha256'> &
-  Partial<Pick<PluginCatalogEntry, 'contractVersion' | 'entryPoint' | 'requiredCapabilities'>>;
+export interface PackagePolicy {
+  id: string;
+  version: string;
+  sourceId: string;
+  sha256: string;
+  contractVersion: 2 | 3;
+  entryPoint: string;
+  requiredCapabilities: string[];
+}
 
-export async function verifyPluginPackage(bytes: ArrayBuffer, entry: PackageEntry, sourceId: string): Promise<PluginPackage> {
-  if (bytes.byteLength > MAX_PLUGIN_BYTES || !/^[a-f\d]{64}$/i.test(entry.sha256 ?? '')) {
+export function validPackagePolicy(value: unknown): value is PackagePolicy {
+  if (!value || typeof value !== 'object') return false;
+  const entry = value as PackagePolicy;
+  return [entry.id, entry.version, entry.sourceId].every(field => typeof field === 'string' && /^[\w.+-]{1,128}$/.test(field)) &&
+    typeof entry.sha256 === 'string' && /^[a-f\d]{64}$/i.test(entry.sha256) &&
+    (entry.contractVersion === 2 || entry.contractVersion === 3) &&
+    typeof entry.entryPoint === 'string' && /^[A-Za-z_$][\w$]*$/.test(entry.entryPoint) &&
+    Array.isArray(entry.requiredCapabilities) && entry.requiredCapabilities.length <= 32 &&
+    Array.from(entry.requiredCapabilities).every(cap => typeof cap === 'string' && cap.trim() === cap && cap.length > 0);
+}
+
+export function assertPackagePolicy(manifest: PluginManifest, entry: PackagePolicy) {
+  if (!validPackagePolicy(entry) || !manifest || manifest.id !== entry.id || manifest.version !== entry.version ||
+      manifest.sourceId !== entry.sourceId || manifest.contractVersion !== entry.contractVersion ||
+      manifest.entryPoint !== entry.entryPoint || typeof manifest.name !== 'string' ||
+      !Array.isArray(manifest.requiredCapabilities) || manifest.requiredCapabilities.length > 32 ||
+      manifest.requiredCapabilities.some(cap => typeof cap !== 'string' || !entry.requiredCapabilities.includes(cap)) ||
+      (manifest.contributions !== undefined && !Array.isArray(manifest.contributions))) {
+    throw new Error('插件内容或权限与授权目录不一致');
+  }
+}
+
+export async function verifyPluginPackage(bytes: ArrayBuffer, entry: PackagePolicy): Promise<PluginPackage> {
+  if (bytes.byteLength > MAX_PLUGIN_BYTES) throw new Error('插件包体积超出限制');
+  if (!validPackagePolicy(entry)) {
     throw new Error('缺少有效的插件校验信息');
   }
   if (!crypto.subtle) throw new Error('请通过安全连接打开知序后安装插件');
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   const actual = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('');
-  if (actual !== entry.sha256?.toLowerCase()) throw new Error('插件包校验失败，请更新目录后重试');
+  if (actual !== entry.sha256.toLowerCase()) throw new Error('插件包校验失败，请更新目录后重试');
   let members: Map<string, string>;
   let manifest: PluginManifest & { type: string; sourceType: string };
   try {
@@ -103,17 +131,9 @@ export async function verifyPluginPackage(bytes: ArrayBuffer, entry: PackageEntr
   } catch {
     throw new Error('无法读取插件包，请更新目录后重试');
   }
-  if (!manifest || manifest.id !== entry.id || manifest.version !== entry.version || manifest.sourceId !== sourceId ||
-      manifest.sourceType !== (sourceId === 'official' ? 'OFFICIAL' : 'THIRD_PARTY') ||
-      (entry.contractVersion !== undefined && manifest.contractVersion !== entry.contractVersion) ||
-      ![2, 3].includes(manifest.contractVersion) ||
-      manifest.type !== 'js' || typeof manifest.name !== 'string' ||
-      typeof manifest.entryPoint !== 'string' || !/^[A-Za-z_$][\w$]*$/.test(manifest.entryPoint) ||
-      (entry.entryPoint !== undefined && manifest.entryPoint !== entry.entryPoint) ||
-      !Array.isArray(manifest.requiredCapabilities) || manifest.requiredCapabilities.length > 32 ||
-      manifest.requiredCapabilities.some(cap => typeof cap !== 'string' || (entry.requiredCapabilities && !entry.requiredCapabilities.includes(cap))) ||
-      (manifest.contributions !== undefined && !Array.isArray(manifest.contributions))) {
+  if (manifest?.type !== 'js' || manifest.sourceType !== (entry.sourceId === 'official' ? 'OFFICIAL' : 'THIRD_PARTY')) {
     throw new Error('插件内容与目录不一致');
   }
+  assertPackagePolicy(manifest, entry);
   return { manifest, script: members.get('index.js')! };
 }

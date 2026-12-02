@@ -32,11 +32,60 @@ async function signedEntry() {
   const bytes = fixture.slice().buffer;
   const sha256 = Array.from(new Uint8Array(await webcrypto.subtle.digest('SHA-256', bytes)),
     value => value.toString(16).padStart(2, '0')).join('');
-  return { bytes, entry: { ...officialEntry, sha256 } };
+  return { bytes, entry: { ...officialEntry, contractVersion: 2 as const, sha256 } };
+}
+
+async function packStoredPljs(manifest: Record<string, unknown>, script: string) {
+  vi.stubGlobal('crypto', webcrypto);
+  const enc = new TextEncoder();
+  const entries = [
+    { name: enc.encode('plugin.json'), data: enc.encode(JSON.stringify(manifest)) },
+    { name: enc.encode('index.js'), data: enc.encode(script) },
+  ];
+  const locals: Uint8Array[] = [];
+  const centrals: Uint8Array[] = [];
+  let offset = 0;
+  for (const item of entries) {
+    const local = new Uint8Array(30 + item.name.length + item.data.length);
+    const lv = new DataView(local.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(26, item.name.length, true);
+    lv.setUint32(18, item.data.length, true);
+    lv.setUint32(22, item.data.length, true);
+    local.set(item.name, 30);
+    local.set(item.data, 30 + item.name.length);
+    locals.push(local);
+    const central = new Uint8Array(46 + item.name.length);
+    const cv = new DataView(central.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint32(20, item.data.length, true);
+    cv.setUint32(24, item.data.length, true);
+    cv.setUint16(28, item.name.length, true);
+    cv.setUint32(42, offset, true);
+    central.set(item.name, 46);
+    centrals.push(central);
+    offset += local.length;
+  }
+  const cdSize = centrals.reduce((sum, item) => sum + item.length, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, cdSize, true);
+  ev.setUint32(16, offset, true);
+  const out = new Uint8Array(offset + cdSize + 22);
+  let pos = 0;
+  for (const part of [...locals, ...centrals, eocd]) { out.set(part, pos); pos += part.length; }
+  const bytes = out.buffer;
+  const sha256 = Array.from(new Uint8Array(await webcrypto.subtle.digest('SHA-256', bytes)),
+    value => value.toString(16).padStart(2, '0')).join('');
+  return { bytes, sha256 };
 }
 
 afterEach(() => {
   render(null, dom);
+  try { window.sessionStorage?.clear(); } catch { /* ignore */ }
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -44,11 +93,11 @@ afterEach(() => {
 describe('Web plugin runtime and sync', () => {
   it('rejects a digest mismatch before ZIP extraction and reads the existing compressed v2 package', async () => {
     const { bytes, entry } = await signedEntry();
-    await expect(verifyPluginPackage(bytes, { ...entry, sha256: 'a'.repeat(64) }, 'official')).rejects.toThrow('插件包校验失败');
+    await expect(verifyPluginPackage(bytes, { ...entry, sha256: 'a'.repeat(64) })).rejects.toThrow('插件包校验失败');
     // The Node Blob provides the Web Streams API used by DecompressionStream.
     const nodeBlob = (await import('node:buffer')).Blob;
     vi.stubGlobal('Blob', nodeBlob);
-    const verified = await verifyPluginPackage(bytes, entry, 'official');
+    const verified = await verifyPluginPackage(bytes, entry);
     expect(verified.manifest).toMatchObject({ id: entry.id, contractVersion: 2 });
     expect(verified.script).toContain('function entryPoint(');
   });
@@ -170,7 +219,15 @@ describe('Web plugin runtime and sync', () => {
   });
 
   it('binds record deltas to the current plugin and uses the latest server record after a 1409', async () => {
-    const { entry, bytes } = await signedEntry();
+    const manifest = {
+      id: 'quick-notes', name: '便签', version: '0.1.0', sourceId: 'official', sourceType: 'OFFICIAL',
+      type: 'js' as const, contractVersion: 3 as const, entryPoint: 'main', requiredCapabilities: ['STORAGE'],
+    };
+    const { bytes, sha256 } = await packStoredPljs(manifest, 'function main() { return {}; }');
+    const entry: StoreEntry = {
+      ...manifest, channel: 'official', description: '便签', sha256,
+      downloadUrl: '/api/v1/plugins/artifacts/official/plugin-quick-notes-0.1.0.pljs',
+    };
     vi.stubGlobal('Blob', (await import('node:buffer')).Blob);
     const install: UserPlugin = { pluginId: entry.id, pluginVersion: entry.version, sourceId: entry.sourceId,
       enabled: true, deleted: false, syncVersion: 1, configJson: null };
@@ -186,7 +243,6 @@ describe('Web plugin runtime and sync', () => {
       getToday: async () => null,
     } as unknown as ApiClient, vi.fn());
     await session.refresh();
-    session.state.active[0].manifest.requiredCapabilities.push('STORAGE');
     vi.mocked(runPlugin).mockResolvedValueOnce({ result: '{}', changes: [{ key: 'same', json: '{"done":true}' }] })
       .mockResolvedValueOnce({ result: '{}', changes: [] });
     const event = { kind: 'action', slot: 'today.section', actionId: 'toggle' } as const;
@@ -196,7 +252,7 @@ describe('Web plugin runtime and sync', () => {
       clientId: expect.any(String), deleted: false,
     }] });
     await session.execute(entry.id, { kind: 'load', slot: 'today.section' });
-    expect(runPlugin).toHaveBeenLastCalledWith(expect.any(String), 'entryPoint', expect.any(Object),
+    expect(runPlugin).toHaveBeenLastCalledWith(expect.any(String), 'main', expect.any(Object),
       expect.objectContaining({ records: { same: '{"phone":true}' } }), expect.any(AbortSignal));
   });
 
@@ -220,5 +276,98 @@ describe('Web plugin runtime and sync', () => {
     await act(() => button('确认安装').click());
     expect(install).toHaveBeenCalledOnce();
     expect(notify).toHaveBeenCalledWith('插件已安装并启用。');
+  });
+
+  it('blocks activation across hydrate, re-enable, and cache hits when policy or digest drifts', async () => {
+    const { entry, bytes } = await signedEntry();
+    vi.stubGlobal('Blob', (await import('node:buffer')).Blob);
+    const install: UserPlugin = { pluginId: entry.id, pluginVersion: entry.version, sourceId: entry.sourceId,
+      enabled: true, deleted: false, syncVersion: 1, configJson: null };
+
+    // Missing capability policy on cache fallback prevents activation.
+    const noCapSession = new PluginSession({
+      getSessionGeneration: () => 1, isGenerationCurrent: () => true,
+      pullSyncMetadata: vi.fn().mockResolvedValue({ userPlugins: [install], pluginRecords: [] }),
+      getPluginCatalog: vi.fn().mockResolvedValue({ sourceId: 'official', plugins: [] }),
+      cachePlugin: vi.fn().mockResolvedValue({ sourceId: 'official', pluginId: entry.id, version: entry.version,
+        cached: true, downloadUrl: entry.downloadUrl, sha256: entry.sha256 }),
+      getPluginArtifact: vi.fn().mockResolvedValue(bytes),
+    } as unknown as ApiClient, vi.fn());
+    await noCapSession.refresh();
+    expect(noCapSession.state.active).toHaveLength(0);
+    expect(noCapSession.state.unavailable).toEqual([entry.id]);
+
+    // Missing capabilities in catalog also prevents activation.
+    const incompleteCatalogEntry = { ...entry, requiredCapabilities: undefined as unknown as string[] };
+    let offered: StoreEntry[] = [incompleteCatalogEntry];
+    const getArtifact = vi.fn().mockResolvedValue(bytes);
+    const session = new PluginSession({
+      getSessionGeneration: () => 1, isGenerationCurrent: () => true,
+      pullSyncMetadata: vi.fn().mockResolvedValue({ userPlugins: [install], pluginRecords: [] }),
+      pushPlugins: vi.fn().mockResolvedValue({ results: [{ key: 'userPlugin:' + entry.id, ok: true, code: 0, version: 2 }] }),
+      getPluginCatalog: (source: string) => Promise.resolve({ sourceId: source, plugins: source === 'official' ? offered : [] }),
+      getPluginArtifact: getArtifact,
+    } as unknown as ApiClient, vi.fn());
+    await session.refresh(true);
+    expect(session.state.active).toHaveLength(0);
+
+    // Valid policy activates and populates memory bundle cache.
+    offered = [entry];
+    await session.refresh(true);
+    expect(session.state.active).toHaveLength(1);
+    expect(getArtifact).toHaveBeenCalledTimes(1);
+
+    // Cache hit rejects catalog capability downgrade (same digest & version, fewer capabilities).
+    offered = [{ ...entry, requiredCapabilities: ['FEEDBACK'] }];
+    await session.refresh(true);
+    expect(session.state.active).toHaveLength(0);
+    expect(session.state.unavailable).toEqual([entry.id]);
+
+    // Same-version digest swap is blocked on refresh and re-enable.
+    offered = [{ ...entry, sha256: 'b'.repeat(64) }];
+    await session.refresh(true);
+    expect(session.state.active).toHaveLength(0);
+    await session.setEnabled(entry.id, false);
+    await expect(session.setEnabled(entry.id, true)).rejects.toThrow('已批准版本不一致');
+  });
+
+  it('rejects reserved sourceIds in custom source form and enforces read-side storage quota', async () => {
+    const cache = vi.fn().mockResolvedValue(undefined);
+    const notify = vi.fn();
+    render(<PluginsPage session={{ cache } as unknown as PluginSession}
+      state={{ catalog: [], installs: [], active: [], unavailable: [], loading: false, revision: 0 }} onNotify={notify} />, dom);
+    const form = dom.querySelector('details form') as HTMLFormElement;
+    const setField = (name: string, value: string) => {
+      (form.elements.namedItem(name) as HTMLInputElement).value = value;
+    };
+    const submit = async (sourceId: string, fingerprint: string, catalogUrl = 'https://example.org/catalog.json') => {
+      setField('sourceId', sourceId);
+      setField('pluginId', 'demo');
+      setField('catalogUrl', catalogUrl);
+      setField('fingerprint', fingerprint);
+      await act(() => { form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+    };
+
+    await submit('official', 'C5:9E:81:65:8F:31:08:29:B4:23:BE:24:2D:C3:28:B3:76:CB:CE:1B:C6:1C:1F:F2:31:31:61:12:41:2B:8C:44');
+    await submit('third-party', '71:DC:CF:31:C4:2D:EE:68:04:AA:18:20:0C:5B:E1:E3:7B:07:7C:59:9E:54:92:5F:DE:C9:21:F1:6E:4B:EF:67');
+    expect(cache).not.toHaveBeenCalled();
+
+    await submit('oriva-community-examples', '92:70:60:2B:17:33:20:CE:46:AD:93:06:EE:F9:63:CB:C0:47:32:6C:77:9D:8D:95:93:36:FE:BB:A6:D3:2E:C1',
+      'https://dzdenzel.github.io/zhixu-oriva/catalog.json');
+    expect(cache).toHaveBeenCalledOnce();
+
+    // Read-side quota enforces 16 KiB and 200 active keys per plugin while keeping isolation.
+    const oversized = '"' + 'a'.repeat(16383) + '"';
+    expect(() => storageSnapshot([
+      { pluginId: 'other', recordKey: 'big', payloadJson: oversized, deleted: false, version: 1 },
+      { pluginId: 'mine', recordKey: 'ok', payloadJson: '"v"', deleted: false, version: 1 },
+    ], 'mine')).not.toThrow();
+    expect(() => storageSnapshot([
+      { pluginId: 'mine', recordKey: 'big', payloadJson: oversized, deleted: false, version: 1 },
+    ], 'mine')).toThrow('插件数据超出允许范围');
+    const many: PluginRecord[] = Array.from({ length: 201 }, (_, i) => ({
+      pluginId: 'mine', recordKey: 'k' + i, payloadJson: '1', deleted: false, version: 1,
+    }));
+    expect(() => storageSnapshot(many, 'mine')).toThrow('插件存储已满');
   });
 });

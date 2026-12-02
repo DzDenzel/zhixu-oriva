@@ -318,6 +318,9 @@ export interface CachedPlugin {
   sha256: string;
   cached: true;
   downloadUrl: string;
+  contractVersion?: number;
+  entryPoint?: string;
+  requiredCapabilities?: string[];
 }
 
 export interface PluginSyncResult {
