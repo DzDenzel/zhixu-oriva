@@ -28,6 +28,7 @@ export interface ShellProps {
   theme: InkThemeMode;
   toast: ToastMessage | null;
   syncStatus?: SyncStatus;
+  showExtension?: boolean;
   onDismissToast: () => void;
   onToggleTheme: () => void;
   onLogout: () => void;
@@ -40,6 +41,7 @@ export function Shell({
   theme,
   toast,
   syncStatus = 'idle',
+  showExtension = false,
   onDismissToast,
   onToggleTheme,
   onLogout,
@@ -76,7 +78,7 @@ export function Shell({
         </div>
 
         <nav class="nav-list">
-          {NAV_ENTRIES.map((item) => {
+          {(showExtension ? [...NAV_ENTRIES, { path: '/extension', icon: 'plugins', label: '扩展' } as NavEntry] : NAV_ENTRIES).map((item) => {
             const active = currentPath === item.path;
             return (
               <a

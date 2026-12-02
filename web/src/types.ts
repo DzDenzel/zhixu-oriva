@@ -284,6 +284,47 @@ export interface SyncPlanTypeView {
 
 export interface SyncPullResponse {
   planTypes?: SyncPlanTypeView[];
+  userPlugins?: UserPlugin[];
+  pluginRecords?: PluginRecord[];
+}
+
+export interface UserPlugin {
+  pluginId: string;
+  pluginVersion: string;
+  sourceId: string;
+  enabled: boolean;
+  configJson: string | null;
+  syncVersion: number;
+  deleted: boolean;
+}
+
+export interface PluginRecord {
+  pluginId: string;
+  recordKey: string;
+  payloadJson: string;
+  version: number;
+  deleted: boolean;
+}
+
+export interface PluginSyncPush {
+  userPlugins?: (Omit<UserPlugin, 'syncVersion'> & { baseVersion: number | null })[];
+  pluginRecords?: (Omit<PluginRecord, 'version'> & { baseVersion: number | null; clientId?: string })[];
+}
+
+export interface CachedPlugin {
+  sourceId: string;
+  pluginId: string;
+  version: string;
+  sha256: string;
+  cached: true;
+  downloadUrl: string;
+  contractVersion?: number;
+  entryPoint?: string;
+  requiredCapabilities?: string[];
+}
+
+export interface PluginSyncResult {
+  results: { key: string; ok: boolean; code: number; version?: number }[];
 }
 
 /** 插件目录（对应 PluginCatalogController 原始 JSON 及 REQ-037 形态 B catalog.json） */

@@ -19,6 +19,7 @@ import {
   type PlanTypeOption,
 } from '../utils/format';
 import { navigateTo } from '../utils/router';
+import { PluginSlot } from '../plugins/PluginSlot';
 
 export interface TodayPageProps {
   api: ApiClient;
@@ -148,6 +149,9 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
         <ZhixingMark idPrefix="today-zhixing" />
         <p class="zhixing-brief-text">{zhixingBrief}</p>
       </div>
+
+      <PluginSlot slot="assistant.tool" />
+      <PluginSlot slot="today.section" />
 
       {errorText && (
         <div class="notice notice-crimson" role="alert">
