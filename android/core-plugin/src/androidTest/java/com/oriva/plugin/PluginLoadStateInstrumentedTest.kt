@@ -208,4 +208,33 @@ class PluginLoadStateInstrumentedTest {
             PluginPublicTransport.get = previousTransport
         }
     }
+
+    class ScopedDexEntry(private val stateDirectory: java.io.File) : OrivaPlugin {
+        override fun onDecision(decision: PluginDecision, capabilities: PluginCapabilities) = Unit
+        fun writeMarker(value: String) {
+            java.io.File(stateDirectory, "state.txt").writeText(value)
+        }
+        fun readMarker(): String? = java.io.File(stateDirectory, "state.txt").takeIf { it.isFile }?.readText()
+    }
+
+    @Test fun compatibleDexStateDirectoryIsolatesFilesAcrossAccountScopes() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val identity = PluginArtifactIdentity("dex-fixture", "official", "1", officialSigner)
+        val dirA = scopedPluginStateDirectory(context.filesDir, "inst\n1001", identity)
+        val dirB = scopedPluginStateDirectory(context.filesDir, "inst\n1002", identity)
+        try {
+            assertNotEquals(dirA.canonicalFile, dirB.canonicalFile)
+            val entryA = instantiatePluginEntry(ScopedDexEntry::class.java, dirA) as ScopedDexEntry
+            val entryB = instantiatePluginEntry(ScopedDexEntry::class.java, dirB) as ScopedDexEntry
+            entryA.writeMarker("account-A-secret")
+            assertEquals("account-A-secret", entryA.readMarker())
+            assertNull(entryB.readMarker())
+            entryB.writeMarker("account-B-secret")
+            assertEquals("account-A-secret", entryA.readMarker())
+            assertEquals("account-B-secret", entryB.readMarker())
+        } finally {
+            dirA.deleteRecursively()
+            dirB.deleteRecursively()
+        }
+    }
 }

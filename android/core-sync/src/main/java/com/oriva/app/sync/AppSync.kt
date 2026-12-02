@@ -220,7 +220,7 @@ class AppSync private constructor(context: Context) {
 
     private fun UserPluginEntity?.installAuthorization(): UserPluginInstallAuthorization? =
         this?.takeUnless { it.deleted }?.let {
-            UserPluginInstallAuthorization(it.sourceId, it.pluginVersion, it.signerSha256, it.configJson)
+            UserPluginInstallAuthorization(it.sourceId, it.pluginVersion, it.signerSha256, it.configJson.takeIf { _ -> it.signerSha256 != null })
         }
 
     @ConsistentCopyVisibility

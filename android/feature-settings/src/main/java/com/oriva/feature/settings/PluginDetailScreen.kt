@@ -186,7 +186,7 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                             }
                             Switch(
                                 checked = record.enabled,
-                                enabled = !suspendedBySafeMode,
+                                enabled = !suspendedBySafeMode && !(record.cloudUpdateNeedsApproval && !record.signerAuthorized),
                                 onCheckedChange = { enabled ->
                                     val identity = sync.captureUserPluginWriteIdentity()
                                     scope.launch {
@@ -243,6 +243,31 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                             color = InkTone.soft,
                         )
                         record.lastError?.let { PersistentStatus("加载异常", it) }
+                        if (record.cloudUpdateNeedsApproval) {
+                            if (record.signerAuthorized) {
+                                PersistentStatus("云端扩展更新待本机确认", "云端自定义扩展更新缺少签名证明，当前保留本机设置。")
+                                OutlinedButton(
+                                    onClick = {
+                                        val identity = sync.captureUserPluginWriteIdentity()
+                                        scope.launch {
+                                            try {
+                                                check(displayedScope == identity.scope) { "账号已切换，请重试" }
+                                                val ok = sync.confirmLocalPluginSettings(platform, record.identity, identity)
+                                                snapshot = platform.snapshot()
+                                                snackbar.showSnackbar(
+                                                    if (ok) "已确认保留本机设置并加入同步队列" else "扩展制品或授权已变更，请刷新后重试",
+                                                )
+                                            } catch (stale: IllegalStateException) {
+                                                snackbar.showSnackbar(stale.message ?: "确认失败，请重试")
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { Text("确认保留本机设置并同步") }
+                            } else {
+                                PersistentStatus("云端扩展待本机安装授权", "云端自定义扩展缺少签名证明，当前已停用；请卸载后从可信来源重新安装。")
+                            }
+                        }
                     }
                 }
                 item {

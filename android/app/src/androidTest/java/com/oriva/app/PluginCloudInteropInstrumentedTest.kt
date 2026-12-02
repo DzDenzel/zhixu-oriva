@@ -1,0 +1,281 @@
+package com.oriva.app
+
+import androidx.room.Room
+import androidx.test.platform.app.InstrumentationRegistry
+import com.oriva.app.api.AuthSession
+import com.oriva.app.api.ConnectionConfig
+import com.oriva.app.api.OrivaApi
+import com.oriva.app.api.TokenStore
+import com.oriva.app.api.dto.*
+import com.oriva.app.api.mock.MockApi
+import com.oriva.app.api.orivaPreferences
+import com.oriva.app.record.OrivaDatabase
+import com.oriva.app.record.RecordStore
+import com.oriva.app.sync.AppSync
+import com.oriva.app.sync.SyncClient
+import com.oriva.feature.settings.confirmLocalPluginSettings
+import com.oriva.feature.settings.dismissPendingCloudPlugin
+import com.oriva.feature.settings.installAccountPlugin
+import com.oriva.plugin.*
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonPrimitive
+import org.junit.Assert.*
+import org.junit.Assume.assumeFalse
+import org.junit.Test
+
+class PluginCloudInteropInstrumentedTest {
+    @Test fun differentDevicesKeepTheirOwnCustomSignerAuthorization() = checkCustomPull(hasPin = true)
+
+    @Test fun explicitlyInstallingAfterAnUnprovedCloudPullDoesNotInheritConfiguration() = checkCustomPull(hasPin = false)
+
+    private fun checkCustomPull(hasPin: Boolean) = onAccount("signer-isolation-fixture") { fixture ->
+        val (records, scope, sync, platform) = fixture
+        val context = fixture.context
+        val id = "signer-isolation-fixture"
+        val source = CustomPluginSource("signer-isolation-source", "Signer test", "https://example.com/test/catalog.json",
+            trustedFingerprints = setOf(SIGNER_ONE, SIGNER_TWO))
+        val manifest = PluginManifest(id, "Signer isolation", "1", 3, "main", source.id, PluginSourceType.THIRD_PARTY,
+            setOf(PluginCapability.STORAGE), type = PluginType.JS)
+        val entry = PluginCatalogEntry(manifest, "https://example.com/test/signer-two.pljs", "")
+        val artifact = PluginArtifactIdentity(id, source.id, "1", SIGNER_TWO)
+        val archive = InstrumentationRegistry.getInstrumentation().context.assets
+            .open("signing/signer-two.pljs").use { it.readBytes() }
+        PluginPublicTransport.get = { url -> check(url == entry.downloadUrl); archive }
+        platform.setSafeMode(false)
+        platform.setGlobalEnabled(true)
+        platform.addCustomSource(source)
+        val dbA = Room.inMemoryDatabaseBuilder(context, OrivaDatabase::class.java).build()
+        try {
+            val recordsA = RecordStore(dbA, { scope })
+            val cloud = FixtureCloud()
+            val deviceA = SyncClient(cloud, recordsA)
+            val deviceB = SyncClient(cloud, records)
+            val identity = sync.captureUserPluginWriteIdentity()
+            val configB = """{"owner":"B"}"""
+            if (hasPin) {
+                assertTrue(platform.install(entry, source, enableAfterInstall = true, configJson = configB,
+                    expectedSignerSha256 = SIGNER_TWO) is PluginInstallResult.Installed)
+                records.saveUserPlugin(id, "1", source.id, true, configB, signerSha256 = SIGNER_TWO)
+                awaitPlugin(artifact)
+                deviceB.pushPendingRecords()
+                assertTrue(records.effectiveUserPluginsSnapshot().pendingIds.isEmpty())
+            }
+            val enabledA = !hasPin
+            recordsA.saveUserPlugin(id, "2", source.id, enabledA, """{"owner":"A"}""", signerSha256 = SIGNER_ONE)
+            deviceA.pushPendingRecords()
+            assertEquals("""{"owner":"A"}""", cloud.plugin?.configJson)
+            assertEquals(enabledA, cloud.plugin!!.enabled)
+            deviceB.pull()
+            val pulled = checkNotNull(records.userPlugin(id))
+            assertTrue(pulled.cloudUpdateNeedsApproval)
+            assertEquals(cloud.plugin!!.syncVersion, pulled.syncVersion)
+            checkNotNull(sync.onUserPluginsPulled).invoke(scope, records.effectiveUserPluginsSnapshot().plugins)
+            if (hasPin) {
+                awaitPlugin(artifact)
+                assertEquals(SIGNER_TWO, pulled.signerSha256)
+                assertEquals("1", pulled.pluginVersion)
+                assertTrue(pulled.enabled)
+                assertEquals(configB, PluginHostConfiguration.readInstallConfig(artifact))
+                assertEquals("""{"config":$configB}""", records.getPluginRecord(artifact.dataNamespace, "signer-two"))
+                assertTrue(checkNotNull(platform.installedPlugin(id)).cloudUpdateNeedsApproval)
+                assertTrue(sync.confirmLocalPluginSettings(platform, artifact, identity))
+                assertFalse(checkNotNull(platform.installedPlugin(id)).cloudUpdateNeedsApproval)
+                assertFalse(checkNotNull(sync.userPlugin(id, identity)).cloudUpdateNeedsApproval)
+                deviceB.pushPendingRecords()
+                assertEquals("1", cloud.plugin?.pluginVersion)
+                assertTrue(cloud.plugin!!.enabled)
+                assertEquals(configB, cloud.plugin?.configJson)
+                deviceB.pull()
+                assertFalse(checkNotNull(records.userPlugin(id)).cloudUpdateNeedsApproval)
+            } else {
+                assertNull(pulled.signerSha256)
+                assertFalse(pulled.enabled)
+                assertNull(pulled.configJson)
+                assertNull(PluginHostConfiguration.readInstallConfig(artifact))
+                assertTrue(PluginRuntimeRegistry.plugins.value.none { it.manifest.id == id })
+                assertTrue(platform.snapshot().pendingCloudApprovals.any {
+                    it.pluginId == id && it.sourceId == source.id && it.version == "2"
+                })
+                assertTrue(sync.installAccountPlugin(platform, entry, source, identity) is PluginInstallResult.Installed)
+                awaitPlugin(artifact)
+                assertNull(PluginHostConfiguration.readInstallConfig(artifact))
+                assertEquals("""{"config":null}""", records.getPluginRecord(artifact.dataNamespace, "signer-two"))
+                assertEquals(SIGNER_TWO, sync.userPlugin(id, identity)?.signerSha256)
+                assertFalse(checkNotNull(platform.installedPlugin(id)).cloudUpdateNeedsApproval)
+                assertFalse(checkNotNull(sync.userPlugin(id, identity)).cloudUpdateNeedsApproval)
+                assertTrue(platform.snapshot().pendingCloudApprovals.none { it.pluginId == id })
+            }
+            deviceB.pushPendingRecords()
+            cloud.plugin = SyncUserPluginView(id, "2", source.id, configJson = """{"owner":"A"}""",
+                deleted = true, syncVersion = cloud.plugin!!.syncVersion + 1)
+            deviceB.pull()
+            checkNotNull(sync.onUserPluginsPulled).invoke(scope, records.effectiveUserPluginsSnapshot().plugins)
+            val tombstone = checkNotNull(records.userPlugin(id))
+            assertTrue(tombstone.deleted)
+            assertNull(tombstone.signerSha256)
+            assertNull(tombstone.configJson)
+            assertNull(PluginHostConfiguration.readInstallConfig(artifact))
+        } finally {
+            dbA.close()
+            platform.removeCustomSource(source.id)
+        }
+    }
+
+    @Test fun dismissingUnprovedCloudPluginRemovesPendingNoticeWithoutLoading() = onAccount("signer-isolation-fixture") { fixture ->
+        val (records, scope, sync, platform) = fixture
+        val id = "signer-isolation-fixture"
+        val cloud = FixtureCloud().apply {
+            plugin = SyncUserPluginView(id, "2", "custom-cloud-only", enabled = true,
+                configJson = """{"owner":"A"}""", syncVersion = 4L)
+        }
+        SyncClient(cloud, records).pull()
+        checkNotNull(sync.onUserPluginsPulled).invoke(scope, records.effectiveUserPluginsSnapshot().plugins)
+        assertTrue(platform.snapshot().pendingCloudApprovals.any {
+            it.pluginId == id && it.sourceId == "custom-cloud-only" && it.version == "2"
+        })
+        val identity = sync.captureUserPluginWriteIdentity()
+        assertTrue(sync.dismissPendingCloudPlugin(platform, id, "2", "custom-cloud-only", identity))
+        assertTrue(platform.snapshot().pendingCloudApprovals.none { it.pluginId == id })
+        assertTrue(checkNotNull(sync.userPlugin(id, identity)).deleted)
+    }
+
+    @Test fun signedBuiltInUsesWebRecordsAndHistoricalPlanValuesWhileCustomDataStaysSeparate() =
+        onAccount("late-load-fixture") { fixture ->
+            val (records, scope, _, platform) = fixture
+            val id = "late-load-fixture"
+            val manifest = PluginManifest(id, "Late load", "1", 2, "main", "official", PluginSourceType.OFFICIAL,
+                setOf(PluginCapability.QUERY_PLAN), type = PluginType.JS)
+            val artifact = PluginArtifactIdentity(id, "official", "1", PluginTrustAnchors.fingerprintsBySource.getValue("official").single())
+            val thirdPartyBuiltIn = PluginArtifactIdentity(id, "third-party", "1",
+                PluginTrustAnchors.fingerprintsBySource.getValue("third-party").single())
+            val communityBuiltIn = PluginArtifactIdentity(id, "oriva-community-examples", "1",
+                PluginTrustAnchors.fingerprintsBySource.getValue("oriva-community-examples").single())
+            val mismatchedOfficial = artifact.copy(signerSha256 = SIGNER_TWO)
+            val customArtifact = artifact.copy(sourceId = "custom-test", signerSha256 = SIGNER_TWO)
+            assertEquals(id, thirdPartyBuiltIn.dataNamespace)
+            assertEquals(id, communityBuiltIn.dataNamespace)
+            assertTrue(mismatchedOfficial.dataNamespace.startsWith("artifact-v1-"))
+            assertTrue(customArtifact.dataNamespace.startsWith("artifact-v1-"))
+            val archive = InstrumentationRegistry.getInstrumentation().context.assets
+                .open("late-load-fixture.pljs").use { it.readBytes() }
+            PluginPublicTransport.get = { archive }
+            platform.setGlobalEnabled(false)
+            records.setPluginRecord(id, "legacy-local", """{"writer":"old-android"}""")
+            assertTrue(platform.install(PluginCatalogEntry(manifest, "https://example.com/test/official.pljs", ""),
+                enableAfterInstall = true) is PluginInstallResult.Installed)
+            val official = RoomPluginStorageProvider(fixture.context, scope, artifact) {
+                platform.hasMatchingArtifact(scope, artifact)
+            }
+            // Exercise the host namespace independently of package loading with a distinct approved identity.
+            val custom = RoomPluginStorageProvider(fixture.context, scope, customArtifact) { true }
+            val cloud = FixtureCloud().apply {
+                kv[id to "web"] = SyncPluginRecordView(id, "web", """{"writer":"web"}""", version = 1)
+            }
+            val client = SyncClient(cloud, records)
+            client.pull()
+            assertEquals(id, artifact.dataNamespace)
+            assertEquals("""{"writer":"old-android"}""", official.get(id, "legacy-local"))
+            assertEquals("""{"writer":"web"}""", official.get(id, "web"))
+            assertNull(custom.get(id, "legacy-local"))
+            assertNull(custom.get(id, "web"))
+            custom.set(id, "web", """{"writer":"custom"}""")
+            official.set(id, "android", """{"writer":"android"}""")
+            client.pushPendingRecords()
+            assertEquals("""{"writer":"web"}""", cloud.kv[id to "web"]?.payloadJson)
+            assertEquals("""{"writer":"android"}""", cloud.kv[id to "android"]?.payloadJson)
+            assertEquals("""{"writer":"custom"}""", cloud.kv[customArtifact.dataNamespace to "web"]?.payloadJson)
+            assertEquals(setOf("legacy-local", "web", "android"), official.list(id, null).map { it.first }.toSet())
+            assertNull(custom.get(id, "android"))
+            assertEquals("""{"writer":"web"}""", official.get(id, "web"))
+            official.remove(id, "web")
+            client.pushPendingRecords()
+            assertTrue(cloud.kv[id to "web"]?.deleted == true)
+
+            val plans = PluginConfigurationStore(fixture.context)
+            val field = PluginFormField("field", "text", "Fixture", JsonPrimitive("default"), "change")
+            plans.save(scope, 3, id, field, "historical")
+            assertEquals("historical", plans.values(scope, 3, artifact, listOf(field))["field"])
+            assertEquals("default", plans.values(scope, 3, customArtifact, listOf(field))["field"])
+            plans.save(scope, 3, customArtifact, field, "custom")
+            assertEquals("historical", plans.values(scope, 3, artifact, listOf(field))["field"])
+        }
+
+    private data class DeviceFixture(
+        val records: RecordStore, val scope: String, val sync: AppSync, val platform: PluginPlatform,
+        val context: android.content.Context,
+    )
+
+    private fun onAccount(pluginId: String, verify: suspend (DeviceFixture) -> Unit) = runBlocking<Unit> {
+        assumeFalse(com.oriva.core.api.BuildConfig.USE_MOCK)
+        withTimeout(30_000) {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val preferences = context.orivaPreferences
+            val original = preferences.data.first()
+            val platform = PluginPlatform.get(context)
+            val oldPlatform = platform.snapshot()
+            val oldTransport = PluginPublicTransport.get
+            val sync = AppSync.get(context)
+            val account = AuthSession("interop-fixture", 28_000_000_000L + (System.nanoTime() and 0xfffffff), 1, signedIn = true)
+            val connection = ConnectionConfig(
+                instanceLabel = "Fixture",
+                apiBaseUrl = "http://10.0.2.2:1/api/v1/",
+                pluginsCatalogUrl = "http://10.0.2.2:1/api/v1/plugins/catalog/",
+                lanAllowed = true,
+            )
+            val scope = "${connection.instanceId}\n${account.userId}"
+            try {
+                sync.withSessionChange {
+                    TokenStore.changeConnection(preferences, connection)
+                    TokenStore.save(preferences, account)
+                }
+                platform.snapshots.first { it.activeScope == scope && it.accountReady }
+                verify(DeviceFixture(RecordStore(context).forScope(scope), scope, sync, platform, context))
+            } finally {
+                platform.uninstall(pluginId)
+                platform.setGlobalEnabled(oldPlatform.globalEnabled)
+                platform.setSafeMode(oldPlatform.safeMode)
+                PluginPublicTransport.get = oldTransport
+                sync.withSessionChange {
+                    preferences.updateData { original }
+                    TokenStore.restore(preferences)
+                }
+            }
+        }
+    }
+
+    private suspend fun awaitPlugin(artifact: PluginArtifactIdentity) {
+        PluginRuntimeRegistry.plugins.first { it.any { loaded -> loaded.artifactIdentity == artifact } }
+    }
+
+    private class FixtureCloud : OrivaApi by MockApi() {
+        var plugin: SyncUserPluginView? = null
+        val kv = mutableMapOf<Pair<String, String>, SyncPluginRecordView>()
+
+        override suspend fun syncPush(req: SyncPushRequest): ApiResponse<SyncPushResponse> {
+            val results = req.userPlugins.orEmpty().map { sent ->
+                val version = (plugin?.syncVersion ?: 0) + 1
+                plugin = SyncUserPluginView(sent.pluginId, sent.pluginVersion, sent.sourceId, sent.enabled,
+                    sent.configJson, version, sent.deleted)
+                SyncItemResult("userPlugin:${sent.pluginId}", ok = true, id = 1, version = version)
+            } + req.pluginRecords.orEmpty().map { sent ->
+                val key = sent.pluginId to sent.recordKey
+                val version = (kv[key]?.version ?: 0) + 1
+                kv[key] = SyncPluginRecordView(sent.pluginId, sent.recordKey, sent.payloadJson, version, sent.deleted)
+                SyncItemResult("pluginRecord:${sent.pluginId}:${sent.recordKey}", ok = true, id = 1, version = version)
+            }
+            return ApiResponse(data = SyncPushResponse(results))
+        }
+
+        override suspend fun syncPull() = ApiResponse(data = SyncPullResponse(
+            plans = emptyList(), strategies = emptyList(), schedules = emptyList(),
+            userPlugins = listOfNotNull(plugin), pluginRecords = kv.values.toList(),
+        ))
+    }
+
+    companion object {
+        private const val SIGNER_ONE = "10:BE:EA:48:DF:83:B6:F2:4B:60:04:84:FB:76:B6:11:05:DE:15:16:19:EF:04:14:41:19:7B:D7:0D:BD:B1:B9"
+        private const val SIGNER_TWO = "9E:F2:5D:86:1C:6F:56:A7:3D:49:49:10:66:28:7C:72:CA:8C:01:52:36:20:AC:33:CE:81:C4:5B:24:E4:1D:4B"
+    }
+}

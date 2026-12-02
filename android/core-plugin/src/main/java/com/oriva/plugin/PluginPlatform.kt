@@ -1,6 +1,7 @@
 package com.oriva.plugin
 
 import android.content.Context
+import com.oriva.app.api.BuiltInPluginSigners
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -26,10 +27,8 @@ object PluginTrustAnchors {
     const val COMMUNITY_PUBLIC_CATALOG_URL =
         "https://dzdenzel.github.io/zhixu-oriva/catalog.json"
 
-    val fingerprintsBySource: Map<String, Set<String>> = mapOf(
-        "official" to setOf("C5:9E:81:65:8F:31:08:29:B4:23:BE:24:2D:C3:28:B3:76:CB:CE:1B:C6:1C:1F:F2:31:31:61:12:41:2B:8C:44"),
-        "third-party" to setOf("71:DC:CF:31:C4:2D:EE:68:04:AA:18:20:0C:5B:E1:E3:7B:07:7C:59:9E:54:92:5F:DE:C9:21:F1:6E:4B:EF:67"),
-        "oriva-community-examples" to setOf("92:70:60:2B:17:33:20:CE:46:AD:93:06:EE:F9:63:CB:C0:47:32:6C:77:9D:8D:95:93:36:FE:BB:A6:D3:2E:C1"),
+    val fingerprintsBySource: Map<String, Set<String>> = java.util.Collections.unmodifiableMap(
+        BuiltInPluginSigners.bySource.mapValues { setOf(it.value) },
     )
 }
 
@@ -232,6 +231,8 @@ class PluginPlatform private constructor(context: Context) {
                                 signerFingerprint = result.signerFingerprint,
                                 enabled = enableAfterInstall,
                                 configJson = configJson,
+                                cloudUpdateNeedsApproval = !localInstall &&
+                                    stateStore.accountState(pluginId)?.cloudUpdateNeedsApproval == true,
                             )
                             stateStore.save(record)
                             if (localInstall) bumpIntentEpoch(pluginId)
@@ -287,6 +288,36 @@ class PluginPlatform private constructor(context: Context) {
         val id = identity.pluginId
         bumpIntentEpoch(id)
         stateStore.setConfigJson(id, configJson).also { changed -> if (changed) { onCommitted(); reload() } }
+    }
+
+    fun confirmCloudUpdateApproval(
+        identity: PluginArtifactIdentity,
+        expectedScope: String? = null,
+        onCommitted: (PluginAccountState) -> Unit = {},
+    ): Boolean = synchronized(reloadLock) {
+        val scope = expectedScope ?: stateStore.snapshot().activeScope ?: return@synchronized false
+        if (!matchesScope(scope) || !hasMatchingArtifact(scope, identity)) return@synchronized false
+        val id = identity.pluginId
+        bumpIntentEpoch(id)
+        val updated = stateStore.clearCloudUpdateApproval(identity) ?: return@synchronized false
+        onCommitted(updated)
+        currentSnapshot.value = stateStore.snapshot()
+        true
+    }
+
+    fun dismissPendingCloudApproval(
+        pluginId: String,
+        expectedScope: String? = null,
+        onCommitted: () -> Unit = {},
+    ): Boolean = synchronized(reloadLock) {
+        if (!matchesScope(expectedScope)) return@synchronized false
+        bumpIntentEpoch(pluginId)
+        stateStore.dismissPendingCloudApproval(pluginId).also { changed ->
+            if (changed) {
+                onCommitted()
+                currentSnapshot.value = stateStore.snapshot()
+            }
+        }
     }
 
     fun markInstallFailed(

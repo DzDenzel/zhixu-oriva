@@ -2,6 +2,7 @@ package com.oriva.app.record
 
 import android.content.Context
 import androidx.room.withTransaction
+import com.oriva.app.api.BuiltInPluginSigners
 import com.oriva.app.api.JournalExportItem
 import com.oriva.app.api.JournalRules
 import com.oriva.app.api.dto.*
@@ -1214,16 +1215,18 @@ class RecordStore(private val database: OrivaDatabase, private val historyScope:
         require(sourceId.isNotBlank() && sourceId.length <= 64) { "插件来源无效" }
         val existing = userPluginDao.byPluginId(pluginId)
         val signer = signerSha256 ?: existing?.takeIf { it.sourceId == sourceId }?.signerSha256
-            ?: legacyBuiltInPluginSigners[sourceId]
+            ?: BuiltInPluginSigners.bySource[sourceId]
         require(signer == null || signer.matches(Regex("(?:[0-9A-F]{2}:){31}[0-9A-F]{2}")))
         if (!deleted && existing != null && !existing.deleted && existing.sourceId == sourceId &&
             existing.signerSha256 != null) {
             check(signer == existing.signerSha256) { "Existing plugin signer authorization cannot be replaced" }
         }
         val effectiveConfigJson = when {
+            deleted -> null
             configJson != null -> configJson
             preserveConfigWhenNull -> existing?.takeIf {
-                !it.deleted && it.sourceId == sourceId && it.pluginVersion == pluginVersion && it.signerSha256 == signer
+                !it.deleted && it.sourceId == sourceId && it.pluginVersion == pluginVersion &&
+                    it.signerSha256 != null && it.signerSha256 == signer
             }?.configJson
             else -> null
         }
@@ -1249,7 +1252,7 @@ class RecordStore(private val database: OrivaDatabase, private val historyScope:
                     updatedAt = existing?.updatedAt,
                     synced = synced,
                     scope = dataScope(),
-                    signerSha256 = signer,
+                    signerSha256 = signer.takeUnless { deleted },
                 )
             )
         )
@@ -1334,31 +1337,44 @@ class RecordStore(private val database: OrivaDatabase, private val historyScope:
             .map { Json.decodeFromString<UserPluginPendingUpsert>(it.payload.orEmpty()).item.pluginId }
             .toSet()
         val existing = userPluginDao.all().associateBy { it.pluginId }
-        remote.forEach { row ->
-            if (row.pluginId !in pendingIds) {
-                val old = existing[row.pluginId]
-                if (old == null || !old.synced || row.syncVersion >= old.syncVersion) {
-                    userPluginDao.upsertAll(
-                        listOf(
-                            UserPluginEntity(
-                                pluginId = row.pluginId,
-                                pluginVersion = row.pluginVersion,
-                                sourceId = row.sourceId,
-                                enabled = row.enabled,
-                                configJson = row.configJson,
-                                syncVersion = row.syncVersion,
-                                deleted = row.deleted,
-                                createdAt = row.createdAt,
-                                updatedAt = row.updatedAt,
-                                synced = true,
-                                scope = dataScope(),
-                                signerSha256 = old?.takeIf { it.sourceId == row.sourceId }?.signerSha256
-                                    ?: legacyBuiltInPluginSigners[row.sourceId],
-                            )
-                        )
-                    )
-                }
+        for (row in remote) {
+            if (row.pluginId in pendingIds) continue
+            val old = existing[row.pluginId]
+            if (old?.synced == true && row.syncVersion < old.syncVersion) continue
+            val builtInSigner = BuiltInPluginSigners.bySource[row.sourceId]
+            val customPinned = old?.takeIf {
+                !row.deleted && builtInSigner == null && !it.deleted &&
+                    BuiltInPluginSigners.bySource[it.sourceId] == null && it.signerSha256 != null
             }
+            val merged = if (customPinned != null) {
+                // The wire format has no signer proof. Advance only the cursor used by local writes.
+                customPinned.copy(
+                    syncVersion = maxOf(customPinned.syncVersion, row.syncVersion),
+                    synced = true,
+                    cloudUpdateNeedsApproval = customPinned.sourceId != row.sourceId ||
+                        customPinned.pluginVersion != row.pluginVersion ||
+                        customPinned.enabled != row.enabled ||
+                        customPinned.configJson != row.configJson,
+                )
+            } else {
+                val trustedSigner = builtInSigner.takeUnless { row.deleted }
+                UserPluginEntity(
+                    pluginId = row.pluginId,
+                    pluginVersion = row.pluginVersion,
+                    sourceId = row.sourceId,
+                    enabled = trustedSigner != null && row.enabled,
+                    configJson = row.configJson.takeIf { trustedSigner != null },
+                    syncVersion = row.syncVersion,
+                    deleted = row.deleted,
+                    createdAt = row.createdAt,
+                    updatedAt = row.updatedAt,
+                    synced = true,
+                    scope = dataScope(),
+                    signerSha256 = trustedSigner,
+                    cloudUpdateNeedsApproval = !row.deleted && trustedSigner == null,
+                )
+            }
+            userPluginDao.upsertAll(listOf(merged))
         }
     }
 

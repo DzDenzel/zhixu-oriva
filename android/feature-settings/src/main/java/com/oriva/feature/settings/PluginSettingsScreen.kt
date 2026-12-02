@@ -93,6 +93,7 @@ import com.oriva.design.rememberRuntimePermissionRequester
 import com.oriva.design.startSettingsActivitySafely
 import com.oriva.plugin.CustomPluginSource
 import com.oriva.plugin.InstalledPluginRecord
+import com.oriva.plugin.PendingCloudPluginApproval
 import com.oriva.plugin.PluginCatalogClient
 import com.oriva.plugin.PluginCatalogDocument
 import com.oriva.plugin.PluginCatalogItem
@@ -301,6 +302,34 @@ fun PluginSettingsScreen(
                 message?.let(::feedback)
             } catch (stale: IllegalStateException) {
                 feedback(stale.message ?: "扩展状态更新失败，请重试")
+            }
+        }
+    }
+
+    fun confirmLocalApproval(record: InstalledPluginRecord) {
+        val identity = sync.captureUserPluginWriteIdentity()
+        scope.launch {
+            try {
+                check(snapshot.activeScope == identity.scope) { "账号已切换，请重试" }
+                val ok = sync.confirmLocalPluginSettings(platform, record.identity, identity)
+                refreshSnapshot()
+                feedback(if (ok) "已确认保留本机设置并加入同步队列" else "扩展制品或授权已变更，请刷新后重试")
+            } catch (stale: IllegalStateException) {
+                feedback(stale.message ?: "确认失败，请重试")
+            }
+        }
+    }
+
+    fun dismissPendingCloud(pending: PendingCloudPluginApproval) {
+        val identity = sync.captureUserPluginWriteIdentity()
+        scope.launch {
+            try {
+                check(snapshot.activeScope == identity.scope) { "账号已切换，请重试" }
+                val ok = sync.dismissPendingCloudPlugin(platform, pending.pluginId, pending.version, pending.sourceId, identity)
+                refreshSnapshot()
+                if (ok) feedback("已移除云端待确认记录")
+            } catch (stale: IllegalStateException) {
+                feedback(stale.message ?: "移除失败，请重试")
             }
         }
     }
@@ -561,10 +590,16 @@ fun PluginSettingsScreen(
     }
 
     val installedById = snapshot.installed.associateBy { it.manifest.id }
+    val pendingCloudIds = snapshot.pendingCloudApprovals.mapTo(mutableSetOf()) { it.pluginId }
     val matchingInstalled = snapshot.installed.filter { record ->
         query.isBlank() ||
             record.manifest.name.contains(query, ignoreCase = true) ||
             record.manifest.description.contains(query, ignoreCase = true)
+    }
+    val matchingPendingCloud = snapshot.pendingCloudApprovals.filter { pending ->
+        query.isBlank() ||
+            pending.pluginId.contains(query, ignoreCase = true) ||
+            pending.sourceId.contains(query, ignoreCase = true)
     }
     val matchingAvailable = storeEntries.filter { entry ->
         entry.item.id !in installedById &&
@@ -645,7 +680,7 @@ fun PluginSettingsScreen(
 
             when (selectedTab) {
                 StoreTab.INSTALLED -> {
-                    if (matchingInstalled.isEmpty()) {
+                    if (matchingInstalled.isEmpty() && matchingPendingCloud.isEmpty()) {
                         item {
                             UIStatePanel(
                                 UiState.EMPTY,
@@ -660,8 +695,12 @@ fun PluginSettingsScreen(
                                 snapshot = snapshot,
                                 onOpen = { onOpenPlugin(record.manifest.id) },
                                 onToggle = { togglePlugin(record) },
+                                onConfirmLocal = { confirmLocalApproval(record) },
                                 onUninstall = { uninstallTarget = record },
                             )
+                        }
+                        items(matchingPendingCloud, key = { "pending-${it.pluginId}" }) { pending ->
+                            PendingCloudApprovalCard(pending) { dismissPendingCloud(pending) }
                         }
                     }
                 }
@@ -682,6 +721,7 @@ fun PluginSettingsScreen(
                         else -> items(matchingAvailable, key = { "avail-${it.document.sourceId}-${it.item.id}" }) { entry ->
                             StoreAvailableCard(
                                 entry = entry,
+                                pendingCloudApproval = entry.item.id in pendingCloudIds,
                                 installing = installingId == entry.item.id,
                                 actionsEnabled = installingId == null,
                                 onInstall = { pendingInstallEntry = entry },
@@ -692,7 +732,7 @@ fun PluginSettingsScreen(
                 }
 
                 StoreTab.ALL -> {
-                    if (matchingInstalled.isNotEmpty()) {
+                    if (matchingInstalled.isNotEmpty() || matchingPendingCloud.isNotEmpty()) {
                         item { Text("已安装 (${matchingInstalled.size})", style = InkText.caption, color = InkTone.soft) }
                         items(matchingInstalled, key = { "all-inst-${it.manifest.id}" }) { record ->
                             StoreInstalledCard(
@@ -700,8 +740,12 @@ fun PluginSettingsScreen(
                                 snapshot = snapshot,
                                 onOpen = { onOpenPlugin(record.manifest.id) },
                                 onToggle = { togglePlugin(record) },
+                                onConfirmLocal = { confirmLocalApproval(record) },
                                 onUninstall = { uninstallTarget = record },
                             )
+                        }
+                        items(matchingPendingCloud, key = { "all-pending-${it.pluginId}" }) { pending ->
+                            PendingCloudApprovalCard(pending) { dismissPendingCloud(pending) }
                         }
                     }
                     item { Text("发现扩展", style = InkText.caption, color = InkTone.soft) }
@@ -718,6 +762,7 @@ fun PluginSettingsScreen(
                         else -> items(matchingAvailable, key = { "all-avail-${it.document.sourceId}-${it.item.id}" }) { entry ->
                             StoreAvailableCard(
                                 entry = entry,
+                                pendingCloudApproval = entry.item.id in pendingCloudIds,
                                 installing = installingId == entry.item.id,
                                 actionsEnabled = installingId == null,
                                 onInstall = { pendingInstallEntry = entry },
@@ -743,11 +788,30 @@ private fun StoreNetworkNotice(message: String, onRetry: () -> Unit) {
 }
 
 @Composable
+private fun PendingCloudApprovalCard(
+    pending: PendingCloudPluginApproval,
+    onDismiss: () -> Unit,
+) {
+    PluginCard {
+        Text("云端扩展待本机确认：${pending.pluginId}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text("来源：${pending.sourceId} · v${pending.version}", style = InkText.caption, color = InkTone.soft)
+        PersistentStatus(
+            "云端扩展缺少签名证明",
+            "该自定义扩展未在本机安装授权，当前已停用且未应用云端配置；请在信任来源后安装确认或移除记录。",
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = onDismiss) { Text("移除云端记录", color = MaterialTheme.colorScheme.error) }
+        }
+    }
+}
+
+@Composable
 private fun StoreInstalledCard(
     record: InstalledPluginRecord,
     snapshot: PluginPlatformSnapshot,
     onOpen: () -> Unit,
     onToggle: () -> Unit,
+    onConfirmLocal: () -> Unit,
     onUninstall: () -> Unit,
 ) {
     val suspendedBySafeMode = snapshot.safeMode &&
@@ -770,7 +834,11 @@ private fun StoreInstalledCard(
                 }
                 Text("v${record.manifest.version} · ${pluginSourceBadgeLabel(record.manifest.sourceId, record.manifest.sourceType)}", style = InkText.caption, color = InkTone.soft)
             }
-            Switch(checked = record.enabled, enabled = !suspendedBySafeMode, onCheckedChange = { onToggle() })
+            Switch(
+                checked = record.enabled,
+                enabled = !suspendedBySafeMode && !(record.cloudUpdateNeedsApproval && !record.signerAuthorized),
+                onCheckedChange = { onToggle() },
+            )
         }
         Text(
             record.manifest.description.ifBlank { "点击查看扩展说明与权限详情" },
@@ -785,6 +853,16 @@ private fun StoreInstalledCard(
             Text("安全模式已暂停此自定义第三方扩展", style = InkText.caption, color = MaterialTheme.colorScheme.error)
         }
         record.lastError?.let { PersistentStatus("加载异常 · 查看原因", it) }
+        if (record.cloudUpdateNeedsApproval) {
+            if (record.signerAuthorized) {
+                PersistentStatus("云端扩展更新待本机确认", "云端自定义扩展更新缺少签名证明，当前保留本机设置。")
+                OutlinedButton(onClick = onConfirmLocal, modifier = Modifier.fillMaxWidth()) {
+                    Text("确认保留本机设置并同步")
+                }
+            } else {
+                PersistentStatus("云端扩展待本机安装授权", "云端自定义扩展缺少签名证明，当前已停用；请卸载后从可信来源重新安装。")
+            }
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onOpen) { Text("详情与权限") }
             TextButton(onClick = onUninstall) { Text("卸载", color = MaterialTheme.colorScheme.error) }
@@ -795,6 +873,7 @@ private fun StoreInstalledCard(
 @Composable
 private fun StoreAvailableCard(
     entry: StoreCatalogEntry,
+    pendingCloudApproval: Boolean,
     installing: Boolean,
     actionsEnabled: Boolean,
     onInstall: () -> Unit,
@@ -835,6 +914,9 @@ private fun StoreAvailableCard(
             overflow = TextOverflow.Ellipsis,
         )
         Text(capSummary, style = InkText.caption, color = InkTone.soft)
+        if (pendingCloudApproval) {
+            Text("云端已有待确认记录，安装后需在本机重新确认签名", style = InkText.caption, color = MaterialTheme.colorScheme.primary)
+        }
     }
 }
 
@@ -1028,13 +1110,14 @@ fun PluginRepositoryScreen(sourceType: PluginSourceType, onBack: () -> Unit) {
                     visible.isEmpty() -> item { UIStatePanel(UiState.EMPTY, if (query.isBlank()) "暂无扩展" else "未找到匹配扩展", emptySubject = "扩展") }
                     else -> item { Text("${visible.size} 个扩展", style = MaterialTheme.typography.labelMedium) }
                 }
+                val pendingCloudIds = platformSnapshot.pendingCloudApprovals.mapTo(mutableSetOf()) { it.pluginId }
                 items(visible, key = { it.id }) { item ->
                     val installed = platformSnapshot.installed.firstOrNull { it.manifest.id == item.id }
                     val presentation = catalogPluginPresentation(
                         isInstalled = installed != null,
                         isEnabled = installed?.enabled == true,
                     )
-                    CatalogPluginCard(item, sourceType, presentation, installingId == item.id, installingId == null) {
+                    CatalogPluginCard(item, sourceType, presentation, item.id in pendingCloudIds, installingId == item.id, installingId == null) {
                         if (installingId != null) return@CatalogPluginCard
                         val identity = sync.captureUserPluginWriteIdentity()
                         scope.launch {
@@ -1089,6 +1172,7 @@ private fun CatalogPluginCard(
     item: PluginCatalogItem,
     sourceType: PluginSourceType,
     presentation: CatalogPluginPresentation,
+    pendingCloudApproval: Boolean,
     installing: Boolean,
     actionsEnabled: Boolean,
     onInstall: () -> Unit,
@@ -1106,6 +1190,9 @@ private fun CatalogPluginCard(
         if (item.description.isNotBlank()) Text(item.description, color = InkTone.soft)
         metadata.author?.let { Text("作者：$it", style = InkText.caption, color = InkTone.soft) }
         Text("所需权限：${item.requiredCapabilities.joinToString("、") { pluginCapabilityLabel(it) }.ifBlank { "无需额外权限" }}", style = InkText.caption, color = InkTone.soft)
+        if (pendingCloudApproval) {
+            Text("云端已有待确认记录，安装后需在本机重新确认签名", style = InkText.caption, color = MaterialTheme.colorScheme.primary)
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
             Button(onClick = onInstall, enabled = presentation.installAvailable && actionsEnabled) {
                 Text(if (installing) "安装中…" else presentation.actionLabel)

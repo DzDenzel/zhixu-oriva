@@ -28,6 +28,55 @@ suspend fun AppSync.changeInstalledPluginEnabled(
     return changed
 }
 
+suspend fun AppSync.confirmLocalPluginSettings(
+    platform: PluginPlatform,
+    artifact: PluginArtifactIdentity,
+    identity: AppSync.UserPluginWriteIdentity,
+): Boolean {
+    var confirmed = false
+    withUserPluginWriteIdentity(identity) {
+        check(platform.snapshot().activeScope == identity.scope)
+        confirmed = platform.confirmCloudUpdateApproval(artifact, expectedScope = identity.scope) { state ->
+            recordUserPluginChangePersistent(
+                pluginId = artifact.pluginId,
+                pluginVersion = artifact.version,
+                sourceId = artifact.sourceId,
+                enabled = state.enabled,
+                configJson = state.configJson,
+                preserveConfigWhenNull = false,
+                identity = identity,
+                signerSha256 = artifact.signerSha256,
+            )
+        }
+    }
+    return confirmed
+}
+
+suspend fun AppSync.dismissPendingCloudPlugin(
+    platform: PluginPlatform,
+    pluginId: String,
+    version: String,
+    sourceId: String,
+    identity: AppSync.UserPluginWriteIdentity,
+): Boolean {
+    var dismissed = false
+    withUserPluginWriteIdentity(identity) {
+        check(platform.snapshot().activeScope == identity.scope)
+        dismissed = platform.dismissPendingCloudApproval(pluginId, expectedScope = identity.scope) {
+            recordUserPluginChangePersistent(
+                pluginId = pluginId,
+                pluginVersion = version,
+                sourceId = sourceId,
+                enabled = false,
+                deleted = true,
+                preserveConfigWhenNull = false,
+                identity = identity,
+            )
+        }
+    }
+    return dismissed
+}
+
 suspend fun AppSync.installAccountPlugin(
     platform: PluginPlatform,
     entry: PluginCatalogEntry,

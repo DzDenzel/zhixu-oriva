@@ -24,6 +24,7 @@ import com.oriva.plugin.PluginTrustAnchors
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -71,13 +72,69 @@ class PluginSyncMigrationInstrumentedTest {
         try {
             val records = RecordStore(db, { "fixture\n1" })
             for ((source, fingerprints) in PluginTrustAnchors.fingerprintsBySource) {
-                assertEquals(fingerprints.single(), records.userPlugin(source)?.signerSha256)
+                val migrated = checkNotNull(records.userPlugin(source))
+                assertEquals(fingerprints.single(), migrated.signerSha256)
+                assertFalse(migrated.cloudUpdateNeedsApproval)
             }
             val custom = checkNotNull(records.userPlugin("fixture-custom-source"))
             assertNull(custom.signerSha256)
             assertEquals("{}", custom.configJson)
             assertTrue(custom.enabled)
             assertEquals(7L, custom.syncVersion)
+            assertFalse(custom.cloudUpdateNeedsApproval)
+        } finally {
+            db.close()
+            context.deleteDatabase(name)
+        }
+    }
+
+    @Test
+    fun migration14To15PreservesSignersAndDefaultsCloudApprovalToFalse() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val name = "plugin-approval-migration-${UUID.randomUUID()}.db"
+        val customSigner = "9E:F2:5D:86:1C:6F:56:A7:3D:49:49:10:66:28:7C:72:CA:8C:01:52:36:20:AC:33:CE:81:C4:5B:24:E4:1D:4B"
+        val legacy = context.openOrCreateDatabase(name, 0, null)
+        try {
+            val entities = instrumentation.context.assets
+                .open("com.oriva.app.record.OrivaDatabase/14.json")
+                .bufferedReader().use { JSONObject(it.readText()) }
+                .getJSONObject("database").getJSONArray("entities")
+            for (i in 0 until entities.length()) {
+                val entity = entities.getJSONObject(i)
+                val table = entity.getString("tableName")
+                legacy.execSQL(entity.getString("createSql").replace("\${TABLE_NAME}", table))
+                val indices = entity.getJSONArray("indices")
+                for (j in 0 until indices.length()) {
+                    legacy.execSQL(indices.getJSONObject(j).getString("createSql").replace("\${TABLE_NAME}", table))
+                }
+            }
+            val officialSigner = PluginTrustAnchors.fingerprintsBySource.getValue("official").single()
+            legacy.execSQL(
+                "INSERT INTO user_plugins (scope, pluginId, pluginVersion, sourceId, enabled, configJson, syncVersion, deleted, synced, signerSha256) VALUES (?, ?, '1', 'official', 1, '{\"a\":1}', 5, 0, 1, ?)",
+                arrayOf("fixture\n1", "official-plugin", officialSigner),
+            )
+            legacy.execSQL(
+                "INSERT INTO user_plugins (scope, pluginId, pluginVersion, sourceId, enabled, configJson, syncVersion, deleted, synced, signerSha256) VALUES (?, ?, '2', 'custom-s', 1, '{\"b\":2}', 8, 0, 1, ?)",
+                arrayOf("fixture\n1", "custom-plugin", customSigner),
+            )
+            legacy.version = 14
+        } finally {
+            legacy.close()
+        }
+
+        val db = Room.databaseBuilder(context, OrivaDatabase::class.java, name).build()
+        try {
+            val records = RecordStore(db, { "fixture\n1" })
+            val official = checkNotNull(records.userPlugin("official-plugin"))
+            assertEquals(PluginTrustAnchors.fingerprintsBySource.getValue("official").single(), official.signerSha256)
+            assertEquals("""{"a":1}""", official.configJson)
+            assertFalse(official.cloudUpdateNeedsApproval)
+            val custom = checkNotNull(records.userPlugin("custom-plugin"))
+            assertEquals(customSigner, custom.signerSha256)
+            assertEquals("""{"b":2}""", custom.configJson)
+            assertEquals(8L, custom.syncVersion)
+            assertFalse(custom.cloudUpdateNeedsApproval)
         } finally {
             db.close()
             context.deleteDatabase(name)

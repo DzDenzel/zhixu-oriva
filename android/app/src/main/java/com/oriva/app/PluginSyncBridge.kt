@@ -78,7 +78,8 @@ internal data class ReconciledPluginState(
 )
 
 internal fun UserPluginEntity.toPluginAccountState() =
-    PluginAccountState(sourceId, pluginVersion, enabled, configJson, deleted = deleted, signerSha256 = signerSha256)
+    PluginAccountState(sourceId, pluginVersion, enabled, configJson, deleted = deleted, signerSha256 = signerSha256,
+        cloudUpdateNeedsApproval = cloudUpdateNeedsApproval)
 
 private fun UserPluginEntity.matches(manifest: PluginManifest): Boolean =
     pluginId == manifest.id && sourceId == manifest.sourceId && pluginVersion == manifest.version

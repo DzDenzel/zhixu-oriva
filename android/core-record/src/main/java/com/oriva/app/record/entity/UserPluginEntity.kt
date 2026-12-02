@@ -22,4 +22,5 @@ data class UserPluginEntity(
     @ColumnInfo(defaultValue = "0") val synced: Boolean = false,
     @ColumnInfo(defaultValue = "''") val scope: String = "local\nlocal",
     val signerSha256: String? = null,
+    @ColumnInfo(defaultValue = "0") val cloudUpdateNeedsApproval: Boolean = false,
 )

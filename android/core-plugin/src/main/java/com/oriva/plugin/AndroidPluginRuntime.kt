@@ -1,6 +1,7 @@
 package com.oriva.plugin
 
 import android.content.Context
+import com.oriva.app.api.BuiltInPluginSigners
 import dalvik.system.DexClassLoader
 import java.io.File
 import kotlinx.serialization.Serializable
@@ -25,6 +26,8 @@ data class InstalledPluginRecord(
     val enabled: Boolean = false,
     val lastError: String? = null,
     val configJson: String? = null,
+    val cloudUpdateNeedsApproval: Boolean = false,
+    val signerAuthorized: Boolean = true,
 ) {
     val identity: PluginArtifactIdentity
         get() = PluginArtifactIdentity(manifest.id, manifest.sourceId, manifest.version, signerFingerprint)
@@ -37,7 +40,10 @@ data class PluginArtifactIdentity(
     val signerSha256: String,
 ) {
     /** Same-source releases signed by the same certificate share host data. */
-    val dataNamespace: String by lazy {
+    val dataNamespace: String
+        get() = if (BuiltInPluginSigners.matches(sourceId, signerSha256)) pluginId else artifactNamespace
+
+    internal val artifactNamespace: String by lazy {
         val digest = java.security.MessageDigest.getInstance("SHA-256")
             .digest("$pluginId\n$sourceId\n$signerSha256".toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
@@ -65,11 +71,18 @@ data class PluginAccountState(
     val lastError: String? = null,
     val deleted: Boolean = false,
     val signerSha256: String? = null,
+    val cloudUpdateNeedsApproval: Boolean = false,
 ) {
     internal fun matches(identity: PluginArtifactIdentity): Boolean =
         !deleted && sourceId == identity.sourceId && version == identity.version &&
             signerSha256 != null && signerSha256 == identity.signerSha256
 }
+
+data class PendingCloudPluginApproval(
+    val pluginId: String,
+    val sourceId: String,
+    val version: String,
+)
 
 data class PluginPlatformSnapshot(
     val globalEnabled: Boolean,
@@ -77,6 +90,7 @@ data class PluginPlatformSnapshot(
     val installed: List<InstalledPluginRecord>,
     val activeScope: String? = null,
     val accountReady: Boolean = false,
+    val pendingCloudApprovals: List<PendingCloudPluginApproval> = emptyList(),
 )
 
 internal object ReadOnlyPluginArtifact {
@@ -94,13 +108,22 @@ class PluginStateStore(context: Context) {
     private var ready = false
     private val account = mutableMapOf<String, PluginAccountState>()
 
-    @Synchronized fun snapshot() = PluginPlatformSnapshot(
-        globalEnabled = preferences.getBoolean(GLOBAL_ENABLED, false),
-        safeMode = preferences.getBoolean(SAFE_MODE, true),
-        installed = ids().mapNotNull(::record),
-        activeScope = activeScope,
-        accountReady = ready,
-    )
+    @Synchronized fun snapshot(): PluginPlatformSnapshot {
+        val installed = ids().mapNotNull(::record)
+        val installedIds = installed.mapTo(mutableSetOf()) { it.manifest.id }
+        val pendingApprovals = account.entries
+            .filter { (id, state) -> !state.deleted && state.cloudUpdateNeedsApproval && id !in installedIds }
+            .map { (id, state) -> PendingCloudPluginApproval(id, state.sourceId, state.version) }
+            .sortedBy { it.pluginId }
+        return PluginPlatformSnapshot(
+            globalEnabled = preferences.getBoolean(GLOBAL_ENABLED, false),
+            safeMode = preferences.getBoolean(SAFE_MODE, true),
+            installed = installed,
+            activeScope = activeScope,
+            accountReady = ready,
+            pendingCloudApprovals = pendingApprovals,
+        )
+    }
 
     @Synchronized fun switchScope(scope: String) {
         activeScope = scope
@@ -148,6 +171,7 @@ class PluginStateStore(context: Context) {
         account[record.manifest.id] = PluginAccountState(
             record.manifest.sourceId, record.manifest.version, record.enabled, record.configJson, record.lastError,
             signerSha256 = record.signerFingerprint,
+            cloudUpdateNeedsApproval = record.cloudUpdateNeedsApproval,
         )
     }
 
@@ -165,7 +189,7 @@ class PluginStateStore(context: Context) {
         if (current != null && !current.deleted && !current.matches(identity)) return false
         account[id] = (current?.takeIf { it.matches(identity) }
             ?: PluginAccountState(identity.sourceId, identity.version, signerSha256 = identity.signerSha256))
-            .copy(enabled = enabled, lastError = null)
+            .copy(enabled = enabled, lastError = null, cloudUpdateNeedsApproval = false)
         return true
     }
 
@@ -174,7 +198,25 @@ class PluginStateStore(context: Context) {
         val identity = artifact(id)?.identity ?: return false
         val current = matchingState(identity) ?: return false
         if (current.configJson == configJson) return false
-        account[id] = current.copy(configJson = configJson)
+        account[id] = current.copy(configJson = configJson, cloudUpdateNeedsApproval = false)
+        return true
+    }
+
+    @Synchronized fun clearCloudUpdateApproval(identity: PluginArtifactIdentity): PluginAccountState? {
+        if (!ready) return null
+        val id = identity.pluginId
+        if (artifact(id)?.identity != identity) return null
+        val current = matchingState(identity) ?: return null
+        val updated = current.copy(cloudUpdateNeedsApproval = false)
+        account[id] = updated
+        return updated
+    }
+
+    @Synchronized fun dismissPendingCloudApproval(id: String): Boolean {
+        if (!ready || artifact(id) != null) return false
+        val current = account[id] ?: return false
+        if (current.deleted || !current.cloudUpdateNeedsApproval) return false
+        account.remove(id)
         return true
     }
 
@@ -195,8 +237,11 @@ class PluginStateStore(context: Context) {
 
     @Synchronized fun record(id: String): InstalledPluginRecord? = artifact(id)?.let { artifact ->
         val state = matchingState(artifact.identity)
+        val accountEntry = account[id]
         InstalledPluginRecord(artifact.manifest, artifact.path, artifact.sha256, artifact.signerFingerprint,
-            state?.enabled == true, account[id]?.lastError, state?.configJson)
+            state?.enabled == true, accountEntry?.lastError, state?.configJson,
+            cloudUpdateNeedsApproval = accountEntry?.cloudUpdateNeedsApproval == true,
+            signerAuthorized = state != null)
     }
 
     @Synchronized fun hasMatchingArtifact(scope: String, identity: PluginArtifactIdentity): Boolean =
@@ -230,7 +275,7 @@ class FilePluginArtifactStore(context: Context) : PluginArtifactStore {
     override fun persist(source: File, verified: VerifiedPluginPackage): File {
         val manifest = verified.manifest
         val identity = PluginArtifactIdentity(manifest.id, manifest.sourceId, manifest.version, verified.signerFingerprint)
-        val directory = File(root, "${safeSegment(manifest.id)}/${safeSegment(manifest.version)}/${identity.dataNamespace}")
+        val directory = File(root, "${safeSegment(manifest.id)}/${safeSegment(manifest.version)}/${identity.artifactNamespace}")
         require(directory.mkdirs() || directory.isDirectory) { "Cannot create plugin directory" }
         val target = File(directory, "plugin.plp")
         val staged = File.createTempFile("plugin-", ".plp", directory)
@@ -311,8 +356,7 @@ class ExternalPluginLoader(
                 val optimized = File(context.codeCacheDir, "plugin-dex/${record.manifest.id}").apply { mkdirs() }
                 val loader = DexClassLoader(artifact.absolutePath, optimized.absolutePath, null, context.classLoader)
                 require(record.manifest.id.matches(Regex("[A-Za-z0-9._-]+")) && record.manifest.id !in setOf(".", "..")) { "Unsafe plugin state id" }
-                val directory = File(context.filesDir, "plugin-state/${identity.dataNamespace}")
-                require(directory.mkdirs() || directory.isDirectory) { "Plugin state directory unavailable" }
+                val directory = scopedPluginStateDirectory(context.filesDir, scope, identity)
                 if (!runtimeCurrent()) return@mapNotNull null
                 val instance = instantiatePluginEntry(loader.loadClass(record.manifest.entryPoint), directory)
                 LoadedPlugin(record.manifest, instance, identity)

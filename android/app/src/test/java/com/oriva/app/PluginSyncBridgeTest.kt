@@ -1,8 +1,10 @@
 package com.oriva.app
 
+import com.oriva.app.api.BuiltInPluginSigners
 import com.oriva.app.api.ConnectionConfig
 import com.oriva.app.record.entity.UserPluginEntity
 import com.oriva.plugin.BoundPluginContribution
+import com.oriva.plugin.PluginArtifactIdentity
 import com.oriva.plugin.PluginCatalogClient
 import com.oriva.plugin.PluginCatalogEntry
 import com.oriva.plugin.PluginContribution
@@ -452,5 +454,92 @@ class PluginSyncBridgeTest {
             assertEquals("2.0", installed.getValue("reinstall").version)
             assertEquals(listOf("blocked", "untouched"), projected)
         }
+    }
+
+    @Test
+    fun `builtIn anchors map only exact source and signer tuples to bare pluginId`() {
+        val official = PluginTrustAnchors.fingerprintsBySource.getValue("official").single()
+        val thirdParty = PluginTrustAnchors.fingerprintsBySource.getValue("third-party").single()
+        val community = PluginTrustAnchors.fingerprintsBySource.getValue("oriva-community-examples").single()
+
+        assertTrue(BuiltInPluginSigners.matches("official", official))
+        assertTrue(BuiltInPluginSigners.matches("third-party", thirdParty))
+        assertTrue(BuiltInPluginSigners.matches("oriva-community-examples", community))
+        assertFalse(BuiltInPluginSigners.matches("official", thirdParty))
+        assertFalse(BuiltInPluginSigners.matches("custom-source", official))
+
+        assertEquals("quick-notes", PluginArtifactIdentity("quick-notes", "official", "1", official).dataNamespace)
+        assertEquals("quick-notes", PluginArtifactIdentity("quick-notes", "third-party", "1", thirdParty).dataNamespace)
+        assertEquals("quick-notes", PluginArtifactIdentity("quick-notes", "oriva-community-examples", "1", community).dataNamespace)
+        assertTrue(PluginArtifactIdentity("quick-notes", "official", "1", thirdParty).dataNamespace.startsWith("artifact-v1-"))
+        assertTrue(PluginArtifactIdentity("quick-notes", "custom-source", "1", official).dataNamespace.startsWith("artifact-v1-"))
+    }
+
+    @Test
+    fun `reconcileWithHandlers blocks unpinned custom cloud row without resolving catalog or installing`() = runBlocking {
+        val applied = mutableListOf<UserPluginEntity>()
+        val failed = mutableMapOf<String, String>()
+        var resolved = false
+        var installed = false
+        val unpinned = UserPluginEntity(
+            pluginId = "custom-plugin",
+            pluginVersion = "2",
+            sourceId = "custom-source",
+            enabled = false,
+            configJson = null,
+            syncVersion = 5L,
+            deleted = false,
+            signerSha256 = null,
+            cloudUpdateNeedsApproval = true,
+        )
+
+        val failures = PluginSyncBridge.reconcileWithHandlers(
+            remotePlugins = listOf(unpinned),
+            installedState = { null },
+            onApply = { applied += it },
+            onUninstall = { error("Unexpected uninstall") },
+            onInstall = { _, _, _ -> installed = true; error("Unexpected install") },
+            resolveCandidates = { resolved = true; emptyList() },
+            onInstallFailed = { id, msg -> failed[id] = msg },
+        )
+
+        assertEquals(listOf(unpinned), applied)
+        assertFalse(resolved)
+        assertFalse(installed)
+        assertTrue(failures.containsKey("custom-plugin"))
+        assertEquals(failures["custom-plugin"], failed["custom-plugin"])
+    }
+
+    @Test
+    fun `reconcileWithHandlers keeps locally pinned custom plugin running while flagged for cloud approval`() = runBlocking {
+        val customSigner = "9E:F2:5D:86:1C:6F:56:A7:3D:49:49:10:66:28:7C:72:CA:8C:01:52:36:20:AC:33:CE:81:C4:5B:24:E4:1D:4B"
+        val pinned = UserPluginEntity(
+            pluginId = "custom-plugin",
+            pluginVersion = "1",
+            sourceId = "custom-source",
+            enabled = true,
+            configJson = """{"owner":"B"}""",
+            syncVersion = 9L,
+            deleted = false,
+            signerSha256 = customSigner,
+            cloudUpdateNeedsApproval = true,
+        )
+        val applied = mutableListOf<UserPluginEntity>()
+        var resolved = false
+        var installed = false
+
+        val failures = PluginSyncBridge.reconcileWithHandlers(
+            remotePlugins = listOf(pinned),
+            installedState = { ReconciledPluginState("custom-source", "1", healthy = true, signerSha256 = customSigner) },
+            onApply = { applied += it },
+            onUninstall = { error("Unexpected uninstall") },
+            onInstall = { _, _, _ -> installed = true; error("Unexpected install") },
+            resolveCandidates = { resolved = true; emptyList() },
+        )
+
+        assertTrue(failures.isEmpty())
+        assertEquals(listOf(pinned), applied)
+        assertFalse(resolved)
+        assertFalse(installed)
     }
 }
