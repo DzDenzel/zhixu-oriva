@@ -21,7 +21,7 @@
   --ink-block-bg: var(--ink-surface-container);
   --ink-block-fg: var(--ink-text);
   --ink-block-soft: var(--ink-text-soft);
-  --ink-block-accent: var(--ink-vermilion);
+  --ink-block-accent: #a8321f;
   --ink-block-border: var(--ink-hairline);
 
   /* 四印 + 违（§3.2 浅） */
@@ -2114,8 +2114,12 @@ a.now-strip:hover .now-strip-title {
   transition: background-color var(--ink-t-fast) var(--ink-ease), border-color var(--ink-t-fast) var(--ink-ease), color var(--ink-t-fast) var(--ink-ease);
 }
 
-.ink-calendar-cell:hover {
+.ink-calendar-cell:not(:disabled):hover {
   background: var(--ink-surface-container);
+}
+
+.ink-calendar-cell:disabled {
+  cursor: default;
 }
 
 .ink-calendar-cell:focus-visible {

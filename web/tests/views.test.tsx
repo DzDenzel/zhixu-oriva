@@ -2014,6 +2014,7 @@ describe('CHANGE-074: Rhythm distraction card harmony, InkDatePicker lunar calen
     expect(inkCss).toContain('--ink-block-bg: var(--ink-surface-container);');
     expect(inkCss).toContain('--ink-block-fg: var(--ink-text);');
     expect(inkCss).toContain('--ink-block-soft: var(--ink-text-soft);');
+    expect(inkCss).toContain('--ink-block-accent: #a8321f;');
     expect(inkCss).toContain('--ink-block-accent: var(--ink-vermilion);');
     expect(inkCss).toContain('border: 1px solid var(--ink-block-border);');
     expect(inkCss).toContain('.distraction-toggle:hover,');
@@ -2140,6 +2141,7 @@ describe('CHANGE-074: Rhythm distraction card harmony, InkDatePicker lunar calen
     await flushUi();
     container.querySelector<HTMLButtonElement>('[data-date="2026-12-01"]')?.click();
     await flushUi();
+    expect(container.textContent).toContain('十二月中旬复盘');
     container.querySelector<HTMLButtonElement>('[data-date="2026-12-05"]')?.click();
     await flushUi();
 
@@ -2150,6 +2152,181 @@ describe('CHANGE-074: Rhythm distraction card harmony, InkDatePicker lunar calen
     container.querySelector<HTMLButtonElement>('.ink-date-clear-btn')?.click();
     await flushUi();
     expect(container.textContent).toContain('十二月中旬复盘');
+  });
+
+  it.each([
+    ['1901-01-01', '1900-12-31'],
+    ['2100-12-31', '2101-01-01'],
+  ])('renders Gregorian-only padding next to %s as disabled (%s)', async (value, padding) => {
+    const onChange = vi.fn();
+    render(<InkDatePicker mode="single" value={` ${value} `} onChange={onChange} defaultOpen />, container);
+    await flushUi();
+
+    const cell = container.querySelector<HTMLButtonElement>(`[data-date="${padding}"]`)!;
+    expect(cell.disabled).toBe(true);
+    expect(cell.querySelector('.ink-cal-day')?.textContent).toBe(String(Number(padding.slice(-2))));
+    expect(cell.querySelector('.ink-cal-lunar')?.textContent).toBe('');
+    cell.click();
+    expect(onChange).not.toHaveBeenCalled();
+
+    const valid = container.querySelector<HTMLButtonElement>(`[data-date="${value}"]`)!;
+    expect(valid.getAttribute('aria-pressed')).toBe('true');
+    expect(valid.disabled).toBe(false);
+    valid.click();
+    expect(onChange).toHaveBeenCalledWith(value);
+  });
+
+  it('keeps the committed range on Escape or collapse and returns focus to the trigger', async () => {
+    const onRangeChange = vi.fn();
+    render(
+      <InkDatePicker
+        mode="range"
+        startDate="2026-12-02"
+        endDate="2026-12-05"
+        onRangeChange={onRangeChange}
+        defaultOpen
+      />,
+      container,
+    );
+    await flushUi();
+    const trigger = container.querySelector<HTMLButtonElement>('.ink-date-trigger')!;
+    const choose = (date: string) => {
+      const cell = container.querySelector<HTMLButtonElement>(`[data-date="${date}"]`)!;
+      cell.focus();
+      cell.click();
+    };
+    for (const dismiss of ['Escape', '收起']) {
+      choose('2026-12-12');
+      await flushUi();
+      expect(container.querySelector('.ink-calendar-range-hint')?.textContent).toContain('2026-12-12');
+      expect(onRangeChange).not.toHaveBeenCalled();
+
+      if (dismiss === 'Escape') {
+        document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      } else {
+        Array.from(container.querySelectorAll('button')).find((b) => b.textContent === dismiss)!.click();
+      }
+      await flushUi();
+      expect(document.activeElement).toBe(trigger);
+      expect(container.querySelector('.ink-calendar-panel')).toBeNull();
+      expect(trigger.textContent).toContain('2026-12-02 ~ 2026-12-05');
+      trigger.click();
+      await flushUi();
+      expect(container.querySelector('.ink-calendar-range-hint')).toBeNull();
+    }
+
+    choose('2026-12-12');
+    await flushUi();
+    choose('2026-12-10');
+    expect(onRangeChange).toHaveBeenCalledExactlyOnceWith('2026-12-10', '2026-12-12');
+  });
+
+  const originalSchedule: ScheduleItem = {
+    id: 204,
+    userId: 1,
+    title: '原日程',
+    startDate: '2026-12-02',
+    endDate: '2026-12-05',
+    allDay: false,
+    startTime: '08:03:17',
+    endTime: '18:44:43',
+    status: 1,
+    version: 5,
+  };
+  const latestSchedule: ScheduleItem = {
+    ...originalSchedule,
+    startDate: '2026-11-30',
+    endDate: '2026-12-01',
+    startTime: '09:12:13',
+    endTime: '17:34:56',
+    version: 6,
+  };
+
+  it('marks both dates dirty when either date changes and clears both when the range is restored', () => {
+    const form = scheduleFormFromItem(originalSchedule);
+    const single = withScheduleSingleDate(form, '2026-12-02');
+    expect(single.dirtyFields).toEqual(new Set(['startDate', 'endDate']));
+
+    const range = withScheduleDateRange(form, '2026-12-03', '2026-12-05');
+    expect(range.dirtyFields).toEqual(new Set(['startDate', 'endDate']));
+    expect(buildScheduleUpsertPayload(range, latestSchedule)).toMatchObject({
+      startDate: '2026-12-03',
+      endDate: '2026-12-05',
+    });
+
+    const renamed = withScheduleField(range, 'title', '已改标题', 'title');
+    const restored = withScheduleDateRange(renamed, originalSchedule.startDate, originalSchedule.endDate);
+    expect(restored.dirtyFields).toEqual(new Set(['title']));
+    expect(buildScheduleUpsertPayload(restored, latestSchedule)).toMatchObject({
+      title: '已改标题',
+      startDate: latestSchedule.startDate,
+      endDate: latestSchedule.endDate,
+    });
+  });
+
+  it.each([
+    { edit: 'single date', chooseSingle: true, retryStart: '2026-12-02', retryEnd: '2026-12-02' },
+    { edit: 'title only', chooseSingle: false, retryStart: '2026-11-30', retryEnd: '2026-12-01' },
+  ])('retries a 1409 conflict after changing $edit with the latest version and unedited times', async ({
+    chooseSingle, retryStart, retryEnd,
+  }) => {
+    const updateSchedule = vi.fn<ApiClient['updateSchedule']>()
+      .mockRejectedValueOnce(new ApiError(1409, '版本冲突'))
+      .mockResolvedValue(latestSchedule);
+    const api = baseClientStub({
+      listSchedules: vi.fn().mockResolvedValueOnce([originalSchedule]).mockResolvedValue([latestSchedule]),
+      listPlans: vi.fn().mockResolvedValue([]),
+      updateSchedule,
+    });
+    render(<SchedulesPage api={api} onNotify={vi.fn()} />, container);
+    await flushUi();
+
+    Array.from(container.querySelectorAll('button')).find((b) => b.textContent === '编辑')!.click();
+    await flushUi();
+    if (chooseSingle) {
+      Array.from(container.querySelectorAll('[role="tab"]')).find((b) => b.textContent === '单日')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    } else {
+      const title = container.querySelector<HTMLInputElement>('input[name="scheduleTitle"]')!;
+      title.value = '已改标题';
+      title.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    await flushUi();
+    container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flushUi();
+
+    const title = chooseSingle ? originalSchedule.title : '已改标题';
+    expect(updateSchedule).toHaveBeenCalledTimes(1);
+    expect(updateSchedule).toHaveBeenNthCalledWith(1, originalSchedule.id, originalSchedule.version,
+      expect.objectContaining({
+        title,
+        startDate: originalSchedule.startDate,
+        endDate: chooseSingle ? originalSchedule.startDate : originalSchedule.endDate,
+        startTime: originalSchedule.startTime,
+        endTime: originalSchedule.endTime,
+      }),
+    );
+    const dateRow = Array.from(container.querySelectorAll('.diff-table tbody tr'))
+      .find((row) => row.querySelector('th')?.textContent === '日期');
+    expect(dateRow?.querySelector('td')?.textContent).toBe(
+      chooseSingle ? '2026-12-02 ~ 2026-12-02' : '（未修改，将保留最新日期）',
+    );
+
+    Array.from(container.querySelectorAll('button'))
+      .find((b) => b.textContent === '继续保存我的草稿')!.click();
+    await flushUi();
+
+    expect(updateSchedule).toHaveBeenCalledTimes(2);
+    expect(updateSchedule).toHaveBeenNthCalledWith(2, originalSchedule.id, latestSchedule.version,
+      expect.objectContaining({
+        title,
+        startDate: retryStart,
+        endDate: retryEnd,
+        allDay: false,
+        startTime: latestSchedule.startTime,
+        endTime: latestSchedule.endTime,
+      }),
+    );
   });
 
   it('supports single-day all-day schedule creation without time inputs and multi-day lunar range picking (CHANGE-074 §5)', async () => {

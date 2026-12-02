@@ -642,8 +642,7 @@ export function withScheduleSingleDate(
   form: ScheduleFormState,
   isoDate: string,
 ): ScheduleFormState {
-  const afterStart = withScheduleField(form, 'startDate', isoDate, 'startDate');
-  return withScheduleField(afterStart, 'endDate', isoDate, 'endDate');
+  return withScheduleDateRange(form, isoDate, isoDate);
 }
 
 /**
@@ -656,8 +655,17 @@ export function withScheduleDateRange(
 ): ScheduleFormState {
   const safeStart = startDate || form.startDate;
   const safeEnd = endDate && endDate >= safeStart ? endDate : safeStart;
-  const afterStart = withScheduleField(form, 'startDate', safeStart, 'startDate');
-  return withScheduleField(afterStart, 'endDate', safeEnd, 'endDate');
+  const dirtyFields = new Set(form.dirtyFields);
+  const nextForm = { ...form, startDate: safeStart, endDate: safeEnd, dirtyFields };
+  // 冲突重试时，用户选定的起止日期必须作为一个区间保留。
+  if (isScheduleFieldModified(nextForm, 'startDate') || isScheduleFieldModified(nextForm, 'endDate')) {
+    dirtyFields.add('startDate');
+    dirtyFields.add('endDate');
+  } else {
+    dirtyFields.delete('startDate');
+    dirtyFields.delete('endDate');
+  }
+  return nextForm;
 }
 
 /**

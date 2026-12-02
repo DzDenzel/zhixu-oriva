@@ -206,7 +206,9 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
           { label: '标题', draftValue: editing.title, serverValue: conflictServer.title },
           {
             label: '日期',
-            draftValue: `${editing.startDate} ~ ${editing.endDate}`,
+            draftValue: editing.dirtyFields.has('startDate') || editing.dirtyFields.has('endDate')
+              ? `${editing.startDate} ~ ${editing.endDate}`
+              : '（未修改，将保留最新日期）',
             serverValue: `${conflictServer.startDate} ~ ${conflictServer.endDate}`,
           },
           {

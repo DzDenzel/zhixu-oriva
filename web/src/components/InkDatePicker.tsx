@@ -6,6 +6,8 @@ import {
   getChineseCalendarDay,
   getGanzhiYearLabel,
   getMonthCalendarGrid,
+  MAX_CALENDAR_YEAR,
+  MIN_CALENDAR_YEAR,
   parseIsoParts,
 } from '../utils/lunarCalendar';
 
@@ -44,13 +46,13 @@ function resolveInitialViewMonth(
   props: InkDatePickerProps,
   today: string,
 ): { year: number; month: number } {
-  const anchor = props.mode === 'single' ? props.value : props.startDate || props.endDate;
+  const anchor = props.mode === 'single' ? props.value.trim() : props.startDate.trim() || props.endDate.trim();
   const parsed = parseIsoParts(anchor || today) ?? parseIsoParts(today);
   if (parsed) {
-    return { year: parsed.year, month: parsed.month };
+    return clampYearMonth(parsed.year, parsed.month);
   }
   const now = new Date();
-  return { year: now.getFullYear(), month: now.getMonth() + 1 };
+  return clampYearMonth(now.getFullYear(), now.getMonth() + 1);
 }
 
 function clampYearMonth(year: number, month: number): { year: number; month: number } {
@@ -64,22 +66,26 @@ function clampYearMonth(year: number, month: number): { year: number; month: num
     m -= 12;
     y += 1;
   }
-  if (y < 1901) return { year: 1901, month: 1 };
-  if (y > 2100) return { year: 2100, month: 12 };
+  if (y < MIN_CALENDAR_YEAR) return { year: MIN_CALENDAR_YEAR, month: 1 };
+  if (y > MAX_CALENDAR_YEAR) return { year: MAX_CALENDAR_YEAR, month: 12 };
   return { year: y, month: m };
 }
 
 export function InkDatePicker(props: InkDatePickerProps) {
-  const today = props.todayDate || todayIsoDate();
+  const today = props.todayDate?.trim() || todayIsoDate();
+  const todayParts = parseIsoParts(today);
+  const canSelectToday =
+    todayParts !== null && todayParts.year >= MIN_CALENDAR_YEAR && todayParts.year <= MAX_CALENDAR_YEAR;
   const presentation = props.presentation ?? 'popover';
   const [open, setOpen] = useState(Boolean(props.defaultOpen));
   const [view, setView] = useState(() => resolveInitialViewMonth(props, today));
   const [rangeDraftStart, setRangeDraftStart] = useState<string | null>(null);
   const [focusedDate, setFocusedDate] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
-  const selectedStart = props.mode === 'single' ? props.value : props.startDate;
-  const selectedEnd = props.mode === 'single' ? props.value : props.endDate;
+  const selectedStart = (props.mode === 'single' ? props.value : props.startDate).trim();
+  const selectedEnd = (props.mode === 'single' ? props.value : props.endDate).trim();
 
   useEffect(() => {
     setRangeDraftStart(null);
@@ -107,6 +113,7 @@ export function InkDatePicker(props: InkDatePickerProps) {
         evt.stopPropagation();
         setOpen(false);
         setRangeDraftStart(null);
+        triggerRef.current?.focus();
       }
     };
     document.addEventListener('mousedown', handleMouseDown);
@@ -136,7 +143,8 @@ export function InkDatePicker(props: InkDatePickerProps) {
 
   function handleSelectDate(iso: string) {
     const parsed = parseIsoParts(iso);
-    if (parsed && (parsed.year !== view.year || parsed.month !== view.month)) {
+    if (!parsed || parsed.year < MIN_CALENDAR_YEAR || parsed.year > MAX_CALENDAR_YEAR) return;
+    if (parsed.year !== view.year || parsed.month !== view.month) {
       setView({ year: parsed.year, month: parsed.month });
     }
     setFocusedDate(iso);
@@ -144,12 +152,12 @@ export function InkDatePicker(props: InkDatePickerProps) {
     if (props.mode === 'single') {
       props.onChange(iso);
       setOpen(false);
+      triggerRef.current?.focus();
       return;
     }
 
     if (rangeDraftStart === null) {
       setRangeDraftStart(iso);
-      props.onRangeChange(iso, iso);
     } else {
       const start = iso < rangeDraftStart ? iso : rangeDraftStart;
       const end = iso < rangeDraftStart ? rangeDraftStart : iso;
@@ -157,19 +165,21 @@ export function InkDatePicker(props: InkDatePickerProps) {
       setRangeDraftStart(null);
       if (presentation === 'popover') {
         setOpen(false);
+        triggerRef.current?.focus();
       }
     }
   }
 
   function handleGoToday() {
-    const parsed = parseIsoParts(today);
-    if (parsed) {
-      setView({ year: parsed.year, month: parsed.month });
-    }
+    if (!canSelectToday) return;
+    setView({ year: todayParts.year, month: todayParts.month });
     setFocusedDate(today);
     if (props.mode === 'single') {
       props.onChange(today);
-      if (presentation === 'popover') setOpen(false);
+      if (presentation === 'popover') {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
     } else {
       setRangeDraftStart(null);
       props.onRangeChange(today, today);
@@ -284,11 +294,12 @@ export function InkDatePicker(props: InkDatePickerProps) {
 
       <div class="ink-calendar-grid" role="grid" aria-label={`${view.year} 年 ${view.month} 月`}>
         {cells.map((cell) => {
-          const isStart = Boolean(selectedStart && cell.isoDate === selectedStart);
-          const isEnd = Boolean(selectedEnd && cell.isoDate === selectedEnd);
+          const isStart = cell.isoDate === (rangeDraftStart ?? selectedStart);
+          const isEnd = rangeDraftStart === null && cell.isoDate === selectedEnd;
           const isSelected = props.mode === 'single' ? isStart : isStart || isEnd;
           const isInRange =
             props.mode === 'range' &&
+            rangeDraftStart === null &&
             Boolean(selectedStart && selectedEnd && selectedEnd > selectedStart) &&
             cell.isoDate > selectedStart &&
             cell.isoDate < selectedEnd;
@@ -313,6 +324,9 @@ export function InkDatePicker(props: InkDatePickerProps) {
             ariaParts.push(`${info.lunarMonthName}${info.lunarDayName}`);
             if (info.festival) ariaParts.push(info.festival);
             if (info.solarTerm && info.solarTerm !== info.festival) ariaParts.push(info.solarTerm);
+            if (info.badge === 'holiday' && info.statutoryName && info.statutoryName !== info.festival && info.statutoryName !== info.solarTerm) {
+              ariaParts.push(info.statutoryName);
+            }
             if (info.badge === 'holiday') ariaParts.push('法定节假日 休');
             if (info.badge === 'workday') ariaParts.push('调休补班 班');
           }
@@ -325,6 +339,7 @@ export function InkDatePicker(props: InkDatePickerProps) {
               data-date={cell.isoDate}
               aria-label={ariaParts.join(' ')}
               aria-pressed={isSelected}
+              disabled={!info}
               onMouseEnter={() => setFocusedDate(cell.isoDate)}
               onFocus={() => setFocusedDate(cell.isoDate)}
               onClick={() => handleSelectDate(cell.isoDate)}
@@ -368,7 +383,7 @@ export function InkDatePicker(props: InkDatePickerProps) {
           ) : null}
         </div>
         <div class="ink-calendar-foot-actions">
-          <button type="button" class="btn btn-sm btn-ghost" onClick={handleGoToday}>
+          <button type="button" class="btn btn-sm btn-ghost" disabled={!canSelectToday} onClick={handleGoToday}>
             今天
           </button>
           {props.allowClear && hasValue && (
@@ -382,6 +397,7 @@ export function InkDatePicker(props: InkDatePickerProps) {
             onClick={() => {
               setOpen(false);
               setRangeDraftStart(null);
+              triggerRef.current?.focus();
             }}
           >
             收起
@@ -400,6 +416,7 @@ export function InkDatePicker(props: InkDatePickerProps) {
       )}
       <div class="ink-date-trigger-row">
         <button
+          ref={triggerRef}
           type="button"
           id={props.id}
           class={`ink-date-trigger${open ? ' is-open' : ''}${!hasValue ? ' is-placeholder' : ''}`}

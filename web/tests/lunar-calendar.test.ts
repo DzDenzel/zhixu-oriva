@@ -94,6 +94,17 @@ describe('offline Chinese lunar calendar, 24 solar terms, and 2024–2027 statut
     expect(oct1.cellLabel).toBe('国庆节');
     expect(oct1.cellLabelKind).toBe('festival');
 
+    expect(getChineseCalendarDay('2026-05-02')).toMatchObject({
+      badge: 'holiday',
+      cellLabel: '劳动节',
+      cellLabelKind: 'festival',
+    });
+    expect(getChineseCalendarDay('2026-05-09')).toMatchObject({
+      badge: 'workday',
+      cellLabelKind: 'lunar',
+    });
+    expect(getChineseCalendarDay('2027-02-05')?.cellLabel).toBe('除夕');
+
     const winterSolstice = getChineseCalendarDay('2026-12-22')!;
     expect(winterSolstice.cellLabel).toBe('冬至');
     expect(winterSolstice.cellLabelKind).toBe('term');
@@ -104,6 +115,36 @@ describe('offline Chinese lunar calendar, 24 solar terms, and 2024–2027 statut
     expect(lunarNov1.lunarDay).toBe(1);
     expect(lunarNov1.cellLabel).toBe('冬月');
     expect(lunarNov1.cellLabelKind).toBe('lunar');
+  });
+
+  it('matches HKO calendar dates at lunar-month and solar-term boundaries', () => {
+    expect(getChineseCalendarDay('2016-07-06')?.solarTerm).toBeNull();
+    expect(getChineseCalendarDay('2016-07-07')?.solarTerm).toBe('小暑');
+    expect(getChineseCalendarDay('2018-11-07')).toMatchObject({ lunarMonth: 9, lunarDay: 30 });
+    expect(getChineseCalendarDay('2018-11-08')).toMatchObject({ lunarMonth: 10, lunarDay: 1 });
+    expect(getChineseCalendarDay('2027-02-05')).toMatchObject({ lunarMonth: 12, festival: '除夕' });
+    expect(getChineseCalendarDay('2027-02-06')).toMatchObject({ lunarMonth: 1, lunarDay: 1, festival: '春节' });
+    expect(getChineseCalendarDay('2030-02-02')).toMatchObject({ lunarMonth: 12, lunarDay: 30, festival: '除夕' });
+    expect(getChineseCalendarDay('2030-02-03')).toMatchObject({ lunarMonth: 1, lunarDay: 1, festival: '春节' });
+    expect(getChineseCalendarDay('2033-12-22')).toMatchObject({
+      lunarMonth: 11,
+      lunarDay: 1,
+      isLeapMonth: true,
+      lunarMonthName: '闰冬月',
+    });
+  });
+
+  it('includes exactly 24 distinct solar terms each year from 1901 through 2100', () => {
+    for (let year = 1901; year <= 2100; year++) {
+      const terms: string[] = [];
+      for (let month = 1; month <= 12; month++) {
+        for (const cell of getMonthCalendarGrid(year, month)) {
+          if (cell.isCurrentMonth && cell.info?.solarTerm) terms.push(cell.info.solarTerm);
+        }
+      }
+      expect(terms, `solar-term dates in ${year}`).toHaveLength(24);
+      expect(new Set(terms).size, `distinct solar terms in ${year}`).toBe(24);
+    }
   });
 
   it('marks 2024–2027 Chinese statutory holidays (休) and weekend makeup workdays (班)', () => {
@@ -134,8 +175,13 @@ describe('offline Chinese lunar calendar, 24 solar terms, and 2024–2027 statut
     // 2024 & 2027 spot checks
     expect(getChineseCalendarDay('2024-02-04')?.badge).toBe('workday');
     expect(getChineseCalendarDay('2024-10-01')?.badge).toBe('holiday');
-    expect(getChineseCalendarDay('2027-02-06')?.badge).toBe('holiday');
+    expect(getChineseCalendarDay('2027-01-31')?.badge).toBe('workday');
+    for (let day = 5; day <= 13; day++) {
+      expect(getChineseCalendarDay(`2027-02-${String(day).padStart(2, '0')}`)?.badge).toBe('holiday');
+    }
     expect(getChineseCalendarDay('2027-02-14')?.badge).toBe('workday');
+    expect(getChineseCalendarDay('2027-02-04')?.badge).toBeNull();
+    expect(getChineseCalendarDay('2027-02-15')?.badge).toBeNull();
     expect(getChineseCalendarDay('2026-12-02')?.badge).toBeNull();
   });
 
@@ -154,6 +200,9 @@ describe('offline Chinese lunar calendar, 24 solar terms, and 2024–2027 statut
     expect(springFestivalCell?.info?.badge).toBe('holiday');
 
     expect(formatLunarTriggerHint('2026-02-17')).toBe('正月初一 · 春节');
+    expect(getChineseCalendarDay(' 2026-04-05\t')).toEqual(getChineseCalendarDay('2026-04-05'));
+    expect(getMonthCalendarGrid(2026, 0)).toEqual([]);
+    expect(getMonthCalendarGrid(2026, 13)).toEqual([]);
     expect(countInclusiveDays('2026-10-01', '2026-10-07')).toBe(7);
     expect(countInclusiveDays('2026-10-05', '2026-10-05')).toBe(1);
   });
