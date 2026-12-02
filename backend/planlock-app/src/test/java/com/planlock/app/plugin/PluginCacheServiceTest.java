@@ -56,10 +56,21 @@ class PluginCacheServiceTest {
                 .andExpect(jsonPath("$.code").value(0))
                 .andExpect(jsonPath("$.data.cached").value(true))
                 .andExpect(jsonPath("$.data.version").value("0.1.0"))
+                .andExpect(jsonPath("$.data.contractVersion").value(2))
+                .andExpect(jsonPath("$.data.entryPoint").value("entryPoint"))
+                .andExpect(jsonPath("$.data.requiredCapabilities[0]").value("QUERY_TODAY"))
                 .andReturn().getResponse();
         String url = new ObjectMapper().readTree(response.getContentAsString()).path("data").path("downloadUrl").asText();
         assertThat(mvc.perform(get(url)).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray())
                 .isEqualTo(Files.readAllBytes(signed));
+        assertStagingEmpty();
+
+        String downgradedCatalog = """
+                {"plugins":[{"id":"focus-advice","version":"0.1.0","contractVersion":2,"entryPoint":"entryPoint",
+                "requiredCapabilities":["FEEDBACK"],"artifact":"plugin-focus-advice-0.1.0.pljs"}]}
+                """;
+        assertThatThrownBy(() -> service(downgradedCatalog, signed).sync(request(CATALOG)))
+                .isInstanceOf(BusinessException.class);
         assertStagingEmpty();
     }
 

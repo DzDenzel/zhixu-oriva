@@ -36,6 +36,8 @@ public class SyncService {
     private static final Pattern PLUGIN_VERSION = Pattern.compile("[A-Za-z0-9._+-]{1,128}");
     private static final int MAX_PLUGIN_JSON_BYTES = 16_384;
     private static final int MAX_ACTIVE_PLUGIN_RECORDS = 200;
+    private static final int MAX_RETAINED_RECORDS_PER_PLUGIN = 400;
+    private static final String RECORD_TOMBSTONE_JSON = "{}";
 
     private final SyncMapper syncMapper;
     private final ObjectMapper objectMapper;
@@ -65,12 +67,9 @@ public class SyncService {
         List<SyncItemResult> results = new ArrayList<>();
         checkBatchSize(req.getUserPlugins(), SyncPushRequest.MAX_USER_PLUGINS);
         checkBatchSize(req.getPluginRecords(), SyncPushRequest.MAX_PLUGIN_RECORDS);
-        if ((req.getUserPlugins() != null && !req.getUserPlugins().isEmpty())
-                || (req.getPluginRecords() != null && !req.getPluginRecords().isEmpty())) {
-            if (syncMapper.lockPluginSyncUser(userId) == null) {
-                throw new BusinessException(ErrorCode.UNAUTHORIZED);
-            }
-        }
+        boolean hasPluginWrites = (req.getUserPlugins() != null && !req.getUserPlugins().isEmpty())
+                || (req.getPluginRecords() != null && !req.getPluginRecords().isEmpty());
+        PluginStorageBudget budget = hasPluginWrites ? preparePluginStorage(userId) : null;
         if (req.getPlanTypes() != null) {
             for (var item : req.getPlanTypes()) {
                 String key = "planType:" + item.getTypeKey();
@@ -136,10 +135,25 @@ public class SyncService {
             }
         }
         pushPluginItems(req.getUserPlugins(), "userPlugin", SyncPushRequest.UserPluginItem::getPluginId,
-                item -> null, item -> pushUserPlugin(userId, item), results);
+                item -> null, item -> pushUserPlugin(userId, item, budget), results);
         pushPluginItems(req.getPluginRecords(), "pluginRecord", item -> item.getPluginId() + ":" + item.getRecordKey(),
-                SyncPushRequest.PluginRecordItem::getClientId, item -> pushPluginRecord(userId, item), results);
+                SyncPushRequest.PluginRecordItem::getClientId, item -> pushPluginRecord(userId, item, budget), results);
         return new SyncPushResponse(results);
+    }
+
+    private PluginStorageBudget preparePluginStorage(Long userId) {
+        if (syncMapper.lockPluginSyncUser(userId) == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        var expiredUserPlugins = syncMapper.expiredUserPluginIds(userId);
+        if (!expiredUserPlugins.isEmpty()) {
+            syncMapper.purgeExpiredUserPlugins(userId, expiredUserPlugins);
+        }
+        var expiredPluginRecords = syncMapper.expiredPluginRecordIds(userId);
+        if (!expiredPluginRecords.isEmpty()) {
+            syncMapper.purgeExpiredPluginRecords(userId, expiredPluginRecords);
+        }
+        return new PluginStorageBudget(syncMapper.userPluginUsage(userId), syncMapper.pluginRecordUsage(userId));
     }
 
     private static void checkBatchSize(List<?> items, int limit) {
@@ -168,12 +182,15 @@ public class SyncService {
         }
     }
 
-    private SyncItemResult pushUserPlugin(Long userId, SyncPushRequest.UserPluginItem item) {
+    private SyncItemResult pushUserPlugin(Long userId, SyncPushRequest.UserPluginItem item, PluginStorageBudget budget) {
         validatePluginKey(item.getPluginId(), "pluginId");
         boolean deleted = Boolean.TRUE.equals(item.getDeleted());
         item.setDeleted(deleted);
         if (item.getConfigJson() != null) {
             validatePluginJson(item.getConfigJson());
+        }
+        if (deleted) {
+            item.setConfigJson(null);
         }
         if (item.getPluginVersion() == null || !PLUGIN_VERSION.matcher(item.getPluginVersion()).matches()) {
             throw new BusinessException(ErrorCode.INVALID_PARAM, "pluginVersion 格式无效");
@@ -184,30 +201,48 @@ public class SyncService {
         item.setEnabled(!deleted && (item.getEnabled() == null ? current != null && current.isEnabled() : item.getEnabled()));
         if (current == null) {
             requireCreateVersion(item.getBaseVersion());
-            syncMapper.insertUserPlugin(userId, item);
+            if (deleted) {
+                return pluginIdentity(null, 1, null);
+            }
         } else if (isPreviousVersion(item.getBaseVersion(), current.getSyncVersion(), 1)
                 && item.getPluginVersion().equals(current.getPluginVersion())
                 && item.getSourceId().equals(current.getSourceId()) && item.getEnabled() == current.isEnabled()
                 && deleted == current.isDeleted() && Objects.equals(item.getConfigJson(), current.getConfigJson())) {
             return pluginIdentity(current.getId(), current.getSyncVersion(), null);
+        } else if (!Objects.equals(item.getBaseVersion(), current.getSyncVersion())) {
+            throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+        }
+
+        boolean newRow = current == null;
+        int addedBytes = jsonBytes(item.getConfigJson()) - (newRow ? 0 : jsonBytes(current.getConfigJson()));
+        budget.checkUserPluginWrite(newRow, addedBytes);
+        if (newRow) {
+            syncMapper.insertUserPlugin(userId, item);
         } else {
             requirePluginUpdate(syncMapper.updateUserPlugin(userId, item));
         }
+        budget.wroteUserPlugin(newRow, addedBytes);
         var saved = syncMapper.findUserPlugin(userId, item);
         return pluginIdentity(saved.getId(), saved.getSyncVersion(), null);
     }
 
-    private SyncItemResult pushPluginRecord(Long userId, SyncPushRequest.PluginRecordItem item) {
+    private SyncItemResult pushPluginRecord(Long userId, SyncPushRequest.PluginRecordItem item, PluginStorageBudget budget) {
         validatePluginKey(item.getPluginId(), "pluginId");
         validateRecordKey(item.getRecordKey());
         JournalRules.validateClientId(item.getClientId());
         boolean deleted = Boolean.TRUE.equals(item.getDeleted());
         item.setDeleted(deleted);
         validatePluginJson(item.getPayloadJson());
+        if (deleted) {
+            item.setPayloadJson(RECORD_TOMBSTONE_JSON);
+        }
 
         var current = syncMapper.findPluginRecord(userId, item);
         if (current == null) {
             requireCreateVersion(item.getBaseVersion());
+            if (deleted) {
+                return pluginIdentity(null, 0, item.getClientId());
+            }
         } else if (Objects.equals(item.getClientId(), current.getClientId())
                 && isPreviousVersion(item.getBaseVersion(), current.getVersion(), 0)
                 && deleted == current.isDeleted() && item.getPayloadJson().equals(current.getPayloadJson())) {
@@ -220,13 +255,24 @@ public class SyncService {
                 && syncMapper.countActivePluginRecords(userId, item.getPluginId()) >= MAX_ACTIVE_PLUGIN_RECORDS) {
             throw new BusinessException(ErrorCode.INVALID_PARAM, "每个插件最多保存 200 条记录");
         }
-        if (current == null) {
+        boolean newRow = current == null;
+        if (newRow && syncMapper.countRetainedPluginRecords(userId, item.getPluginId()) >= MAX_RETAINED_RECORDS_PER_PLUGIN) {
+            throw new BusinessException(ErrorCode.INVALID_PARAM, "每个插件最多保留 400 条记录（含已删除记录）");
+        }
+        int addedBytes = jsonBytes(item.getPayloadJson()) - (newRow ? 0 : jsonBytes(current.getPayloadJson()));
+        budget.checkPluginRecordWrite(newRow, addedBytes);
+        if (newRow) {
             syncMapper.insertPluginRecord(userId, item);
         } else {
             requirePluginUpdate(syncMapper.updatePluginRecord(userId, item));
         }
+        budget.wrotePluginRecord(newRow, addedBytes);
         var saved = syncMapper.findPluginRecord(userId, item);
         return pluginIdentity(saved.getId(), saved.getVersion(), saved.getClientId());
+    }
+
+    private static int jsonBytes(String value) {
+        return value == null ? 0 : value.getBytes(StandardCharsets.UTF_8).length;
     }
 
     private static void validatePluginKey(String value, String field) {
@@ -247,7 +293,7 @@ public class SyncService {
     private void validatePluginJson(String value) {
         if (value == null || value.length() > MAX_PLUGIN_JSON_BYTES
                 || !StandardCharsets.UTF_8.newEncoder().canEncode(value)
-                || value.getBytes(StandardCharsets.UTF_8).length > MAX_PLUGIN_JSON_BYTES) {
+                || jsonBytes(value) > MAX_PLUGIN_JSON_BYTES) {
             throw new BusinessException(ErrorCode.INVALID_PARAM, "插件 JSON 必须有效且不超过 16384 UTF-8 字节");
         }
         try {

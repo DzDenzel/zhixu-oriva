@@ -9,6 +9,7 @@ import com.planlock.sync.dto.SyncItemResult;
 import com.planlock.sync.dto.SyncPluginRecordView;
 import com.planlock.sync.dto.SyncUserPluginView;
 import org.apache.ibatis.annotations.Options;
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -23,27 +24,61 @@ import java.util.List;
 @Mapper
 public interface SyncMapper {
 
+    int MAX_RETAINED_USER_PLUGINS = 50;
+    int MAX_RETAINED_PLUGIN_RECORDS = 2_000;
     String USER_PLUGIN_COLUMNS = "id,plugin_id,version AS plugin_version,source_id,enabled,config_json,version_num AS sync_version,deleted,created_at,updated_at";
     String PLUGIN_RECORD_COLUMNS = "id,plugin_id,record_key,payload_json,version_num AS version,deleted,client_id,created_at,updated_at";
 
-    @Select("SELECT " + USER_PLUGIN_COLUMNS + " FROM user_plugins WHERE user_id=#{userId} ORDER BY id")
+    @Select("SELECT " + USER_PLUGIN_COLUMNS + " FROM user_plugins WHERE user_id=#{userId} ORDER BY id LIMIT " + MAX_RETAINED_USER_PLUGINS)
     List<SyncUserPluginView> pullUserPlugins(@Param("userId") Long userId);
 
-    @Select("SELECT " + PLUGIN_RECORD_COLUMNS + " FROM plugin_records WHERE user_id=#{userId} ORDER BY id")
+    @Select("SELECT " + PLUGIN_RECORD_COLUMNS + " FROM plugin_records WHERE user_id=#{userId} ORDER BY id LIMIT " + MAX_RETAINED_PLUGIN_RECORDS)
     List<SyncPluginRecordView> pullPluginRecords(@Param("userId") Long userId);
 
     // Serialize creation and quota changes even when a user's plugin namespace is still empty.
     @Select("SELECT id FROM users WHERE id=#{userId} FOR UPDATE")
     Long lockPluginSyncUser(@Param("userId") Long userId);
 
-    @Select("SELECT " + USER_PLUGIN_COLUMNS + " FROM user_plugins WHERE user_id=#{userId} AND plugin_id=#{p.pluginId} FOR UPDATE")
+    @Select("SELECT id FROM user_plugins WHERE user_id=#{userId} AND deleted=TRUE "
+            + "AND updated_at < CURRENT_TIMESTAMP - INTERVAL 30 DAY ORDER BY updated_at,id LIMIT " + MAX_RETAINED_USER_PLUGINS)
+    List<Long> expiredUserPluginIds(@Param("userId") Long userId);
+
+    @Select("SELECT id FROM plugin_records WHERE user_id=#{userId} AND deleted=TRUE "
+            + "AND updated_at < CURRENT_TIMESTAMP - INTERVAL 30 DAY ORDER BY updated_at,id LIMIT " + MAX_RETAINED_PLUGIN_RECORDS)
+    List<Long> expiredPluginRecordIds(@Param("userId") Long userId);
+
+    String DELETE_EXPIRED_PLUGIN_ROWS = " WHERE user_id=#{userId} AND deleted=TRUE "
+            + "AND updated_at &lt; CURRENT_TIMESTAMP - INTERVAL 30 DAY AND id IN "
+            + "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach></script>";
+
+    @Delete("<script>DELETE FROM user_plugins" + DELETE_EXPIRED_PLUGIN_ROWS)
+    void purgeExpiredUserPlugins(@Param("userId") Long userId, @Param("ids") List<Long> ids);
+
+    @Delete("<script>DELETE FROM plugin_records" + DELETE_EXPIRED_PLUGIN_ROWS)
+    void purgeExpiredPluginRecords(@Param("userId") Long userId, @Param("ids") List<Long> ids);
+
+    record PluginStorageUsage(long rowCount, long payloadBytes) {}
+
+    // The account lock is taken before the transaction's first snapshot read.
+    @Select("SELECT COUNT(*) AS row_count, COALESCE(SUM(OCTET_LENGTH(config_json)),0) AS payload_bytes "
+            + "FROM user_plugins WHERE user_id=#{userId}")
+    PluginStorageUsage userPluginUsage(@Param("userId") Long userId);
+
+    @Select("SELECT COUNT(*) AS row_count, COALESCE(SUM(OCTET_LENGTH(payload_json)),0) AS payload_bytes "
+            + "FROM plugin_records WHERE user_id=#{userId}")
+    PluginStorageUsage pluginRecordUsage(@Param("userId") Long userId);
+
+    @Select("SELECT " + USER_PLUGIN_COLUMNS + " FROM user_plugins WHERE user_id=#{userId} AND plugin_id=#{p.pluginId}")
     SyncUserPluginView findUserPlugin(@Param("userId") Long userId, @Param("p") SyncPushRequest.UserPluginItem item);
 
-    @Select("SELECT " + PLUGIN_RECORD_COLUMNS + " FROM plugin_records WHERE user_id=#{userId} AND plugin_id=#{p.pluginId} AND record_key=#{p.recordKey} FOR UPDATE")
+    @Select("SELECT " + PLUGIN_RECORD_COLUMNS + " FROM plugin_records WHERE user_id=#{userId} AND plugin_id=#{p.pluginId} AND record_key=#{p.recordKey}")
     SyncPluginRecordView findPluginRecord(@Param("userId") Long userId, @Param("p") SyncPushRequest.PluginRecordItem item);
 
-    @Select("SELECT COUNT(*) FROM plugin_records WHERE user_id=#{userId} AND plugin_id=#{pluginId} AND deleted=FALSE FOR UPDATE")
+    @Select("SELECT COUNT(*) FROM plugin_records WHERE user_id=#{userId} AND plugin_id=#{pluginId} AND deleted=FALSE")
     int countActivePluginRecords(@Param("userId") Long userId, @Param("pluginId") String pluginId);
+
+    @Select("SELECT COUNT(*) FROM plugin_records WHERE user_id=#{userId} AND plugin_id=#{pluginId}")
+    int countRetainedPluginRecords(@Param("userId") Long userId, @Param("pluginId") String pluginId);
 
     @Insert("INSERT INTO user_plugins(user_id,plugin_id,version,source_id,enabled,config_json,deleted) "
             + "VALUES(#{userId},#{p.pluginId},#{p.pluginVersion},#{p.sourceId},#{p.enabled},#{p.configJson},#{p.deleted})")

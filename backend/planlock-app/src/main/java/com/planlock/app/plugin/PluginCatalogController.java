@@ -126,6 +126,7 @@ public class PluginCatalogController {
                     String license = optionalText(entry, "license", 200);
                     Path artifact = sourceRoot.resolve(fileName).normalize();
                     if (!artifact.startsWith(sourceRoot) || !Files.isRegularFile(artifact)) continue;
+                    if (fileName.endsWith(".pljs") && !isTrustedSignedPljs(artifact, source, false)) continue;
                     Map<String, Object> item = new LinkedHashMap<>();
                     item.put("id", id);
                     item.put("name", name);
@@ -223,9 +224,25 @@ public class PluginCatalogController {
         Path sourceRoot = pluginDirectory.resolve(source).normalize();
         Path file = sourceRoot.resolve(fileName).normalize();
         if (!file.startsWith(sourceRoot) || !Files.isRegularFile(file)) return ResponseEntity.notFound().build();
+        if (fileName.endsWith(".pljs") && !isTrustedSignedPljs(file, source, true)) return ResponseEntity.notFound().build();
         return ResponseEntity.ok()
                 .contentType(MediaType.APPLICATION_OCTET_STREAM)
                 .body(new FileSystemResource(file));
+    }
+
+    private static boolean isTrustedSignedPljs(Path file, String source, boolean allowBucketSources) {
+        try {
+            var signers = JarSignerVerifier.verify(file);
+            if (!allowBucketSources) {
+                var anchor = PluginTrustAnchors.SOURCES.get(source);
+                return anchor != null && signers.stream().anyMatch(anchor::trusts);
+            }
+            return PluginTrustAnchors.SOURCES.values().stream()
+                    .filter(anchor -> anchor.bucket().equals(source))
+                    .anyMatch(anchor -> signers.stream().anyMatch(anchor::trusts));
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private static String sha256(Path file) {

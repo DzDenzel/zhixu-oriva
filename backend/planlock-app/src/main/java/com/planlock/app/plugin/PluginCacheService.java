@@ -21,7 +21,10 @@ import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.cert.CertificateEncodingException;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.jar.JarFile;
@@ -59,7 +62,10 @@ public class PluginCacheService {
     }
 
     public record Request(String sourceId, String pluginId, String catalogUrl) {}
-    public record Result(String sourceId, String pluginId, String version, String sha256, boolean cached, String downloadUrl) {}
+    public record Result(String sourceId, String pluginId, String version, String sha256, boolean cached,
+                         String downloadUrl, Integer contractVersion, String entryPoint,
+                         List<String> requiredCapabilities) {}
+    private record ValidatedManifest(int contractVersion, String entryPoint, List<String> requiredCapabilities) {}
 
     @FunctionalInterface
     interface Download {
@@ -147,11 +153,12 @@ public class PluginCacheService {
             if (JarSignerVerifier.verify(temporary).stream().noneMatch(source::trusts)) {
                 throw new SecurityException("Package signer is not trusted for this source");
             }
-            validateManifest(temporary, request, version, source.bucket());
+            var validated = validateManifest(temporary, entry, request, version, source.bucket());
             String cacheName = sha256 + "-" + fileName;
             Files.move(temporary, bucket.resolve(cacheName), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             return new Result(request.sourceId(), request.pluginId(), version, sha256, true,
-                    "/api/v1/plugins/artifacts/" + source.bucket() + "/" + cacheName);
+                    "/api/v1/plugins/artifacts/" + source.bucket() + "/" + cacheName,
+                    validated.contractVersion(), validated.entryPoint(), validated.requiredCapabilities());
         } finally {
             Files.deleteIfExists(temporary);
         }
@@ -187,7 +194,8 @@ public class PluginCacheService {
         return artifact;
     }
 
-    private void validateManifest(Path file, Request request, String version, String bucket) throws IOException {
+    private ValidatedManifest validateManifest(Path file, JsonNode entry, Request request, String version, String bucket)
+            throws IOException {
         try (JarFile jar = new JarFile(file.toFile(), true);
              var input = jar.getInputStream(jar.getJarEntry("plugin.json"))) {
             if (jar.getJarEntry("plugin.json").getSize() > MAX_CATALOG_BYTES) {
@@ -202,6 +210,44 @@ public class PluginCacheService {
                     || !"js".equals(text(manifest, "type"))) {
                 throw new SecurityException("Signed manifest does not match catalog entry");
             }
+            int contractVersion = manifest.path("contractVersion").asInt(-1);
+            String entryPoint = text(manifest, "entryPoint");
+            JsonNode capsNode = manifest.get("requiredCapabilities");
+            if ((contractVersion != 2 && contractVersion != 3) || entryPoint == null || entryPoint.isBlank()
+                    || capsNode == null || !capsNode.isArray()) {
+                throw new SecurityException("Signed manifest missing contract metadata");
+            }
+            List<String> manifestCaps = new ArrayList<>();
+            for (JsonNode cap : capsNode) {
+                if (!cap.isTextual() || cap.textValue().isBlank()) {
+                    throw new SecurityException("Invalid manifest capability");
+                }
+                manifestCaps.add(cap.textValue());
+            }
+            if (entry.has("contractVersion") && (!entry.get("contractVersion").isIntegralNumber()
+                    || entry.get("contractVersion").asInt() != contractVersion)) {
+                throw new SecurityException("Signed contractVersion does not match catalog");
+            }
+            if (entry.has("entryPoint") && !Objects.equals(entryPoint, text(entry, "entryPoint"))) {
+                throw new SecurityException("Signed entryPoint does not match catalog");
+            }
+            if (entry.has("requiredCapabilities")) {
+                JsonNode declared = entry.get("requiredCapabilities");
+                if (declared == null || !declared.isArray()) {
+                    throw new SecurityException("Invalid catalog capabilities");
+                }
+                var allowed = new HashSet<String>();
+                for (JsonNode item : declared) {
+                    if (!item.isTextual() || item.textValue().isBlank()) {
+                        throw new SecurityException("Invalid catalog capability");
+                    }
+                    allowed.add(item.textValue());
+                }
+                if (!allowed.containsAll(manifestCaps)) {
+                    throw new SecurityException("Signed manifest requests capabilities omitted by catalog");
+                }
+            }
+            return new ValidatedManifest(contractVersion, entryPoint, List.copyOf(manifestCaps));
         }
     }
 
