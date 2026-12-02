@@ -181,6 +181,10 @@ public final class ApiPathMatcher {
     }
 
     private static boolean matchesPublicPattern(String cleanPath) {
+        // The cache writer stays authenticated even though catalog and artifact reads are public.
+        if (WebConfig.PLUGIN_CACHE_SYNC_PATH.equals(cleanPath)) {
+            return false;
+        }
         for (String publicPattern : WebConfig.PUBLIC_API_PATTERNS) {
             if (publicPattern.endsWith("/*")) {
                 // 严格对齐 Spring MVC {fileName:.+}：仅匹配单个非空末段，绝不豁免空末段 "/" 或多级路径

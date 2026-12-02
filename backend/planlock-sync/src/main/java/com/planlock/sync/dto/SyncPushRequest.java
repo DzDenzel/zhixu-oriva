@@ -17,6 +17,38 @@ import java.util.List;
 @Data
 public class SyncPushRequest {
 
+    public static final int MAX_USER_PLUGINS = 100;
+    public static final int MAX_PLUGIN_RECORDS = 500;
+
+    @BoundedList(max = MAX_USER_PLUGINS)
+    @JsonDeserialize(using = BoundedListDeserializer.class)
+    private List<UserPluginItem> userPlugins;
+
+    @BoundedList(max = MAX_PLUGIN_RECORDS)
+    @JsonDeserialize(using = BoundedListDeserializer.class)
+    private List<PluginRecordItem> pluginRecords;
+
+    @Data
+    public static class UserPluginItem {
+        private String pluginId;
+        private String pluginVersion;
+        private String sourceId;
+        private Boolean enabled;
+        private String configJson;
+        private Long baseVersion;
+        private Boolean deleted;
+    }
+
+    @Data
+    public static class PluginRecordItem {
+        private String pluginId;
+        private String recordKey;
+        private String payloadJson;
+        private Long baseVersion;
+        private Boolean deleted;
+        private String clientId;
+    }
+
     @BoundedList(max = 500)
     @JsonDeserialize(using = BoundedListDeserializer.class)
     private List<PlanItem> plans;

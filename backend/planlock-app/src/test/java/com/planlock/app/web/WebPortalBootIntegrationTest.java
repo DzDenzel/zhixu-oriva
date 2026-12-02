@@ -208,7 +208,8 @@ class WebPortalBootIntegrationTest {
         }
 
         // R1a: Unauthenticated JSON body requests to non-v1 or plugin unknown routes return JSON 1001 + no-store + nosniff.
-        for (String path : List.of("/api/v1/not-exists", "/api/unknown", "/api/v1/plugins/unknown")) {
+        for (String path : List.of("/api/v1/not-exists", "/api/unknown", "/api/v1/plugins/unknown",
+                "/api/v1/plugins/cache/sync", "/api/v1/plugins/cache/unknown")) {
             mvc.perform(post(path)
                             .contentType(MediaType.APPLICATION_JSON)
                             .header("Accept", "text/html")

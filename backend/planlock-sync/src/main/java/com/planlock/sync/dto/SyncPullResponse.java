@@ -23,4 +23,6 @@ public class SyncPullResponse {
     private Map<String, Integer> recordCounts;
     private List<SyncPlanTypeView> planTypes;
     private List<SyncJournalView> journals;
+    private List<SyncUserPluginView> userPlugins;
+    private List<SyncPluginRecordView> pluginRecords;
 }

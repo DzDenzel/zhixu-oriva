@@ -26,7 +26,20 @@ public class WebPortalController {
     static final String DEFAULT_WEB_INDEX_LOCATION = "web/index.html";
     static final String STRICT_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; "
             + "img-src 'self' data:; connect-src 'self'; font-src 'self'; form-action 'self'; "
-            + "base-uri 'none'; frame-ancestors 'none'";
+            + "base-uri 'none'; frame-src 'self'; frame-ancestors 'none'";
+    static final String SANDBOX_CSP = "default-src 'none'; script-src 'self' blob:; worker-src blob:; "
+            + "connect-src 'none'; frame-ancestors 'self'; form-action 'none'; base-uri 'none'";
+    private static final byte[] FALLBACK_SANDBOX_HTML = """
+            <!doctype html>
+            <html lang="zh-CN">
+            <head>
+              <meta charset="utf-8">
+              <title>插件沙箱</title>
+              <script src="/web-assets/plugin-sandbox.js" defer></script>
+            </head>
+            <body></body>
+            </html>
+            """.getBytes(StandardCharsets.UTF_8);
     private static final MediaType TEXT_HTML_UTF8 = new MediaType("text", "html", StandardCharsets.UTF_8);
     private static final byte[] FALLBACK_PLACEHOLDER_HTML = (
             "<!doctype html>\n"
@@ -61,6 +74,7 @@ public class WebPortalController {
             "/rhythm",
             "/devices",
             "/plugins",
+            "/extension",
             "/login"
     }, produces = MediaType.TEXT_HTML_VALUE)
     public ResponseEntity<Resource> portal() {
@@ -96,6 +110,20 @@ public class WebPortalController {
                 .header("Referrer-Policy", "no-referrer")
                 .header("X-Frame-Options", "DENY")
                 .header("Content-Security-Policy", STRICT_CSP)
+                .contentType(TEXT_HTML_UTF8)
+                .body(body);
+    }
+
+    @GetMapping(value = "/plugin-sandbox.html", produces = MediaType.TEXT_HTML_VALUE)
+    public ResponseEntity<Resource> pluginSandbox() {
+        ClassPathResource sandbox = new ClassPathResource("web/plugin-sandbox.html");
+        Resource body = sandbox.exists() && sandbox.isReadable()
+                ? sandbox : new ByteArrayResource(FALLBACK_SANDBOX_HTML);
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Referrer-Policy", "no-referrer")
+                .header("Content-Security-Policy", SANDBOX_CSP)
                 .contentType(TEXT_HTML_UTF8)
                 .body(body);
     }

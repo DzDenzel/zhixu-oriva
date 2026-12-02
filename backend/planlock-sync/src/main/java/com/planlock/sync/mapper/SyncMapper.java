@@ -6,6 +6,8 @@ import com.planlock.sync.dto.SyncPushRequest;
 import com.planlock.sync.dto.SyncStrategyView;
 import com.planlock.sync.dto.SyncScheduleView;
 import com.planlock.sync.dto.SyncItemResult;
+import com.planlock.sync.dto.SyncPluginRecordView;
+import com.planlock.sync.dto.SyncUserPluginView;
 import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
@@ -20,6 +22,45 @@ import java.util.List;
  */
 @Mapper
 public interface SyncMapper {
+
+    String USER_PLUGIN_COLUMNS = "id,plugin_id,version AS plugin_version,source_id,enabled,config_json,version_num AS sync_version,deleted,created_at,updated_at";
+    String PLUGIN_RECORD_COLUMNS = "id,plugin_id,record_key,payload_json,version_num AS version,deleted,client_id,created_at,updated_at";
+
+    @Select("SELECT " + USER_PLUGIN_COLUMNS + " FROM user_plugins WHERE user_id=#{userId} ORDER BY id")
+    List<SyncUserPluginView> pullUserPlugins(@Param("userId") Long userId);
+
+    @Select("SELECT " + PLUGIN_RECORD_COLUMNS + " FROM plugin_records WHERE user_id=#{userId} ORDER BY id")
+    List<SyncPluginRecordView> pullPluginRecords(@Param("userId") Long userId);
+
+    // Serialize creation and quota changes even when a user's plugin namespace is still empty.
+    @Select("SELECT id FROM users WHERE id=#{userId} FOR UPDATE")
+    Long lockPluginSyncUser(@Param("userId") Long userId);
+
+    @Select("SELECT " + USER_PLUGIN_COLUMNS + " FROM user_plugins WHERE user_id=#{userId} AND plugin_id=#{p.pluginId} FOR UPDATE")
+    SyncUserPluginView findUserPlugin(@Param("userId") Long userId, @Param("p") SyncPushRequest.UserPluginItem item);
+
+    @Select("SELECT " + PLUGIN_RECORD_COLUMNS + " FROM plugin_records WHERE user_id=#{userId} AND plugin_id=#{p.pluginId} AND record_key=#{p.recordKey} FOR UPDATE")
+    SyncPluginRecordView findPluginRecord(@Param("userId") Long userId, @Param("p") SyncPushRequest.PluginRecordItem item);
+
+    @Select("SELECT COUNT(*) FROM plugin_records WHERE user_id=#{userId} AND plugin_id=#{pluginId} AND deleted=FALSE FOR UPDATE")
+    int countActivePluginRecords(@Param("userId") Long userId, @Param("pluginId") String pluginId);
+
+    @Insert("INSERT INTO user_plugins(user_id,plugin_id,version,source_id,enabled,config_json,deleted) "
+            + "VALUES(#{userId},#{p.pluginId},#{p.pluginVersion},#{p.sourceId},#{p.enabled},#{p.configJson},#{p.deleted})")
+    int insertUserPlugin(@Param("userId") Long userId, @Param("p") SyncPushRequest.UserPluginItem item);
+
+    @Update("UPDATE user_plugins SET version=#{p.pluginVersion},source_id=#{p.sourceId},enabled=#{p.enabled},config_json=#{p.configJson}, "
+            + "deleted=#{p.deleted},version_num=version_num+1 "
+            + "WHERE user_id=#{userId} AND plugin_id=#{p.pluginId} AND version_num=#{p.baseVersion}")
+    int updateUserPlugin(@Param("userId") Long userId, @Param("p") SyncPushRequest.UserPluginItem item);
+
+    @Insert("INSERT INTO plugin_records(user_id,plugin_id,record_key,payload_json,deleted,client_id) "
+            + "VALUES(#{userId},#{p.pluginId},#{p.recordKey},#{p.payloadJson},#{p.deleted},#{p.clientId})")
+    int insertPluginRecord(@Param("userId") Long userId, @Param("p") SyncPushRequest.PluginRecordItem item);
+
+    @Update("UPDATE plugin_records SET payload_json=#{p.payloadJson},deleted=#{p.deleted},client_id=#{p.clientId},version_num=version_num+1 "
+            + "WHERE user_id=#{userId} AND plugin_id=#{p.pluginId} AND record_key=#{p.recordKey} AND version_num=#{p.baseVersion}")
+    int updatePluginRecord(@Param("userId") Long userId, @Param("p") SyncPushRequest.PluginRecordItem item);
 
     @Select("SELECT type_key,user_id,name,color,version,deleted FROM plan_types WHERE user_id=#{userId} ORDER BY type_key")
     List<com.planlock.sync.dto.SyncPlanTypeView> pullPlanTypes(@Param("userId") Long userId);
