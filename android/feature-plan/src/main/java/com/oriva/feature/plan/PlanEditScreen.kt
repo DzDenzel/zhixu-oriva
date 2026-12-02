@@ -449,15 +449,16 @@ fun PlanEditScreen(planId: Long?, initialTitle: String? = null, onDone: () -> Un
             }
             editorContributions.forEach { bound ->
                 val form = bound.contribution as? PluginContribution.FormSection
-                if (form != null) androidx.compose.runtime.key("plugin:${bound.pluginId}:${form.id}") {
-                    val installDefaults = remember(bound.pluginId, configRevision) {
-                        val rawConfig = com.oriva.plugin.PluginPlatform.get(context).snapshot().installed
-                            .firstOrNull { it.manifest.id == bound.pluginId }?.configJson
+                val artifact = bound.artifactIdentity
+                if (form != null && artifact != null) androidx.compose.runtime.key(artifact, form.id) {
+                    val platform = com.oriva.plugin.PluginPlatform.get(context)
+                    val installDefaults = remember(artifact, configRevision) {
+                        val rawConfig = platform.readInstallConfig(editorScope, artifact)
                         com.oriva.plugin.parseInstallConfigDefaults(rawConfig)
                     }
                     val values = remember(configRevision, draftPlanId, form, authState.dataScope, installDefaults) {
                         if (authState.dataScope == editorScope) {
-                            configuration.values(editorScope, draftPlanId, bound.pluginId, form.fields, defaults = installDefaults)
+                            configuration.values(editorScope, draftPlanId, artifact, form.fields, defaults = installDefaults)
                         } else emptyMap()
                     }
                     PluginFormContent(form, values, pluginBusy) { field, value ->
@@ -467,10 +468,11 @@ fun PlanEditScreen(planId: Long?, initialTitle: String? = null, onDone: () -> Un
                             val message = try {
                                 check(editorScope == store.currentScope()) { "账号已变化，请重新打开编辑页" }
                                 val result = PluginRuntimeRegistry.dispatchAction(bound.pluginId,
-                                    PluginActionEvent(configuration.canonicalPlanId(editorScope, draftPlanId), field.onEvent, fieldId = field.id, value = value))
+                                    PluginActionEvent(configuration.canonicalPlanId(editorScope, draftPlanId), field.onEvent, fieldId = field.id, value = value),
+                                    expectedArtifact = artifact)
                                 if (result.status == PluginActionStatus.EXECUTED) {
                                     check(editorScope == store.currentScope()) { "账号已变化，请重新打开编辑页" }
-                                    configuration.save(editorScope, draftPlanId, bound.pluginId, field, value)
+                                    configuration.save(editorScope, draftPlanId, artifact, field, value)
                                     configRevision++
                                 }
                                 result.message ?: if (result.status == PluginActionStatus.EXECUTED) "配置已保存" else "配置未保存，请重试"

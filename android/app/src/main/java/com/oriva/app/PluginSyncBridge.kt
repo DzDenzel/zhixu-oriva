@@ -8,6 +8,7 @@ import com.oriva.app.record.entity.UserPluginEntity
 import com.oriva.app.sync.AppSync
 import com.oriva.plugin.CustomPluginSource
 import com.oriva.plugin.PluginAccountState
+import com.oriva.plugin.PluginArtifactIdentity
 import com.oriva.plugin.PluginCatalogClient
 import com.oriva.plugin.PluginCatalogDocument
 import com.oriva.plugin.PluginCatalogEntry
@@ -25,37 +26,42 @@ import kotlinx.coroutines.runBlocking
 /**
  * 宿主存储桥接实现：严格绑定当前运行插件 pluginId 与账号 dataScope，写入 Room 并触发增量同步。
  */
-class RoomPluginStorageProvider(context: Context, private val boundScope: String? = null) : PluginStorageProvider {
+class RoomPluginStorageProvider(
+    context: Context,
+    private val boundScope: String,
+    private val artifact: PluginArtifactIdentity,
+    private val isCurrent: () -> Boolean,
+) : PluginStorageProvider {
     private val appContext = context.applicationContext
     private val records = RecordStore(appContext)
     private val sync by lazy { AppSync.get(appContext) }
 
-    private fun scopedStore(): RecordStore {
+    private fun scopedStore(pluginId: String): RecordStore {
         val current = records.currentScope()
-        check(boundScope == null || boundScope == current) { "Plugin account changed" }
-        return records.forScope(boundScope ?: current)
+        check(boundScope == current && artifact.pluginId == pluginId && isCurrent()) { "Plugin account or artifact changed" }
+        return records.forScope(boundScope)
     }
 
     override fun get(pluginId: String, key: String): String? = runBlocking {
-        scopedStore().getPluginRecord(pluginId, key)
+        scopedStore(pluginId).getPluginRecord(artifact.dataNamespace, key).also { check(isCurrent()) }
     }
 
     override fun set(pluginId: String, key: String, valueJson: String) = runBlocking {
         sync.withLocalMutation {
-            scopedStore().setPluginRecord(pluginId, key, valueJson)
+            scopedStore(pluginId).setPluginRecord(artifact.dataNamespace, key, valueJson)
             sync.localChangesCommitted()
         }
     }
 
     override fun remove(pluginId: String, key: String) = runBlocking {
         sync.withLocalMutation {
-            scopedStore().removePluginRecord(pluginId, key)
+            scopedStore(pluginId).removePluginRecord(artifact.dataNamespace, key)
             sync.localChangesCommitted()
         }
     }
 
     override fun list(pluginId: String, prefix: String?): List<Pair<String, String>> = runBlocking {
-        scopedStore().listPluginRecords(pluginId, prefix)
+        scopedStore(pluginId).listPluginRecords(artifact.dataNamespace, prefix).also { check(isCurrent()) }
     }
 }
 
@@ -68,10 +74,11 @@ internal data class ReconciledPluginState(
     val sourceId: String,
     val version: String,
     val healthy: Boolean = true,
+    val signerSha256: String? = null,
 )
 
 internal fun UserPluginEntity.toPluginAccountState() =
-    PluginAccountState(sourceId, pluginVersion, enabled, configJson, deleted = deleted)
+    PluginAccountState(sourceId, pluginVersion, enabled, configJson, deleted = deleted, signerSha256 = signerSha256)
 
 private fun UserPluginEntity.matches(manifest: PluginManifest): Boolean =
     pluginId == manifest.id && sourceId == manifest.sourceId && pluginVersion == manifest.version
@@ -104,6 +111,7 @@ internal object PluginSyncBridge {
                         sourceId = record.manifest.sourceId,
                         version = record.manifest.version,
                         healthy = platform.isArtifactHealthy(record),
+                        signerSha256 = record.signerFingerprint,
                     )
                 }
             },
@@ -122,6 +130,7 @@ internal object PluginSyncBridge {
                     enableAfterInstall = enable,
                     configJson = configJson,
                     expectedIntentEpoch = capturedEpochs.getValue(id),
+                    expectedSignerSha256 = projection.getValue(id).signerSha256,
                     commitIfCurrent = { write -> commit(id, write) },
                 )
             },
@@ -170,9 +179,16 @@ internal object PluginSyncBridge {
                 if (current != null && fresh()) onUninstall(remote.pluginId)
                 return@forEach
             }
+            if (remote.signerSha256 == null) {
+                val message = "扩展签名尚未授权，请从可信来源重新安装"
+                failures[remote.pluginId] = message
+                if (fresh()) onInstallFailed(remote.pluginId, message)
+                return@forEach
+            }
             val needsInstallOrRepair = current == null ||
                 current.sourceId != remote.sourceId ||
                 current.version != remote.pluginVersion ||
+                current.signerSha256 != remote.signerSha256 ||
                 !current.healthy
             if (needsInstallOrRepair) {
                 val candidates = resolveCandidates(remote)
@@ -192,7 +208,8 @@ internal object PluginSyncBridge {
                         if (err is CancellationException) throw err
                         PluginInstallResult.Failed(err.message ?: "插件安装失败")
                     }
-                    if (result is PluginInstallResult.Installed) {
+                    if (result is PluginInstallResult.Installed &&
+                        remote.matches(result.manifest) && result.signerFingerprint == remote.signerSha256) {
                         installedOk = true
                         break
                     } else if (result is PluginInstallResult.Failed) {
@@ -221,8 +238,11 @@ internal object PluginSyncBridge {
         catalogClient: PluginCatalogClient,
     ): List<ResolvedPluginCatalogCandidate> {
         val candidates = mutableListOf<ResolvedPluginCatalogCandidate>()
+        val custom = customSources.firstOrNull { !safeMode && it.id == remote.sourceId && it.trustedFingerprints.isNotEmpty() }
         fun addMatching(doc: PluginCatalogDocument?, custom: CustomPluginSource? = null) {
             if (doc == null || doc.sourceId != remote.sourceId) return
+            val signers = custom?.trustedFingerprints ?: PluginTrustAnchors.fingerprintsBySource[doc.sourceId].orEmpty()
+            if (remote.signerSha256 !in signers) return
             doc.plugins.filter { it.id == remote.pluginId && it.version == remote.pluginVersion }
                 .forEach { item -> candidates += ResolvedPluginCatalogCandidate(item.toEntry(doc), custom) }
         }
@@ -230,9 +250,10 @@ internal object PluginSyncBridge {
         if (connection != null) {
             val sourcePath = if (remote.sourceId == "official") "official" else "third-party"
             val doc = runCatching {
-                catalogClient.fetch(connection.catalogUrl(sourcePath), lanAllowed = connection.lanAllowed)
+                val fetched = catalogClient.fetch(connection.catalogUrl(sourcePath), lanAllowed = connection.lanAllowed)
+                if (custom == null) fetched else PluginSourcePolicy.validateCatalogForCustomSource(custom, fetched)
             }.onFailure { if (it is CancellationException) throw it }.getOrNull()
-            addMatching(doc)
+            addMatching(doc, custom)
         }
 
         when (remote.sourceId) {
@@ -258,17 +279,12 @@ internal object PluginSyncBridge {
                 }.onFailure { if (it is CancellationException) throw it }.getOrNull()
                 addMatching(doc)
             }
-            else -> if (!safeMode) {
-                val custom = customSources.firstOrNull {
-                    it.id == remote.sourceId && it.trustedFingerprints.isNotEmpty()
-                }
-                if (custom != null) {
-                    val doc = runCatching {
-                        val fetched = catalogClient.fetch(custom.catalogUrl, lanAllowed = custom.lanAllowed)
-                        PluginSourcePolicy.validateCatalogForCustomSource(custom, fetched)
-                    }.onFailure { if (it is CancellationException) throw it }.getOrNull()
-                    addMatching(doc, custom)
-                }
+            else -> if (custom != null) {
+                val doc = runCatching {
+                    val fetched = catalogClient.fetch(custom.catalogUrl, lanAllowed = custom.lanAllowed)
+                    PluginSourcePolicy.validateCatalogForCustomSource(custom, fetched)
+                }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                addMatching(doc, custom)
             }
         }
 

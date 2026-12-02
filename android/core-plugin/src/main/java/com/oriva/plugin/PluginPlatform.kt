@@ -121,10 +121,15 @@ class PluginPlatform private constructor(context: Context) {
             }
         }
 
-    fun readInstallConfig(scope: String, manifest: PluginManifest): String? = stateStore.configForScope(scope, manifest)
+    fun readInstallConfig(scope: String, identity: PluginArtifactIdentity): String? =
+        if (isSignerTrusted(identity)) stateStore.configForScope(scope, identity) else null
 
-    fun hasMatchingArtifact(scope: String, manifest: PluginManifest): Boolean =
-        stateStore.hasMatchingArtifact(scope, manifest)
+    fun hasMatchingArtifact(scope: String, identity: PluginArtifactIdentity): Boolean =
+        isSignerTrusted(identity) && stateStore.hasMatchingArtifact(scope, identity)
+
+    private fun isSignerTrusted(identity: PluginArtifactIdentity): Boolean =
+        identity.signerSha256 in (PluginTrustAnchors.fingerprintsBySource[identity.sourceId]
+            ?: sourceStore.find(identity.sourceId)?.trustedFingerprints.orEmpty())
 
     fun updateAccountState(id: String, state: PluginAccountState, expectedIntentEpoch: Long) =
         synchronized(reloadLock) {
@@ -182,9 +187,21 @@ class PluginPlatform private constructor(context: Context) {
         expectedScope: String? = null,
         commitIfCurrent: suspend (() -> Unit) -> Unit = { it() },
         onInstalled: (InstalledPluginRecord) -> Unit = {},
+        expectedSignerSha256: String? = null,
     ): PluginInstallResult {
         val pluginId = entry.manifest.id
+        val sourceId = entry.manifest.sourceId
         val localInstall = expectedIntentEpoch == null
+        val account = stateStore.accountState(pluginId)
+        if (account != null && account.sourceId != sourceId) {
+            return PluginInstallResult.Failed("请先卸载已授权的扩展，再从新来源安装")
+        }
+        val pinnedSigner = account?.signerSha256 ?: expectedSignerSha256
+            ?: PluginTrustAnchors.fingerprintsBySource[sourceId]?.singleOrNull()
+        if ((expectedSignerSha256 != null && pinnedSigner != expectedSignerSha256) ||
+            (pinnedSigner == null && (!localInstall || configJson != null))) {
+            return PluginInstallResult.Failed("扩展签名未获当前账号授权")
+        }
         val (epoch, switchEpoch) = synchronized(reloadLock) {
             val epoch = expectedIntentEpoch ?: bumpIntentEpoch(pluginId).also { activeLocalInstalls[pluginId] = it }
             epoch to globalSwitchEpoch
@@ -197,12 +214,16 @@ class PluginPlatform private constructor(context: Context) {
         val effectiveSafeMode = stateStore.snapshot().safeMode &&
             (customSource != null || entry.manifest.sourceId !in PluginTrustAnchors.fingerprintsBySource)
         try {
-            return installer.installWithCommit(entry, effectiveSafeMode, customSource) { persist ->
+            return installer.installWithCommit(entry, effectiveSafeMode, customSource, pinnedSigner) { verified, persist ->
                 var outcome: PluginInstallResult = stale
                 commitIfCurrent {
                     synchronized(reloadLock) {
                         val current = if (localInstall) intentEpoch(pluginId) == epoch else canReconcile(pluginId, epoch)
-                        if (current && matchesScope(expectedScope)) {
+                        val verifiedIdentity = PluginArtifactIdentity(pluginId, sourceId, verified.manifest.version, verified.signerFingerprint)
+                        val stillAuthorized = stateStore.accountState(pluginId)?.let {
+                            it.sourceId == sourceId && (it.signerSha256 == null || it.signerSha256 == verifiedIdentity.signerSha256)
+                        } ?: (localInstall || sourceId in PluginTrustAnchors.fingerprintsBySource)
+                        if (current && matchesScope(expectedScope) && stillAuthorized && isSignerTrusted(verifiedIdentity)) {
                             val result = persist()
                             val record = InstalledPluginRecord(
                                 manifest = result.manifest,
@@ -233,17 +254,19 @@ class PluginPlatform private constructor(context: Context) {
     }
 
     fun setPluginEnabled(
-        id: String,
+        identity: PluginArtifactIdentity,
         enabled: Boolean,
         updateGlobalEnabled: Boolean = false,
         expectedIntentEpoch: Long? = null,
         expectedScope: String? = null,
         onCommitted: () -> Unit = {},
     ): Boolean = synchronized(reloadLock) {
-        if (!matchesScope(expectedScope)) return@synchronized false
+        val id = identity.pluginId
+        if (!matchesScope(expectedScope) || !isSignerTrusted(identity)) return@synchronized false
+        if (stateStore.record(id)?.identity != identity) return@synchronized false
         if (expectedIntentEpoch == null) bumpIntentEpoch(id)
         if (expectedIntentEpoch != null && !canReconcile(id, expectedIntentEpoch)) return@synchronized false
-        if (!stateStore.setEnabled(id, enabled)) return@synchronized false
+        if (!stateStore.setEnabled(identity, enabled)) return@synchronized false
         if (enabled && updateGlobalEnabled) {
             globalSwitchEpoch++
             stateStore.setGlobalEnabled(true)
@@ -254,14 +277,14 @@ class PluginPlatform private constructor(context: Context) {
     }
 
     fun setPluginConfigJson(
-        manifest: PluginManifest,
+        identity: PluginArtifactIdentity,
         configJson: String?,
         expectedScope: String? = null,
         onCommitted: () -> Unit = {},
     ): Boolean = synchronized(reloadLock) {
         val scope = expectedScope ?: stateStore.snapshot().activeScope ?: return@synchronized false
-        if (!stateStore.hasMatchingArtifact(scope, manifest)) return@synchronized false
-        val id = manifest.id
+        if (!hasMatchingArtifact(scope, identity)) return@synchronized false
+        val id = identity.pluginId
         bumpIntentEpoch(id)
         stateStore.setConfigJson(id, configJson).also { changed -> if (changed) { onCommitted(); reload() } }
     }
@@ -285,7 +308,8 @@ class PluginPlatform private constructor(context: Context) {
         if (!artifact.isFile || artifact.length() <= 0L) return false
         return runCatching {
             val verified = verifier.verify(artifact, record.manifest.sourceId)
-            verified.manifest == record.manifest && verified.sha256.equals(record.sha256, ignoreCase = true)
+            verified.manifest == record.manifest && verified.signerFingerprint == record.signerFingerprint &&
+                verified.sha256.equals(record.sha256, ignoreCase = true)
         }.getOrDefault(false)
     }
 

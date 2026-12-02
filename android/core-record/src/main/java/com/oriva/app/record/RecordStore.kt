@@ -1207,15 +1207,23 @@ class RecordStore(private val database: OrivaDatabase, private val historyScope:
         configJson: String? = null,
         deleted: Boolean = false,
         preserveConfigWhenNull: Boolean = true,
+        signerSha256: String? = null,
     ) = scopedTransaction {
         require(pluginId.isNotBlank() && pluginId.length <= 128) { "插件标识无效" }
         require(pluginVersion.isNotBlank() && pluginVersion.length <= 64) { "插件版本无效" }
         require(sourceId.isNotBlank() && sourceId.length <= 64) { "插件来源无效" }
         val existing = userPluginDao.byPluginId(pluginId)
+        val signer = signerSha256 ?: existing?.takeIf { it.sourceId == sourceId }?.signerSha256
+            ?: legacyBuiltInPluginSigners[sourceId]
+        require(signer == null || signer.matches(Regex("(?:[0-9A-F]{2}:){31}[0-9A-F]{2}")))
+        if (!deleted && existing != null && !existing.deleted && existing.sourceId == sourceId &&
+            existing.signerSha256 != null) {
+            check(signer == existing.signerSha256) { "Existing plugin signer authorization cannot be replaced" }
+        }
         val effectiveConfigJson = when {
             configJson != null -> configJson
             preserveConfigWhenNull -> existing?.takeIf {
-                !it.deleted && it.sourceId == sourceId && it.pluginVersion == pluginVersion
+                !it.deleted && it.sourceId == sourceId && it.pluginVersion == pluginVersion && it.signerSha256 == signer
             }?.configJson
             else -> null
         }
@@ -1241,6 +1249,7 @@ class RecordStore(private val database: OrivaDatabase, private val historyScope:
                     updatedAt = existing?.updatedAt,
                     synced = synced,
                     scope = dataScope(),
+                    signerSha256 = signer,
                 )
             )
         )
@@ -1343,6 +1352,8 @@ class RecordStore(private val database: OrivaDatabase, private val historyScope:
                                 updatedAt = row.updatedAt,
                                 synced = true,
                                 scope = dataScope(),
+                                signerSha256 = old?.takeIf { it.sourceId == row.sourceId }?.signerSha256
+                                    ?: legacyBuiltInPluginSigners[row.sourceId],
                             )
                         )
                     )

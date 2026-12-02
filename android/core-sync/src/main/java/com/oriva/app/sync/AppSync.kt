@@ -198,14 +198,30 @@ class AppSync private constructor(context: Context) {
         }
     }
 
-    suspend fun userPluginConfigJson(
-        pluginId: String,
-        sourceId: String,
-        pluginVersion: String,
+    data class UserPluginInstallAuthorization(
+        val sourceId: String,
+        val version: String,
+        val signerSha256: String?,
+        val configJson: String?,
+    )
+
+    suspend fun userPluginInstallAuthorization(pluginId: String, identity: UserPluginWriteIdentity): UserPluginInstallAuthorization? =
+        userPlugin(pluginId, identity).installAuthorization()
+
+    suspend fun withUserPluginInstallAuthorization(
         identity: UserPluginWriteIdentity,
-    ): String? = userPlugin(pluginId, identity)
-        ?.takeIf { !it.deleted && it.sourceId == sourceId && it.pluginVersion == pluginVersion }
-        ?.configJson
+        pluginId: String,
+        expected: UserPluginInstallAuthorization?,
+        commit: () -> Unit,
+    ) = localIdentityLock.withLock {
+        checkPluginWriteIdentity(identity)
+        if (records.forScope(identity.scope).userPlugin(pluginId).installAuthorization() == expected) commit()
+    }
+
+    private fun UserPluginEntity?.installAuthorization(): UserPluginInstallAuthorization? =
+        this?.takeUnless { it.deleted }?.let {
+            UserPluginInstallAuthorization(it.sourceId, it.pluginVersion, it.signerSha256, it.configJson)
+        }
 
     @ConsistentCopyVisibility
     data class UserPluginWriteIdentity internal constructor(
@@ -225,6 +241,7 @@ class AppSync private constructor(context: Context) {
         val configJson: String?,
         val deleted: Boolean,
         val preserveConfigWhenNull: Boolean,
+        val signerSha256: String?,
     )
 
     // Guarded by localIdentityLock. Keep failed intents out of projection until a retry succeeds.
@@ -250,8 +267,9 @@ class AppSync private constructor(context: Context) {
         deleted: Boolean = false,
         preserveConfigWhenNull: Boolean = true,
         identity: UserPluginWriteIdentity = captureUserPluginWriteIdentity(),
+        signerSha256: String? = null,
     ): Deferred<Unit> {
-        val request = UserPluginWrite(pluginId, pluginVersion, sourceId, enabled, configJson, deleted, preserveConfigWhenNull)
+        val request = UserPluginWrite(pluginId, pluginVersion, sourceId, enabled, configJson, deleted, preserveConfigWhenNull, signerSha256)
         return pluginWriteQueue.enqueue {
             localIdentityLock.withLock {
                 checkPluginWriteIdentity(identity)
@@ -295,6 +313,7 @@ class AppSync private constructor(context: Context) {
                 configJson = request.configJson,
                 deleted = request.deleted,
                 preserveConfigWhenNull = request.preserveConfigWhenNull,
+                signerSha256 = request.signerSha256,
             )
         } catch (cancelled: CancellationException) {
             throw cancelled

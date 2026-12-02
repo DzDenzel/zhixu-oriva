@@ -47,6 +47,7 @@ class DeclaredPluginCapabilities(
 data class LoadedPlugin(
     val manifest: PluginManifest,
     val instance: OrivaPlugin,
+    val artifactIdentity: PluginArtifactIdentity? = null,
 )
 
 enum class PluginDispatchStatus { EXECUTED, QUEUED, FAILED_OPEN }

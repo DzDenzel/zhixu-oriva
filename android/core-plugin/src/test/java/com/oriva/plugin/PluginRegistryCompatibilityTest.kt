@@ -739,7 +739,8 @@ class PluginRegistryCompatibilityTest {
                     target.length()
                 },
                 verifier = verifier,
-                artifactStore = PluginArtifactStore { source, manifest ->
+                artifactStore = PluginArtifactStore { source, verified ->
+                    val manifest = verified.manifest
                     val segPattern = Regex("[A-Za-z0-9._-]+")
                     require(manifest.id != "." && manifest.id != ".." && segPattern.matches(manifest.id))
                     require(manifest.version != "." && manifest.version != ".." && segPattern.matches(manifest.version))

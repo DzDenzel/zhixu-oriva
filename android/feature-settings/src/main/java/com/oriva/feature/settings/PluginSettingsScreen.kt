@@ -289,14 +289,14 @@ fun PluginSettingsScreen(
             try {
                 check(snapshot.activeScope == identity.scope) { "账号已切换，请重试" }
                 val wasGlobalEnabled = platform.snapshot().globalEnabled
-                if (sync.changeInstalledPluginEnabled(platform, record.manifest.id, nextEnabled, identity, updateGlobalEnabled = nextEnabled)) {
+                if (sync.changeInstalledPluginEnabled(platform, record.identity, nextEnabled, identity, updateGlobalEnabled = nextEnabled)) {
                     val placement = formatPluginPlacementSummary(record.manifest.contributions)
                     message = when {
                         nextEnabled && !wasGlobalEnabled -> "已启用 ${record.manifest.name}（$placement · 已开启扩展总开关）"
                         nextEnabled -> "已启用 ${record.manifest.name}（$placement）"
                         else -> "扩展已停用"
                     }
-                }
+                } else message = "扩展制品或授权已变更，请刷新后重试"
                 refreshSnapshot()
                 message?.let(::feedback)
             } catch (stale: IllegalStateException) {
@@ -312,7 +312,9 @@ fun PluginSettingsScreen(
             installingId = entry.item.id
             val msg = try {
                 val wasGlobalEnabled = platform.snapshot().globalEnabled
-                val candidates = listOf(entry) + entry.fallbackCandidates
+                val candidates = listOf(entry) + entry.fallbackCandidates.filter {
+                    it.document.sourceId == entry.document.sourceId && it.item.version == entry.item.version
+                }
                 val (result, succeededEntry) = withContext(Dispatchers.IO) {
                     installWithCatalogFallbacks(candidates, null) { candidate, _ ->
                         sync.installAccountPlugin(platform, candidate.item.toEntry(candidate.document), candidate.customSource, identity)

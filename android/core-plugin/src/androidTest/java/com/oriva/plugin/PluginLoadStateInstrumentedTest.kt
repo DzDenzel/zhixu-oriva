@@ -20,6 +20,8 @@ class PluginLoadStateInstrumentedTest {
         return platform
     }
 
+    private val officialSigner = PluginTrustAnchors.fingerprintsBySource.getValue("official").single()
+
     @Test fun disablingWhileLoadIsPendingCannotPublishTheOldFailure() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
@@ -42,11 +44,11 @@ class PluginLoadStateInstrumentedTest {
             requiredCapabilities = setOf(PluginCapability.QUERY_PLAN), type = PluginType.JS)
         val hash = java.security.MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { "%02x".format(it) }
         try {
-            store.save(InstalledPluginRecord(manifest, file.path, hash, "", enabled = true))
+            store.save(InstalledPluginRecord(manifest, file.path, hash, officialSigner, enabled = true))
             platform.setGlobalEnabled(true)
             assertTrue(entered.await(3, TimeUnit.SECONDS))
             val before = platform.completedLoads.value
-            platform.setPluginEnabled(id, false)
+            platform.setPluginEnabled(checkNotNull(platform.installedPlugin(id)).identity, false)
             release.countDown()
             withTimeout(5000) { platform.completedLoads.first { it > before } }
             val record = platform.snapshot().installed.first { it.manifest.id == id }
@@ -66,7 +68,7 @@ class PluginLoadStateInstrumentedTest {
         val id = "missing-load-fixture"
         val manifest = PluginManifest(id, "Missing", "1", 2, "main", "official", PluginSourceType.OFFICIAL, type = PluginType.JS)
         try {
-            store.save(InstalledPluginRecord(manifest, java.io.File(context.filesDir, "does-not-exist.pljs").path, "", "", enabled = true))
+            store.save(InstalledPluginRecord(manifest, java.io.File(context.filesDir, "does-not-exist.pljs").path, "", officialSigner, enabled = true))
             platform.setGlobalEnabled(true)
             val failed = withTimeout(5000) { platform.snapshots.first { it.installed.any { row -> row.manifest.id == id && row.lastError != null } } }
             assertTrue(failed.installed.first { it.manifest.id == id }.lastError!!.contains("missing", ignoreCase = true))
@@ -137,9 +139,9 @@ class PluginLoadStateInstrumentedTest {
             assertTrue(platform.install(entry, enableAfterInstall = true,
                 expectedIntentEpoch = platform.intentEpoch(id)) is PluginInstallResult.Installed)
             assertRemainsOff(beforeInstall)
-            platform.setPluginEnabled(id, false)
+            platform.setPluginEnabled(checkNotNull(platform.installedPlugin(id)).identity, false)
             val beforeEnable = platform.completedLoads.value
-            assertTrue(platform.setPluginEnabled(id, true, expectedIntentEpoch = platform.intentEpoch(id)))
+            assertTrue(platform.setPluginEnabled(checkNotNull(platform.installedPlugin(id)).identity, true, expectedIntentEpoch = platform.intentEpoch(id)))
             assertRemainsOff(beforeEnable)
 
             val installed = platform.snapshot().installed.first { it.manifest.id == id }

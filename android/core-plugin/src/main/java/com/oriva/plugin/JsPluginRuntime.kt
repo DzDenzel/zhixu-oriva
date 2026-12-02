@@ -14,7 +14,6 @@ class JsPluginRuntime(
     private val storage: PluginStorageProvider = PluginHostStorage,
     private val onContributionsUpdated: () -> Unit = {},
     private val installConfigJson: String? = null,
-    private val useScopedInstallConfig: Boolean = false,
     private val readConfiguration: (PluginManifest, Long) -> Map<String, String> = { manifest, id -> PluginHostConfiguration.read(manifest, id) },
     private val isCurrent: () -> Boolean = { true },
 ) : OrivaPlugin, PluginActionHandler, PluginRichActionHandler, PluginLiveContributionProvider, Closeable {
@@ -99,7 +98,7 @@ class JsPluginRuntime(
 
     internal fun resolveInstallConfigElement(): JsonElement {
         checkCurrent()
-        val config = if (useScopedInstallConfig) installConfigJson else installConfigJson ?: PluginHostConfiguration.readInstallConfig(manifest)
+        val config = installConfigJson
         checkCurrent()
         val raw = config?.trim()?.takeIf { it.isNotEmpty() }
             ?: return JsonNull

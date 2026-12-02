@@ -192,7 +192,11 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                                     scope.launch {
                                         try {
                                             check(displayedScope == identity.scope) { "账号已切换，请重试" }
-                                            if (!sync.changeInstalledPluginEnabled(platform, manifest.id, enabled, identity)) return@launch
+                                            if (!sync.changeInstalledPluginEnabled(platform, record.identity, enabled, identity)) {
+                                                snapshot = platform.snapshot()
+                                                snackbar.showSnackbar("扩展制品或授权已变更，请刷新后重试")
+                                                return@launch
+                                            }
                                             snapshot = platform.snapshot()
                                             val placement = formatPluginPlacementSummary(manifest.contributions)
                                             val message = when {
@@ -305,11 +309,14 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                                         scope.launch {
                                             val feedbackMsg = try {
                                                 check(displayedScope == identity.scope) { "账号已切换，请重新打开扩展配置" }
-                                                val config = sync.userPluginConfigJson(manifest.id, manifest.sourceId, manifest.version, identity)
+                                                val artifact = record.identity
+                                                val config = sync.userPluginInstallAuthorization(manifest.id, identity)
+                                                    ?.takeIf { it.sourceId == artifact.sourceId && it.version == artifact.version &&
+                                                        it.signerSha256 == artifact.signerSha256 }?.configJson
                                                 val updatedJson = mergePluginConfigJson(config, field, value)
                                                 sync.withUserPluginWriteIdentity(identity) {
-                                                    check(platform.hasMatchingArtifact(identity.scope, manifest)) { "扩展制品已变更，请重新打开扩展配置" }
-                                                    platform.setPluginConfigJson(manifest, updatedJson, expectedScope = identity.scope) {
+                                                    check(platform.hasMatchingArtifact(identity.scope, artifact)) { "扩展制品已变更，请重新打开扩展配置" }
+                                                    platform.setPluginConfigJson(artifact, updatedJson, expectedScope = identity.scope) {
                                                         val updated = platform.snapshot().installed.first { it.manifest.id == manifest.id }
                                                         sync.recordUserPluginChangePersistent(
                                                             pluginId = updated.manifest.id,
@@ -319,6 +326,7 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                                                             configJson = updated.configJson,
                                                             preserveConfigWhenNull = false,
                                                             identity = identity,
+                                                            signerSha256 = artifact.signerSha256,
                                                         )
                                                     }
                                                 }

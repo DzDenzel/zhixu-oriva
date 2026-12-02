@@ -26,6 +26,7 @@ import org.junit.Test
 import java.io.File
 
 class PluginSyncBridgeTest {
+    private val officialSigner = PluginTrustAnchors.fingerprintsBySource.getValue("official").single()
     @After
     fun clearTransport() {
         PluginPublicTransport.get = null
@@ -47,13 +48,14 @@ class PluginSyncBridgeTest {
         configJson = configJson,
         syncVersion = syncVersion,
         deleted = deleted,
+        signerSha256 = PluginTrustAnchors.fingerprintsBySource[sourceId]?.singleOrNull(),
     )
 
     @Test
     fun `reconcileWithHandlers installs missing remote plugins syncs enabled and configJson and uninstalls deleted`() = runBlocking {
         val installed = linkedMapOf(
-            "existing" to ReconciledPluginState("official", "1.0.0"),
-            "removed" to ReconciledPluginState("official", "1.0.0"),
+            "existing" to ReconciledPluginState("official", "1.0.0", signerSha256 = officialSigner),
+            "removed" to ReconciledPluginState("official", "1.0.0", signerSha256 = officialSigner),
         )
         val installedCalls = mutableListOf<String>()
         val applied = mutableListOf<UserPluginEntity>()
@@ -99,7 +101,7 @@ class PluginSyncBridgeTest {
                     version = candidate.entry.manifest.version,
                 )
                 installedCalls += "${candidate.entry.manifest.id}:$en:$cfg:${candidate.entry.downloadUrl}"
-                PluginInstallResult.Installed(candidate.entry.manifest, File("dummy.pljs"), 1024L, "sha", "fp")
+                PluginInstallResult.Installed(candidate.entry.manifest, File("dummy.pljs"), 1024L, "sha", PluginTrustAnchors.fingerprintsBySource.getValue(candidate.entry.manifest.sourceId).single())
             },
             resolveCandidates = { remote ->
                 PluginSyncBridge.resolveCatalogCandidates(
@@ -185,7 +187,7 @@ class PluginSyncBridgeTest {
                     assertTrue(en)
                     assertNull(cfg)
                     installed[candidate.entry.manifest.id] = ReconciledPluginState("oriva-community-examples", "0.1.0")
-                    PluginInstallResult.Installed(candidate.entry.manifest, File("dummy.pljs"), 1024L, "sha", "fp")
+                    PluginInstallResult.Installed(candidate.entry.manifest, File("dummy.pljs"), 1024L, "sha", PluginTrustAnchors.fingerprintsBySource.getValue(candidate.entry.manifest.sourceId).single())
                 }
             },
             resolveCandidates = { remote ->
@@ -255,7 +257,7 @@ class PluginSyncBridgeTest {
                     assertTrue(en)
                     assertEquals("""{"limit":20}""", cfg)
                     installed["quick-notes"] = ReconciledPluginState("official", candidate.entry.manifest.version)
-                    PluginInstallResult.Installed(candidate.entry.manifest, File("dummy.pljs"), 1024L, "sha", "fp")
+                    PluginInstallResult.Installed(candidate.entry.manifest, File("dummy.pljs"), 1024L, "sha", PluginTrustAnchors.fingerprintsBySource.getValue(candidate.entry.manifest.sourceId).single())
                 } else {
                     PluginInstallResult.Failed("Signature verification failed")
                 }
@@ -314,7 +316,7 @@ class PluginSyncBridgeTest {
                 assertTrue(enabled)
                 assertEquals(remote.configJson, config)
                 installed = ReconciledPluginState(manifest.sourceId, manifest.version)
-                PluginInstallResult.Installed(manifest, File("dummy.pljs"), 1, "sha", "fp")
+                PluginInstallResult.Installed(manifest, File("dummy.pljs"), 1, "sha", remote.signerSha256!!)
             },
             resolveCandidates = {
                 candidates.clear()
@@ -414,9 +416,9 @@ class PluginSyncBridgeTest {
         withTimeout(5_000) {
             val epochs = mutableMapOf<String, Long>()
             val installed = mutableMapOf(
-                "toggle" to ReconciledPluginState("official", "1.0"),
-                "reinstall" to ReconciledPluginState("official", "1.0"),
-                "untouched" to ReconciledPluginState("official", "1.0"),
+                "toggle" to ReconciledPluginState("official", "1.0", signerSha256 = officialSigner),
+                "reinstall" to ReconciledPluginState("official", "1.0", signerSha256 = officialSigner),
+                "untouched" to ReconciledPluginState("official", "1.0", signerSha256 = officialSigner),
             )
             val suspended = CompletableDeferred<Unit>()
             val release = CompletableDeferred<Unit>()

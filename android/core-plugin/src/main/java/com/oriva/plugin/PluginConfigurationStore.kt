@@ -68,11 +68,18 @@ class PluginConfigurationStore(context: Context) {
         }
     }
 
+    fun values(scope: String, planId: Long, artifact: PluginArtifactIdentity,
+        fields: List<PluginFormField>, defaults: Map<String, String> = emptyMap(),
+    ): Map<String, String> = values(scope, planId, artifact.dataNamespace, fields, defaults)
+
     fun save(scope: String, planId: Long, pluginId: String, field: PluginFormField, value: String) = synchronized(namespaceLock) {
         require(validFormValue(field, value))
         val canonical = canonicalPlanId(scope, planId)
         preferences.edit().putString("${namespace(scope)}$canonical:${pluginId.length}:$pluginId:${field.id}", value).apply()
     }
+
+    fun save(scope: String, planId: Long, artifact: PluginArtifactIdentity, field: PluginFormField, value: String) =
+        save(scope, planId, artifact.dataNamespace, field, value)
 
     fun movePlan(scope: String, from: Long, to: Long) { movePlanDurably(scope, from, to) }
 

@@ -52,25 +52,21 @@ class OrivaApplication : Application() {
         val platform by lazy { PluginPlatform.get(this) }
         TokenStore.setBeforeDataScopeChange { scope -> platform.setActiveScope(scope) }
         PluginHostQueries.provider = CachedPluginQueries(this)
-        PluginHostStorage.provider = RoomPluginStorageProvider(this)
-        PluginHostConfiguration.readInstallConfig = { manifest ->
-            platform.readInstallConfig(sync.currentDataScope(), manifest)
+        PluginHostConfiguration.readInstallConfig = { artifact ->
+            platform.readInstallConfig(sync.currentDataScope(), artifact)
         }
         PluginHostQueries.forScope = { scope, isCurrent ->
             CachedPluginQueries(this, boundScope = scope, isCurrent = isCurrent)
         }
-        PluginHostStorage.forScope = { scope -> RoomPluginStorageProvider(this, scope) }
-        PluginHostConfiguration.readForScope = { scope, manifest, planId ->
-            if (scope != sync.currentDataScope() || !platform.hasMatchingArtifact(scope, manifest)) emptyMap() else configurations.values(
+        PluginHostStorage.forArtifact = { scope, artifact, isCurrent -> RoomPluginStorageProvider(this, scope, artifact, isCurrent) }
+        PluginHostConfiguration.readForScope = { scope, artifact, manifest, planId ->
+            if (scope != sync.currentDataScope() || !platform.hasMatchingArtifact(scope, artifact)) emptyMap() else configurations.values(
                 scope,
                 planId,
-                manifest.id,
+                artifact,
                 manifest.contributions.filterIsInstance<PluginContribution.FormSection>().flatMap { it.fields },
-                defaults = parseInstallConfigDefaults(platform.readInstallConfig(scope, manifest)),
+                defaults = parseInstallConfigDefaults(platform.readInstallConfig(scope, artifact)),
             )
-        }
-        PluginHostConfiguration.read = { manifest, planId ->
-            PluginHostConfiguration.readForScope?.invoke(sync.currentDataScope(), manifest, planId).orEmpty()
         }
         sync.onUserPluginsPulled = { expectedScope, rows ->
             val identity = sync.captureUserPluginWriteIdentity()

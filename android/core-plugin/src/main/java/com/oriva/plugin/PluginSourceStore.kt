@@ -225,23 +225,42 @@ class PluginSourceStore(context: Context) {
         require(current.none { it.id.equals(validated.id, ignoreCase = true) }) { "来源 ID 已存在：${validated.id}" }
         require(current.none { it.catalogUrl.equals(validated.catalogUrl, ignoreCase = true) }) { "该目录地址已存在" }
         val updated = current + validated
-        saveAll(updated)
+        val bindings = signerBindings(current)
+        val id = validated.id.lowercase(Locale.ROOT)
+        require(bindings[id]?.let { it == validated.trustedFingerprints } != false) {
+            "此来源 ID 已绑定其他签名证书，请使用新的来源 ID"
+        }
+        if (validated.trustedFingerprints.isNotEmpty()) bindings[id] = validated.trustedFingerprints
+        saveAll(updated, bindings)
         return updated
     }
 
     @Synchronized
     fun remove(id: String): List<CustomPluginSource> {
-        val updated = list().filterNot { it.id == id }
-        saveAll(updated)
+        val current = list()
+        val updated = current.filterNot { it.id == id }
+        saveAll(updated, signerBindings(current))
         return updated
     }
 
-    private fun saveAll(sources: List<CustomPluginSource>) {
-        preferences.edit().putString(KEY_SOURCES, json.encodeToString(sources)).apply()
+    private fun signerBindings(sources: List<CustomPluginSource>): MutableMap<String, Set<String>> {
+        val raw = preferences.getString(KEY_SIGNERS, null)
+        val bindings = raw?.let { json.decodeFromString<Map<String, Set<String>>>(it) }.orEmpty().toMutableMap()
+        sources.filter { it.trustedFingerprints.isNotEmpty() }.forEach {
+            bindings.putIfAbsent(it.id.lowercase(Locale.ROOT), it.trustedFingerprints.map(PluginSourcePolicy::normalizeFingerprint).toSet())
+        }
+        return bindings
+    }
+
+    private fun saveAll(sources: List<CustomPluginSource>, bindings: Map<String, Set<String>>) {
+        check(preferences.edit()
+            .putString(KEY_SOURCES, json.encodeToString(sources))
+            .putString(KEY_SIGNERS, json.encodeToString(bindings)).commit()) { "Plugin source bindings could not be saved" }
     }
 
     companion object {
         private const val PREFERENCES = "oriva_plugin_sources"
         private const val KEY_SOURCES = "custom_sources_v1"
+        private const val KEY_SIGNERS = "custom_source_signers_v1"
     }
 }

@@ -23,7 +23,7 @@ fun interface PluginPackageVerifier {
 }
 
 fun interface PluginArtifactStore {
-    fun persist(source: File, manifest: PluginManifest): File
+    fun persist(source: File, verified: VerifiedPluginPackage): File
 }
 
 data class VerifiedPluginPackage(
@@ -55,13 +55,15 @@ class PluginInstaller(
         entry: PluginCatalogEntry,
         safeMode: Boolean = false,
         customSource: CustomPluginSource? = null,
-    ): PluginInstallResult = installWithCommit(entry, safeMode, customSource) { persist -> persist() }
+        expectedSignerSha256: String? = null,
+    ): PluginInstallResult = installWithCommit(entry, safeMode, customSource, expectedSignerSha256) { _, persist -> persist() }
 
     internal inline fun installWithCommit(
         entry: PluginCatalogEntry,
         safeMode: Boolean,
         customSource: CustomPluginSource?,
-        commit: (() -> PluginInstallResult.Installed) -> PluginInstallResult,
+        expectedSignerSha256: String?,
+        commit: (VerifiedPluginPackage, () -> PluginInstallResult.Installed) -> PluginInstallResult,
     ): PluginInstallResult {
         if (!PluginSourcePolicy.canDownloadFromSource(entry.manifest.sourceType, safeMode)) {
             return PluginInstallResult.Failed("安全模式已开启，已禁止下载第三方来源插件")
@@ -75,22 +77,28 @@ class PluginInstaller(
             val bytes = downloader.download(entry.downloadUrl, temp)
             require(bytes > 0L) { "Empty plugin response" }
             val verified = verifier.verify(temp, entry.manifest.sourceId)
+            require(expectedSignerSha256 == null || verified.signerFingerprint == expectedSignerSha256) {
+                "Plugin signer does not match the account authorization"
+            }
             if (customSource != null) {
                 require(verified.signerFingerprint in customSource.trustedFingerprints) {
                     "Plugin signature is not trusted for custom source ${customSource.id}"
                 }
             }
             require(verified.manifest.id == entry.manifest.id) { "Plugin id mismatch" }
+            require(!verified.manifest.id.startsWith(PLUGIN_ARTIFACT_NAMESPACE_PREFIX, ignoreCase = true)) {
+                "Plugin id is reserved for host data"
+            }
             require(verified.manifest.sourceId == entry.manifest.sourceId) { "Plugin source mismatch" }
             require(verified.manifest.version == entry.manifest.version) { "Plugin version mismatch" }
             require(verified.manifest.sourceType == entry.manifest.sourceType) { "Plugin source type mismatch" }
             if (entry.sha256.isNotBlank()) {
                 require(verified.sha256.equals(entry.sha256, ignoreCase = true)) { "Plugin checksum mismatch" }
             }
-            commit {
+            commit(verified) {
                 PluginInstallResult.Installed(
                     verified.manifest,
-                    artifactStore.persist(temp, verified.manifest),
+                    artifactStore.persist(temp, verified),
                     bytes,
                     verified.sha256,
                     verified.signerFingerprint,

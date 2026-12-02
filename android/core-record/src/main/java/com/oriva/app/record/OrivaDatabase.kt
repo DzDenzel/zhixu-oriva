@@ -44,8 +44,8 @@ import com.oriva.app.record.entity.ScheduleSnapshotEntity
         com.oriva.app.record.entity.UserPluginEntity::class,
         com.oriva.app.record.entity.PluginRecordEntity::class,
     ],
-    version = 13,
-    autoMigrations = [AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4), AutoMigration(from = 4, to = 5), AutoMigration(from = 5, to = 6), AutoMigration(from = 6, to = 7)],
+    version = 14,
+    autoMigrations = [AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4), AutoMigration(from = 4, to = 5), AutoMigration(from = 5, to = 6), AutoMigration(from = 6, to = 7), AutoMigration(from = 13, to = 14, spec = PluginSignerMigration::class)],
     exportSchema = true
 )
 abstract class OrivaDatabase : RoomDatabase() {

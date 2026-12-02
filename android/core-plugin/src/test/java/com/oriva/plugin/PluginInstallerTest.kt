@@ -25,6 +25,26 @@ class PluginInstallerTest {
     }
 
     @Test
+    fun matchingManifestWithAnUnapprovedSignerCannotPersist() {
+        val manifest = sampleManifest()
+        var persisted = false
+        val installer = PluginInstaller(
+            downloader = PluginDownloader { _, target -> target.writeText("bytes"); 5 },
+            verifier = PluginPackageVerifier { _, _ -> VerifiedPluginPackage(manifest, "other-signer", "sha") },
+            artifactStore = PluginArtifactStore { _, _ -> persisted = true; File("installed.plp") },
+            tempFileFactory = { File.createTempFile("plugin", ".plp") },
+        )
+
+        val result = installer.install(
+            PluginCatalogEntry(manifest, "https://repo/plugin.plp", "sha"),
+            expectedSignerSha256 = "approved-signer",
+        )
+
+        assertTrue(result is PluginInstallResult.Failed)
+        assertFalse(persisted)
+    }
+
+    @Test
     fun verificationFailureIsVisibleAndNeverPersists() {
         var persisted = false
         val manifest = sampleManifest()
