@@ -1,60 +1,84 @@
 package com.oriva.app.sync
 
+import com.oriva.app.record.EffectiveUserPluginsSnapshot
 import com.oriva.app.record.entity.UserPluginEntity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.launch
 
 /**
- * Serializes fire-and-forget plugin persistence writes in strict call order and lets
- * sync/upload paths await all in-flight DB mutations before reading pending records or pushing.
+ * Each write has an internal completion barrier and a separate caller handle. Cancelling the
+ * caller handle skips a waiting write without releasing the barrier ahead of its predecessor.
  */
-internal class UserPluginWriteQueue(private val scope: CoroutineScope) {
+internal class UserPluginWriteQueue(
+    private val scope: CoroutineScope,
+    private val onError: (Throwable) -> Unit = {},
+) {
     private val lock = Any()
-    private var tailJob: Job? = null
+    private var tail: Job? = null
 
-    fun enqueue(block: suspend () -> Unit): Job {
+    fun enqueue(block: suspend () -> Unit): Deferred<Unit> {
+        val result = CompletableDeferred<Unit>()
         val job = synchronized(lock) {
-            val predecessor = tailJob
-            val created = scope.launch(start = CoroutineStart.LAZY) {
+            val predecessor = tail
+            val next = scope.launch(start = CoroutineStart.LAZY) {
                 predecessor?.join()
-                block()
-            }
-            tailJob = created
-            created.invokeOnCompletion {
-                synchronized(lock) {
-                    if (tailJob === created) tailJob = null
+                if (!result.isCancelled) {
+                    try {
+                        block()
+                        result.complete(Unit)
+                    } catch (cancelled: CancellationException) {
+                        result.cancel(cancelled)
+                        throw cancelled
+                    } catch (error: Exception) {
+                        onError(error)
+                        result.completeExceptionally(error)
+                    }
                 }
             }
-            created
+            tail = next
+            next.invokeOnCompletion { cause ->
+                if (cause != null) result.completeExceptionally(cause)
+                synchronized(lock) { if (tail === next) tail = null }
+            }
+            next
         }
         job.start()
-        return job
+        return result
     }
 
     suspend fun awaitIdle() {
         while (true) {
-            val currentTail = synchronized(lock) { tailJob } ?: break
-            currentTail.join()
+            val barrier = synchronized(lock) { tail } ?: return
+            barrier.join()
         }
     }
 }
 
+internal data class SafePulledUserPlugins(
+    val scope: String,
+    val plugins: List<UserPluginEntity>,
+)
+
 /**
- * Filters pulled user-plugin projection so that a failed push round or any plugin with an
- * unpushed local `user_plugin_upsert` pending record can never bounce local runtime state back.
+ * Reads Room's effective user-plugin rows and pending IDs in a single atomic transaction after
+ * awaiting in-flight DB writes, rejecting projection whenever push failed or the scope changed.
  */
 internal suspend fun selectSafePulledUserPlugins(
     pushSucceeded: Boolean,
     hasPulledUserPlugins: Boolean,
+    expectedScope: String? = null,
     awaitPendingWrites: suspend () -> Unit,
-    pendingUserPluginIds: suspend () -> Set<String>,
-    effectiveUserPlugins: suspend () -> List<UserPluginEntity>,
-): List<UserPluginEntity>? {
+    readEffectiveSnapshot: suspend () -> EffectiveUserPluginsSnapshot,
+): SafePulledUserPlugins? {
     if (!hasPulledUserPlugins || !pushSucceeded) return null
     awaitPendingWrites()
-    val pendingIds = pendingUserPluginIds()
-    val safe = effectiveUserPlugins().filterNot { it.pluginId in pendingIds }
-    return safe.takeIf { it.isNotEmpty() }
+    val snap = readEffectiveSnapshot()
+    if (expectedScope != null && snap.scope != expectedScope) return null
+    val safe = snap.plugins.filterNot { it.pluginId in snap.pendingIds }
+    return safe.takeIf { it.isNotEmpty() }?.let { SafePulledUserPlugins(snap.scope, it) }
 }

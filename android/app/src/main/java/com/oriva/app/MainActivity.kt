@@ -329,7 +329,16 @@ private fun AppContent(
         withContext(Dispatchers.IO) {
             com.oriva.plugin.PluginHostQueries.provider = CachedPluginQueries(context)
             com.oriva.plugin.PluginHostStorage.provider = RoomPluginStorageProvider(context)
-            sync.onUserPluginsPulled = { list -> PluginSyncBridge.reconcilePulledUserPlugins(context, list) }
+            sync.onUserPluginsPulled = { expectedScope, list ->
+                val identity = sync.captureUserPluginWriteIdentity()
+                if (identity.scope == expectedScope) {
+                    PluginSyncBridge.reconcilePulledUserPlugins(
+                        context = context,
+                        effectivePlugins = list,
+                        commitIfCurrent = { row, write -> sync.withUserPluginReconciliation(row, identity, write) },
+                    )
+                }
+            }
             sync.onPluginRecordsPulled = { PluginSyncBridge.onPluginRecordsSynced() }
             val configuration = com.oriva.plugin.PluginConfigurationStore(context)
             configuration.registerLegacyOwner(com.oriva.app.api.TokenStore.legacyOwnerScope(context.orivaPreferences.data.first()))
@@ -349,19 +358,20 @@ private fun AppContent(
                     defaults = defaults,
                 )
             }
-            val platform = com.oriva.plugin.PluginPlatform.get(context)
-            val localEffective = runCatching { sync.effectiveUserPlugins() }.getOrDefault(emptyList())
-            val needsStartupReconcile = localEffective.any { row ->
-                val current = platform.snapshot().installed.firstOrNull { it.manifest.id == row.pluginId }
-                if (row.deleted) current != null
-                else current == null ||
-                    current.manifest.version != row.pluginVersion ||
-                    !platform.isArtifactHealthy(current) ||
-                    current.enabled != row.enabled ||
-                    current.configJson != row.configJson
-            }
-            if (needsStartupReconcile) {
-                runCatching { PluginSyncBridge.reconcilePulledUserPlugins(context, localEffective) }
+            try {
+                val startupIdentity = sync.captureUserPluginWriteIdentity()
+                val startup = sync.effectiveUserPluginsSnapshot()
+                if (startup.scope == startupIdentity.scope) {
+                    PluginSyncBridge.reconcilePulledUserPlugins(
+                        context = context,
+                        effectivePlugins = startup.plugins.filterNot { it.pluginId in startup.pendingIds },
+                        commitIfCurrent = { row, write -> sync.withUserPluginReconciliation(row, startupIdentity, write) },
+                    )
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                android.util.Log.w("OrivaPlugin", "Startup plugin reconciliation failed", error)
             }
         }
     }

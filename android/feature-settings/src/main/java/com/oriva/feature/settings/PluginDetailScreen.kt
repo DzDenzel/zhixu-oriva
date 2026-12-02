@@ -16,6 +16,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -89,6 +90,13 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
     val sync = remember { AppSync.get(context) }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(sync) {
+        sync.pluginWriteError.collect { error ->
+            if (error != null && snackbar.showSnackbar(error, actionLabel = "重试") == SnackbarResult.ActionPerformed) {
+                sync.retryUserPluginWrites()
+            }
+        }
+    }
     val owner = LocalLifecycleOwner.current
     val loaded by PluginRuntimeRegistry.plugins.collectAsState()
     var snapshot by remember { mutableStateOf(platform.snapshot()) }
@@ -118,18 +126,27 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
             confirmButton = {
                 DestructiveButton("卸载", onClick = {
                     val manifest = record.manifest
-                    platform.uninstall(pluginId)
+                    val identity = sync.captureUserPluginWriteIdentity()
                     confirmUninstall = false
                     scope.launch {
-                        sync.recordUserPluginChange(
-                            pluginId = manifest.id,
-                            pluginVersion = manifest.version,
-                            sourceId = manifest.sourceId,
-                            enabled = false,
-                            deleted = true,
-                        )
+                        try {
+                            sync.withUserPluginWriteIdentity(identity) {
+                                platform.uninstall(pluginId) {
+                                    sync.recordUserPluginChangePersistent(
+                                        pluginId = manifest.id,
+                                        pluginVersion = manifest.version,
+                                        sourceId = manifest.sourceId,
+                                        enabled = false,
+                                        deleted = true,
+                                        identity = identity,
+                                    )
+                                }
+                            }
+                            onBack()
+                        } catch (stale: IllegalStateException) {
+                            snackbar.showSnackbar(stale.message ?: "扩展卸载失败，请重试")
+                        }
                     }
-                    onBack()
                 })
             },
             dismissButton = { TextButton(onClick = { confirmUninstall = false }) { Text("取消") } },
@@ -168,21 +185,33 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                                 checked = record.enabled,
                                 enabled = !suspendedBySafeMode,
                                 onCheckedChange = { enabled ->
-                                    platform.setPluginEnabled(manifest.id, enabled)
-                                    snapshot = platform.snapshot()
-                                    sync.recordUserPluginChangePersistent(
-                                        pluginId = manifest.id,
-                                        pluginVersion = manifest.version,
-                                        sourceId = manifest.sourceId,
-                                        enabled = enabled,
-                                        configJson = record.configJson,
-                                        deleted = false,
-                                    )
-                                    val placement = formatPluginPlacementSummary(manifest.contributions)
+                                    val identity = sync.captureUserPluginWriteIdentity()
                                     scope.launch {
-                                        snackbar.showSnackbar(
-                                            if (enabled) "已启用 ${manifest.name}（$placement）" else "扩展已停用",
-                                        )
+                                        try {
+                                            sync.withUserPluginWriteIdentity(identity) {
+                                                platform.setPluginEnabled(id = manifest.id, enabled = enabled) {
+                                                    val updated = platform.snapshot().installed.first { it.manifest.id == manifest.id }
+                                                    sync.recordUserPluginChangePersistent(
+                                                        pluginId = updated.manifest.id,
+                                                        pluginVersion = updated.manifest.version,
+                                                        sourceId = updated.manifest.sourceId,
+                                                        enabled = updated.enabled,
+                                                        configJson = updated.configJson,
+                                                        identity = identity,
+                                                    )
+                                                }
+                                            }
+                                            snapshot = platform.snapshot()
+                                            val placement = formatPluginPlacementSummary(manifest.contributions)
+                                            val message = when {
+                                                enabled && !snapshot.globalEnabled -> "已保存启用状态。开启扩展总开关后生效"
+                                                enabled -> "已启用 ${manifest.name}（$placement）"
+                                                else -> "扩展已停用"
+                                            }
+                                            snackbar.showSnackbar(message)
+                                        } catch (stale: IllegalStateException) {
+                                            snackbar.showSnackbar(stale.message ?: "扩展状态更新失败，请重试")
+                                        }
                                     }
                                 },
                             )
@@ -280,23 +309,30 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                                 PluginFormContent(form, values, busy = configBusy) { field, value ->
                                     if (!configBusy) {
                                         configBusy = true
+                                        val identity = sync.captureUserPluginWriteIdentity()
                                         scope.launch {
                                             val feedbackMsg = try {
                                                 val updatedJson = mergePluginConfigJson(record.configJson, field, value)
-                                                platform.setPluginConfigJson(manifest.id, updatedJson)
+                                                sync.withUserPluginWriteIdentity(identity) {
+                                                    platform.setPluginConfigJson(manifest.id, updatedJson) {
+                                                        val updated = platform.snapshot().installed.first { it.manifest.id == manifest.id }
+                                                        sync.recordUserPluginChangePersistent(
+                                                            pluginId = updated.manifest.id,
+                                                            pluginVersion = updated.manifest.version,
+                                                            sourceId = updated.manifest.sourceId,
+                                                            enabled = updated.enabled,
+                                                            configJson = updated.configJson,
+                                                            preserveConfigWhenNull = false,
+                                                            identity = identity,
+                                                        )
+                                                    }
+                                                }
                                                 snapshot = platform.snapshot()
-                                                sync.recordUserPluginChange(
-                                                    pluginId = manifest.id,
-                                                    pluginVersion = manifest.version,
-                                                    sourceId = manifest.sourceId,
-                                                    enabled = record.enabled,
-                                                    configJson = updatedJson,
-                                                    deleted = false,
-                                                    preserveConfigWhenNull = false,
-                                                )
                                                 "配置已保存并加入同步队列"
                                             } catch (cancelled: CancellationException) {
                                                 throw cancelled
+                                            } catch (error: IllegalStateException) {
+                                                error.message ?: "配置保存失败，请重试"
                                             } catch (e: IllegalArgumentException) {
                                                 e.message ?: "配置格式或大小无效"
                                             } finally {

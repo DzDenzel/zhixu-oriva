@@ -1181,13 +1181,23 @@ class RecordStore(private val database: OrivaDatabase, private val historyScope:
     suspend fun effectiveUserPlugins(): List<UserPluginEntity> = scopedTransaction { userPluginDao.all() }
 
     suspend fun pendingUserPluginIds(): Set<String> = scopedTransaction {
+        pendingUserPluginIdsUnsafe()
+    }
+
+    suspend fun effectiveUserPluginsSnapshot(): EffectiveUserPluginsSnapshot =
+        withEffectiveUserPluginsSnapshot { it }
+
+    suspend fun <T> withEffectiveUserPluginsSnapshot(project: (EffectiveUserPluginsSnapshot) -> T): T = scopedTransaction {
+        project(EffectiveUserPluginsSnapshot(dataScope(), userPluginDao.all(), pendingUserPluginIdsUnsafe()))
+    }
+
+    private suspend fun pendingUserPluginIdsUnsafe(): Set<String> =
         pendingDao.all()
             .filter { it.type == "user_plugin_upsert" }
             .mapNotNull { row ->
                 runCatching { Json.decodeFromString<UserPluginPendingUpsert>(row.payload.orEmpty()).item.pluginId }.getOrNull()
             }
             .toSet()
-    }
 
     suspend fun saveUserPlugin(
         pluginId: String,
@@ -1211,11 +1221,8 @@ class RecordStore(private val database: OrivaDatabase, private val historyScope:
         val pendingRows = pendingDao.all().filter {
             it.type == "user_plugin_upsert" && Json.decodeFromString<UserPluginPendingUpsert>(it.payload.orEmpty()).item.pluginId == pluginId
         }
-        if (deleted && (existing == null || !existing.synced)) {
-            pendingDao.delete(pendingRows.map { it.id })
-            if (existing != null) userPluginDao.delete(pluginId)
-            return@scopedTransaction
-        }
+        // An unsynced create may already be on the wire. Preserve its successor tombstone.
+        if (deleted && existing == null && pendingRows.isEmpty()) return@scopedTransaction
         val synced = existing?.synced == true
         val baseVersion = if (synced) existing?.syncVersion else null
         userPluginDao.upsertAll(
@@ -1240,7 +1247,7 @@ class RecordStore(private val database: OrivaDatabase, private val historyScope:
             pluginVersion = pluginVersion,
             sourceId = sourceId,
             enabled = enabled,
-            configJson = effectiveConfigJson,
+            configJson = effectiveConfigJson.takeUnless { deleted },
             baseVersion = baseVersion,
             deleted = deleted,
         )
@@ -1249,32 +1256,43 @@ class RecordStore(private val database: OrivaDatabase, private val historyScope:
             if (pendingRows.size > 1) pendingDao.delete(pendingRows.dropLast(1).map { it.id })
             val prevQueued = Json.decodeFromString<UserPluginPendingUpsert>(latest.payload.orEmpty())
             val mergedItem = syncItem.copy(baseVersion = prevQueued.item.baseVersion ?: baseVersion)
-            pendingDao.update(latest.copy(payload = Json.encodeToString(UserPluginPendingUpsert(mergedItem))))
+            val nextSeq = prevQueued.mutationSeq + 1L
+            pendingDao.update(latest.copy(payload = Json.encodeToString(UserPluginPendingUpsert(mergedItem, mutationSeq = nextSeq))))
         } else {
             pendingDao.insert(
                 PendingRecordEntity(
                     type = "user_plugin_upsert",
                     planId = null,
                     clientId = "user-plugin-${UUID.randomUUID()}",
-                    payload = Json.encodeToString(UserPluginPendingUpsert(syncItem)),
+                    payload = Json.encodeToString(UserPluginPendingUpsert(syncItem, mutationSeq = 1L)),
                 )
             )
         }
     }
 
-    suspend fun acknowledgeUserPlugin(sent: PendingRecordEntity, version: Long) = scopedTransaction {
+    suspend fun acknowledgeUserPlugin(sent: PendingRecordEntity, version: Long?) = scopedTransaction {
         check(sent.scope == dataScope()) { "上传身份已变化" }
-        require(version >= 0)
-        val queued = Json.decodeFromString<UserPluginPendingUpsert>(sent.payload.orEmpty())
-        val current = userPluginDao.byPluginId(queued.item.pluginId)
-        if (current != null) {
-            userPluginDao.upsertAll(listOf(current.copy(syncVersion = version, synced = true)))
+        require(version == null || version >= 0)
+        val sentQueued = Json.decodeFromString<UserPluginPendingUpsert>(sent.payload.orEmpty())
+        val pluginId = sentQueued.item.pluginId
+        val updates = pendingDao.all().filter { it.type == "user_plugin_upsert" }
+        var sentIsCurrent = false
+        for (row in updates) {
+            val live = Json.decodeFromString<UserPluginPendingUpsert>(row.payload.orEmpty())
+            if (live.item.pluginId != pluginId) continue
+            if (row.id == sent.id && live.mutationSeq == sentQueued.mutationSeq) {
+                pendingDao.delete(listOf(row.id))
+                sentIsCurrent = true
+            } else {
+                pendingDao.update(row.copy(payload = Json.encodeToString(live.copy(item = live.item.copy(baseVersion = version)))))
+            }
         }
-        pendingDao.delete(listOf(sent.id))
-        pendingDao.all().filter { it.type == "user_plugin_upsert" }.forEach { row ->
-            val later = Json.decodeFromString<UserPluginPendingUpsert>(row.payload.orEmpty())
-            if (later.item.pluginId == queued.item.pluginId) {
-                pendingDao.update(row.copy(payload = Json.encodeToString(later.copy(item = later.item.copy(baseVersion = version)))))
+        val current = userPluginDao.byPluginId(pluginId)
+        if (current != null) {
+            if (sentIsCurrent && version == null && current.deleted) {
+                userPluginDao.delete(pluginId)
+            } else {
+                userPluginDao.upsertAll(listOf(current.copy(syncVersion = version ?: 0L, synced = version != null)))
             }
         }
     }
@@ -1284,15 +1302,19 @@ class RecordStore(private val database: OrivaDatabase, private val historyScope:
         val queued = Json.decodeFromString<UserPluginPendingUpsert>(sent.payload.orEmpty())
         val pluginId = queued.item.pluginId
         val nextBase = remote?.syncVersion
+        require(nextBase == null || nextBase >= 0)
         userPluginDao.byPluginId(pluginId)?.let { current ->
             userPluginDao.upsertAll(listOf(current.copy(syncVersion = nextBase ?: 0L, synced = remote != null)))
         }
-        pendingDao.all().filter { it.type == "user_plugin_upsert" }.forEach { row ->
-            val item = Json.decodeFromString<UserPluginPendingUpsert>(row.payload.orEmpty()).item
-            if (item.pluginId == pluginId) {
-                pendingDao.update(row.copy(payload = Json.encodeToString(UserPluginPendingUpsert(item.copy(baseVersion = nextBase)))))
-            }
+        var newest: PendingRecordEntity? = null
+        for (row in pendingDao.all().filter { it.type == "user_plugin_upsert" }) {
+            val live = Json.decodeFromString<UserPluginPendingUpsert>(row.payload.orEmpty())
+            if (live.item.pluginId != pluginId) continue
+            val rebased = row.copy(payload = Json.encodeToString(live.copy(item = live.item.copy(baseVersion = nextBase))))
+            pendingDao.update(rebased)
+            newest = rebased
         }
+        newest
     }
 
     private suspend fun mergeUserPlugins(remote: List<SyncUserPluginView>) {
@@ -1566,8 +1588,17 @@ data class SchedulePendingUpsert(val localId: Long, val baseVersion: Long?, val 
 @kotlinx.serialization.Serializable
 data class JournalPendingUpsert(val localId: Long, val baseVersion: Long?, val item: SyncJournalItem)
 
+data class EffectiveUserPluginsSnapshot(
+    val scope: String,
+    val plugins: List<UserPluginEntity>,
+    val pendingIds: Set<String>,
+)
+
 @kotlinx.serialization.Serializable
-data class UserPluginPendingUpsert(val item: SyncUserPluginItem)
+data class UserPluginPendingUpsert(
+    val item: SyncUserPluginItem,
+    val mutationSeq: Long = 0L,
+)
 
 @kotlinx.serialization.Serializable
 data class PluginRecordPendingUpsert(val item: SyncPluginRecordItem)

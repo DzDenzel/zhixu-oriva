@@ -1,13 +1,8 @@
 package com.oriva.design
 
 import android.Manifest
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.filled.CloudOff
@@ -160,18 +155,18 @@ class PluginPermissionPrompt(private val readGranted: () -> Set<PluginCapability
 @Composable
 fun rememberPluginPermissionPrompt(): PluginPermissionPrompt {
     val context = LocalContext.current
-    val activity = remember(context) { context.feedbackActivity() }
     val prompt = remember(context) { PluginPermissionPrompt { grantedPluginPermissions(context) } }
-    var activeRuntime by remember { mutableStateOf<Pair<PluginManifest, PluginContribution.CapabilityRequest>?>(null) }
-    val runtimeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
-        val current = activeRuntime ?: return@rememberLauncherForActivityResult
+    var activeRuntime by remember(context) {
+        mutableStateOf<Pair<PluginManifest, PluginContribution.CapabilityRequest>?>(null)
+    }
+    val runtime = rememberRuntimePermissionRequester("plugin-permission") { outcome ->
+        val (manifest, request) = activeRuntime ?: return@rememberRuntimePermissionRequester
         activeRuntime = null
-        val denied = results.filterValues { !it }.keys
-        val canAskAgain = denied.any { activity?.shouldShowRequestPermissionRationale(it) == true }
-        if (shouldOpenSettingsAfterRuntimeDenial(denied.isEmpty(), denied, canAskAgain)) {
-            requestPluginPermission(context, current.first, current.second)
+        if (outcome == RuntimePermissionOutcome.PERMANENTLY_DENIED_OPEN_SETTINGS) {
+            requestPluginPermission(context, manifest, request)
         }
     }
+
     LaunchedEffect(prompt.pending) {
         prompt.pending ?: return@LaunchedEffect
         prompt.confirm { currentManifest, currentRequest ->
@@ -183,10 +178,9 @@ fun rememberPluginPermissionPrompt(): PluginPermissionPrompt {
             if (runtimePermission != null &&
                 ContextCompat.checkSelfPermission(context, runtimePermission) != PackageManager.PERMISSION_GRANTED
             ) {
-                activeRuntime = currentManifest to currentRequest
-                runCatching { runtimeLauncher.launch(arrayOf(runtimePermission)) }.onFailure {
-                    activeRuntime = null
-                    requestPluginPermission(context, currentManifest, currentRequest)
+                if (activeRuntime == null) {
+                    activeRuntime = currentManifest to currentRequest
+                    runtime.request(listOf(runtimePermission))
                 }
             } else {
                 requestPluginPermission(context, currentManifest, currentRequest)
@@ -194,11 +188,5 @@ fun rememberPluginPermissionPrompt(): PluginPermissionPrompt {
         }
     }
     return prompt
-}
-
-private tailrec fun Context.feedbackActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> if (baseContext === this) null else baseContext.feedbackActivity()
-    else -> null
 }
 

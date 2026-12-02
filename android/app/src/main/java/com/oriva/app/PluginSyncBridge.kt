@@ -79,13 +79,19 @@ internal object PluginSyncBridge {
         effectivePlugins: List<UserPluginEntity>,
         catalogClient: PluginCatalogClient = PluginCatalogClient(),
         connectionProvider: () -> ConnectionConfig? = { ConnectionStore.state.value.config },
+        commitIfCurrent: suspend (UserPluginEntity, () -> Unit) -> Unit,
     ): Map<String, String> {
         val platform = PluginPlatform.get(context)
+        val capturedEpochs = effectivePlugins.associate { it.pluginId to platform.intentEpoch(it.pluginId) }
+        val projection = effectivePlugins.associateBy { it.pluginId }
+        suspend fun commit(id: String, write: () -> Unit) =
+            commitIfCurrent(checkNotNull(projection[id]), write)
+
         return reconcileWithHandlers(
             remotePlugins = effectivePlugins,
-            installedStates = {
-                platform.snapshot().installed.associate { record ->
-                    record.manifest.id to ReconciledPluginState(
+            installedState = { id ->
+                platform.installedPlugin(id)?.let { record ->
+                    ReconciledPluginState(
                         version = record.manifest.version,
                         enabled = record.enabled,
                         configJson = record.configJson,
@@ -93,15 +99,24 @@ internal object PluginSyncBridge {
                     )
                 }
             },
-            onSetEnabled = { id, enabled -> platform.setPluginEnabled(id, enabled) },
-            onSetConfigJson = { id, configJson -> platform.setPluginConfigJson(id, configJson) },
-            onUninstall = { id -> platform.uninstall(id) },
+            onSetEnabled = { id, enabled ->
+                commit(id) { platform.setPluginEnabled(id, enabled, expectedIntentEpoch = capturedEpochs.getValue(id)) }
+            },
+            onSetConfigJson = { id, configJson ->
+                commit(id) { platform.setPluginConfigJson(id, configJson, expectedIntentEpoch = capturedEpochs.getValue(id)) }
+            },
+            onUninstall = { id ->
+                commit(id) { platform.uninstall(id, expectedIntentEpoch = capturedEpochs.getValue(id)) }
+            },
             onInstall = { candidate, enable, configJson ->
+                val id = candidate.entry.manifest.id
                 platform.install(
                     entry = candidate.entry,
                     customSource = candidate.customSource,
                     enableAfterInstall = enable,
                     configJson = configJson,
+                    expectedIntentEpoch = capturedEpochs.getValue(id),
+                    commitIfCurrent = { write -> commit(id, write) },
                 )
             },
             resolveCandidates = { remote ->
@@ -113,26 +128,39 @@ internal object PluginSyncBridge {
                     catalogClient = catalogClient,
                 )
             },
-            onInstallFailed = { id, error -> platform.markInstallFailed(id, error) },
+            onInstallFailed = { id, error ->
+                commit(id) { platform.markInstallFailed(id, error, expectedIntentEpoch = capturedEpochs.getValue(id)) }
+            },
+            readIntentEpoch = { id -> platform.intentEpoch(id) },
+            isStillEligible = { id ->
+                var eligible = false
+                commit(id) { eligible = platform.canReconcile(id, capturedEpochs.getValue(id)) }
+                eligible
+            },
         )
     }
 
     internal suspend fun reconcileWithHandlers(
         remotePlugins: List<UserPluginEntity>,
-        installedStates: () -> Map<String, ReconciledPluginState>,
-        onSetEnabled: (String, Boolean) -> Unit,
-        onSetConfigJson: (String, String?) -> Unit,
-        onUninstall: (String) -> Unit,
-        onInstall: (ResolvedPluginCatalogCandidate, Boolean, String?) -> PluginInstallResult,
+        installedState: (String) -> ReconciledPluginState?,
+        onSetEnabled: suspend (String, Boolean) -> Unit,
+        onSetConfigJson: suspend (String, String?) -> Unit,
+        onUninstall: suspend (String) -> Unit,
+        onInstall: suspend (ResolvedPluginCatalogCandidate, Boolean, String?) -> PluginInstallResult,
         resolveCandidates: suspend (UserPluginEntity) -> List<ResolvedPluginCatalogCandidate>,
-        onInstallFailed: (String, String) -> Unit = { _, _ -> },
+        onInstallFailed: suspend (String, String) -> Unit = { _, _ -> },
+        readIntentEpoch: (String) -> Long = { 0L },
+        isStillEligible: suspend (String) -> Boolean = { true },
     ): Map<String, String> {
-        val installed = installedStates()
+        val capturedEpochs = remotePlugins.associate { it.pluginId to readIntentEpoch(it.pluginId) }
         val failures = linkedMapOf<String, String>()
         remotePlugins.forEach { remote ->
-            val current = installed[remote.pluginId]
+            val expectedEpoch = capturedEpochs[remote.pluginId] ?: 0L
+            suspend fun fresh(): Boolean = readIntentEpoch(remote.pluginId) == expectedEpoch && isStillEligible(remote.pluginId)
+            if (!fresh()) return@forEach
+            val current = installedState(remote.pluginId)
             if (remote.deleted) {
-                if (current != null) onUninstall(remote.pluginId)
+                if (current != null && fresh()) onUninstall(remote.pluginId)
                 return@forEach
             }
             val needsInstallOrRepair = current == null ||
@@ -140,9 +168,15 @@ internal object PluginSyncBridge {
                 !current.healthy
             if (needsInstallOrRepair) {
                 val candidates = resolveCandidates(remote)
+                if (!fresh()) return@forEach
                 var installedOk = false
+                var abortedStale = false
                 var lastFailure: String? = null
                 for (candidate in candidates) {
+                    if (!fresh()) {
+                        abortedStale = true
+                        break
+                    }
                     val result = runCatching {
                         onInstall(candidate, remote.enabled, remote.configJson)
                     }.getOrElse { err ->
@@ -156,7 +190,7 @@ internal object PluginSyncBridge {
                         lastFailure = result.message
                     }
                 }
-                if (!installedOk) {
+                if (!installedOk && !abortedStale && fresh()) {
                     val message = lastFailure ?: if (candidates.isEmpty()) {
                         "所有可信目录均未找到可用安装包"
                     } else {
@@ -166,10 +200,10 @@ internal object PluginSyncBridge {
                     onInstallFailed(remote.pluginId, message)
                 }
             } else {
-                if (current.configJson != remote.configJson) {
+                if (current.configJson != remote.configJson && fresh()) {
                     onSetConfigJson(remote.pluginId, remote.configJson)
                 }
-                if (current.enabled != remote.enabled) {
+                if (current.enabled != remote.enabled && fresh()) {
                     onSetEnabled(remote.pluginId, remote.enabled)
                 }
             }

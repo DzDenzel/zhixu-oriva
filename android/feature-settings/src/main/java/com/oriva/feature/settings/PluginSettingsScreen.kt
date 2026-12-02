@@ -1,9 +1,6 @@
 package com.oriva.feature.settings
 
 import android.Manifest
-import android.content.pm.PackageManager
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +41,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -69,7 +67,6 @@ import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.oriva.app.api.ConnectionConfig
@@ -85,12 +82,15 @@ import com.oriva.design.PageAtmosphere
 import com.oriva.design.PersistentStatus
 import com.oriva.design.PresentationCard
 import com.oriva.design.RepositoryFailurePanel
+import com.oriva.design.RuntimePermissionOutcome
 import com.oriva.design.SettingSwitch
 import com.oriva.design.SettingsGlyph
 import com.oriva.design.SettingsStateTag
 import com.oriva.design.UIStatePanel
 import com.oriva.design.UiState
 import com.oriva.design.orivaAtmosphere
+import com.oriva.design.rememberRuntimePermissionRequester
+import com.oriva.design.startSettingsActivitySafely
 import com.oriva.plugin.CustomPluginSource
 import com.oriva.plugin.InstalledPluginRecord
 import com.oriva.plugin.PluginCatalogClient
@@ -134,7 +134,7 @@ internal fun mergeStoreCatalogEntries(collected: List<StoreCatalogEntry>): List<
     }
 }
 
-internal fun installWithCatalogFallbacks(
+internal inline fun installWithCatalogFallbacks(
     candidates: List<StoreCatalogEntry>,
     existingConfigJson: String?,
     installOne: (StoreCatalogEntry, String?) -> PluginInstallResult,
@@ -190,6 +190,13 @@ fun PluginSettingsScreen(
     var pendingInstallEntry by remember { mutableStateOf<StoreCatalogEntry?>(null) }
 
     val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(sync) {
+        sync.pluginWriteError.collect { error ->
+            if (error != null && snackbar.showSnackbar(error, actionLabel = "重试") == SnackbarResult.ActionPerformed) {
+                sync.retryUserPluginWrites()
+            }
+        }
+    }
     val scope = rememberCoroutineScope()
     fun feedback(text: String) { scope.launch { snackbar.showSnackbar(text) } }
     fun refreshSnapshot() { snapshot = platform.snapshot() }
@@ -274,13 +281,53 @@ fun PluginSettingsScreen(
         loadStoreCatalog()
     }
 
+    fun togglePlugin(record: InstalledPluginRecord) {
+        val identity = sync.captureUserPluginWriteIdentity()
+        val nextEnabled = !record.enabled
+        scope.launch {
+            var message: String? = null
+            try {
+                sync.withUserPluginWriteIdentity(identity) {
+                    val wasGlobalEnabled = platform.snapshot().globalEnabled
+                    platform.setPluginEnabled(
+                        id = record.manifest.id,
+                        enabled = nextEnabled,
+                        updateGlobalEnabled = nextEnabled,
+                    ) {
+                        val updated = platform.snapshot().installed.first { it.manifest.id == record.manifest.id }
+                        sync.recordUserPluginChangePersistent(
+                            pluginId = updated.manifest.id,
+                            pluginVersion = updated.manifest.version,
+                            sourceId = updated.manifest.sourceId,
+                            enabled = updated.enabled,
+                            configJson = updated.configJson,
+                            identity = identity,
+                        )
+                        val placement = formatPluginPlacementSummary(updated.manifest.contributions)
+                        message = when {
+                            nextEnabled && !wasGlobalEnabled -> "已启用 ${updated.manifest.name}（$placement · 已开启扩展总开关）"
+                            nextEnabled -> "已启用 ${updated.manifest.name}（$placement）"
+                            else -> "扩展已停用"
+                        }
+                    }
+                }
+                refreshSnapshot()
+                message?.let(::feedback)
+            } catch (stale: IllegalStateException) {
+                feedback(stale.message ?: "扩展状态更新失败，请重试")
+            }
+        }
+    }
+
     fun executeInstall(entry: StoreCatalogEntry) {
         if (installingId != null) return
+        val identity = sync.captureUserPluginWriteIdentity()
         scope.launch {
             installingId = entry.item.id
             val msg = try {
                 val existingConfig = platform.snapshot().installed.firstOrNull { it.manifest.id == entry.item.id }?.configJson
                     ?: sync.userPluginConfigJson(entry.item.id)
+                val wasGlobalEnabled = platform.snapshot().globalEnabled
                 val candidates = listOf(entry) + entry.fallbackCandidates
                 val (result, succeededEntry) = withContext(Dispatchers.IO) {
                     installWithCatalogFallbacks(candidates, existingConfig) { candidate, preservedConfig ->
@@ -289,20 +336,24 @@ fun PluginSettingsScreen(
                             customSource = candidate.customSource,
                             enableAfterInstall = true,
                             configJson = preservedConfig,
+                            updateGlobalEnabled = true,
+                            commitIfCurrent = { write -> sync.withUserPluginWriteIdentity(identity, write) },
+                            onInstalled = { record ->
+                                sync.recordUserPluginChangePersistent(
+                                    pluginId = record.manifest.id,
+                                    pluginVersion = record.manifest.version,
+                                    sourceId = record.manifest.sourceId,
+                                    enabled = record.enabled,
+                                    configJson = record.configJson,
+                                    identity = identity,
+                                )
+                            },
                         )
                     }
                 }
                 refreshSnapshot()
                 when (result) {
                     is PluginInstallResult.Installed -> {
-                        sync.recordUserPluginChange(
-                            pluginId = result.manifest.id,
-                            pluginVersion = result.manifest.version,
-                            sourceId = result.manifest.sourceId,
-                            enabled = true,
-                            configJson = existingConfig,
-                            deleted = false,
-                        )
                         val publicUrl = succeededEntry?.publicCatalogUrl
                             ?: entry.fallbackCandidates.firstOrNull { it.publicCatalogUrl != null }?.publicCatalogUrl
                         if (hasBackend && publicUrl != null) {
@@ -312,7 +363,11 @@ fun PluginSettingsScreen(
                                 catalogUrl = publicUrl,
                             )
                         }
-                        "${result.manifest.name} 已安装并启用"
+                        if (!wasGlobalEnabled && platform.snapshot().globalEnabled) {
+                            "${result.manifest.name} 已安装并启用（已开启扩展总开关）"
+                        } else {
+                            "${result.manifest.name} 已安装"
+                        }
                     }
                     is PluginInstallResult.Failed -> "安装失败：${formatPluginInstallError(result.message)}"
                 }
@@ -376,17 +431,28 @@ fun PluginSettingsScreen(
             confirmButton = {
                 DestructiveButton("卸载", onClick = {
                     val manifest = record.manifest
-                    platform.uninstall(manifest.id)
+                    val identity = sync.captureUserPluginWriteIdentity()
                     uninstallTarget = null
-                    refreshSnapshot()
-                    sync.recordUserPluginChangePersistent(
-                        pluginId = manifest.id,
-                        pluginVersion = manifest.version,
-                        sourceId = manifest.sourceId,
-                        enabled = false,
-                        deleted = true,
-                    )
-                    feedback("扩展已卸载")
+                    scope.launch {
+                        try {
+                            sync.withUserPluginWriteIdentity(identity) {
+                                platform.uninstall(manifest.id) {
+                                    sync.recordUserPluginChangePersistent(
+                                        pluginId = manifest.id,
+                                        pluginVersion = manifest.version,
+                                        sourceId = manifest.sourceId,
+                                        enabled = false,
+                                        deleted = true,
+                                        identity = identity,
+                                    )
+                                }
+                            }
+                            refreshSnapshot()
+                            feedback("扩展已卸载")
+                        } catch (stale: IllegalStateException) {
+                            feedback(stale.message ?: "扩展卸载失败，请重试")
+                        }
+                    }
                 })
             },
             dismissButton = { TextButton(onClick = { uninstallTarget = null }) { Text("取消") } },
@@ -624,21 +690,7 @@ fun PluginSettingsScreen(
                                 record = record,
                                 snapshot = snapshot,
                                 onOpen = { onOpenPlugin(record.manifest.id) },
-                                onToggle = {
-                                    val nextEnabled = !record.enabled
-                                    val placement = formatPluginPlacementSummary(record.manifest.contributions)
-                                    platform.setPluginEnabled(record.manifest.id, nextEnabled)
-                                    feedback(if (nextEnabled) "已启用 ${record.manifest.name}（$placement）" else "扩展已停用")
-                                    refreshSnapshot()
-                                    sync.recordUserPluginChangePersistent(
-                                        pluginId = record.manifest.id,
-                                        pluginVersion = record.manifest.version,
-                                        sourceId = record.manifest.sourceId,
-                                        enabled = nextEnabled,
-                                        configJson = record.configJson,
-                                        deleted = false,
-                                    )
-                                },
+                                onToggle = { togglePlugin(record) },
                                 onUninstall = { uninstallTarget = record },
                             )
                         }
@@ -678,21 +730,7 @@ fun PluginSettingsScreen(
                                 record = record,
                                 snapshot = snapshot,
                                 onOpen = { onOpenPlugin(record.manifest.id) },
-                                onToggle = {
-                                    val nextEnabled = !record.enabled
-                                    val placement = formatPluginPlacementSummary(record.manifest.contributions)
-                                    platform.setPluginEnabled(record.manifest.id, nextEnabled)
-                                    feedback(if (nextEnabled) "已启用 ${record.manifest.name}（$placement）" else "扩展已停用")
-                                    refreshSnapshot()
-                                    sync.recordUserPluginChangePersistent(
-                                        pluginId = record.manifest.id,
-                                        pluginVersion = record.manifest.version,
-                                        sourceId = record.manifest.sourceId,
-                                        enabled = nextEnabled,
-                                        configJson = record.configJson,
-                                        deleted = false,
-                                    )
-                                },
+                                onToggle = { togglePlugin(record) },
                                 onUninstall = { uninstallTarget = record },
                             )
                         }
@@ -915,6 +953,13 @@ fun PluginRepositoryScreen(sourceType: PluginSourceType, onBack: () -> Unit) {
     var loadError by remember { mutableStateOf<String?>(null) }
     var installingId by remember { mutableStateOf<String?>(null) }
     val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(sync) {
+        sync.pluginWriteError.collect { error ->
+            if (error != null && snackbar.showSnackbar(error, actionLabel = "重试") == SnackbarResult.ActionPerformed) {
+                sync.retryUserPluginWrites()
+            }
+        }
+    }
 
     val sourcePath = if (sourceType == PluginSourceType.OFFICIAL) "official" else "third-party"
     val connection by ConnectionStore.state.collectAsState()
@@ -1021,13 +1066,16 @@ fun PluginRepositoryScreen(sourceType: PluginSourceType, onBack: () -> Unit) {
                         isEnabled = installed?.enabled == true,
                     )
                     CatalogPluginCard(item, sourceType, presentation, installingId == item.id, installingId == null) {
-                        if (installingId == null) scope.launch {
+                        if (installingId != null) return@CatalogPluginCard
+                        val identity = sync.captureUserPluginWriteIdentity()
+                        scope.launch {
                             installingId = item.id
                             val message = try {
                                 val doc = catalog!!
                                 if (activeCustomSource != null) {
                                     PluginSourcePolicy.validateCatalogForCustomSource(activeCustomSource, doc)
                                 }
+                                val wasGlobalEnabled = platform.snapshot().globalEnabled
                                 val existingConfig = installed?.configJson ?: sync.userPluginConfigJson(item.id)
                                 val result = withContext(Dispatchers.IO) {
                                     platform.install(
@@ -1035,20 +1083,28 @@ fun PluginRepositoryScreen(sourceType: PluginSourceType, onBack: () -> Unit) {
                                         customSource = activeCustomSource,
                                         enableAfterInstall = true,
                                         configJson = existingConfig,
+                                        updateGlobalEnabled = true,
+                                        commitIfCurrent = { write -> sync.withUserPluginWriteIdentity(identity, write) },
+                                        onInstalled = { record ->
+                                            sync.recordUserPluginChangePersistent(
+                                                pluginId = record.manifest.id,
+                                                pluginVersion = record.manifest.version,
+                                                sourceId = record.manifest.sourceId,
+                                                enabled = record.enabled,
+                                                configJson = record.configJson,
+                                                identity = identity,
+                                            )
+                                        },
                                     )
                                 }
                                 platformSnapshot = platform.snapshot()
                                 when (result) {
                                     is PluginInstallResult.Installed -> {
-                                        sync.recordUserPluginChange(
-                                            pluginId = result.manifest.id,
-                                            pluginVersion = result.manifest.version,
-                                            sourceId = result.manifest.sourceId,
-                                            enabled = true,
-                                            configJson = existingConfig,
-                                            deleted = false,
-                                        )
-                                        "${result.manifest.name} 已安装并启用"
+                                        if (!wasGlobalEnabled && platformSnapshot.globalEnabled) {
+                                            "${result.manifest.name} 已安装并启用（已开启扩展总开关）"
+                                        } else {
+                                            "${result.manifest.name} 已安装"
+                                        }
                                     }
                                     is PluginInstallResult.Failed -> "安装失败：${formatPluginInstallError(result.message)}"
                                 }
@@ -1148,9 +1204,27 @@ private fun AddCustomPluginSourceDialog(
     var showScanner by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) showScanner = true
-        else errorMessage = "未获得相机权限，请直接粘贴目录地址"
+    var showCameraSettings by remember { mutableStateOf(false) }
+    val cameraRequester = rememberRuntimePermissionRequester("CAMERA_QR") { outcome ->
+        when (outcome) {
+            RuntimePermissionOutcome.GRANTED -> {
+                showCameraSettings = false
+                showScanner = true
+            }
+            RuntimePermissionOutcome.CANCELLED -> Unit
+            RuntimePermissionOutcome.DENIED_CAN_RETRY -> {
+                showCameraSettings = true
+                errorMessage = "未获得相机权限，可重试扫码或直接粘贴目录地址"
+            }
+            RuntimePermissionOutcome.PERMANENTLY_DENIED_OPEN_SETTINGS -> {
+                showCameraSettings = true
+                errorMessage = "相机权限已被系统关闭，请在应用权限设置中开启后扫码"
+                startSettingsActivitySafely(
+                    context = context,
+                    intent = com.oriva.app.security.PermissionIntent.appDetails(context),
+                )
+            }
+        }
     }
 
     if (showScanner) {
@@ -1189,11 +1263,7 @@ private fun AddCustomPluginSourceDialog(
                     placeholder = { Text("https://example.org/catalog.json") },
                     trailingIcon = {
                         IconButton(onClick = {
-                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                                showScanner = true
-                            } else {
-                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                            }
+                            cameraRequester.request(listOf(Manifest.permission.CAMERA))
                         }) {
                             Icon(Icons.Outlined.QrCodeScanner, contentDescription = "扫码填入地址")
                         }
@@ -1208,6 +1278,11 @@ private fun AddCustomPluginSourceDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (showCameraSettings) {
+                    TextButton(onClick = {
+                        startSettingsActivitySafely(context, com.oriva.app.security.PermissionIntent.appDetails(context))
+                    }) { Text("打开相机权限设置") }
+                }
                 TextButton(onClick = { showAdvanced = !showAdvanced }) {
                     Text(if (showAdvanced) "收起签名与网络设置" else "签名指纹与内网设置")
                 }

@@ -100,4 +100,93 @@ class ChineseCalendarInfoTest {
         assertNull(ChineseCalendarInfo.fromIsoDate("1900-12-31"))
         assertNull(ChineseCalendarInfo.fromIsoDate("2101-01-01"))
     }
+
+    @Test
+    fun `all 73049 supported Gregorian dates round trip including leap months`() {
+        for (year in ChineseCalendarInfo.MIN_YEAR..ChineseCalendarInfo.MAX_YEAR) {
+            val terms = mutableListOf<String>()
+            for (month in 1..12) {
+                for (day in 1..ChineseCalendarInfo.solarMonthDays(year, month)) {
+                    val date = checkNotNull(ChineseCalendarInfo.fromGregorian(year, month, day))
+                    val result = ChineseCalendarInfo.toGregorian(
+                        date.lunarYear, date.lunarMonth, date.lunarDay, date.isLeapMonth,
+                    )
+                    assertEquals(date.isoDate, result?.isoDate)
+                    date.solarTerm?.let(terms::add)
+                }
+            }
+            assertEquals("Gregorian year $year", 24, terms.size)
+            assertEquals("Gregorian year $year", 24, terms.toSet().size)
+        }
+    }
+
+    @Test
+    fun `inverse validates leap months smaller months and supported bounds`() {
+        fun iso(year: Int, month: Int, day: Int, leap: Boolean = false) =
+            ChineseCalendarInfo.toGregorian(year, month, day, leap)?.isoDate
+        assertEquals("2025-07-25", iso(2025, 6, 1, true))
+        assertEquals("2025-08-22", iso(2025, 6, 29, true))
+        assertNull(iso(2025, 6, 30, true))
+        assertNull(iso(2025, 7, 1, true))
+        assertNull(iso(2026, 12, 30))
+        assertNull(iso(2026, 0, 1))
+        assertNull(iso(2026, 13, 1))
+        assertNull(iso(2026, 1, 0))
+        assertNull(iso(2026, 1, 31))
+        assertNull(iso(1900, 1, 1))
+        assertNull(iso(2100, 12, 29))
+        assertNull(iso(Int.MAX_VALUE, 1, 1))
+        assertEquals("2018-11-07", iso(2018, 9, 30))
+        assertEquals("2018-11-08", iso(2018, 10, 1))
+        assertEquals("2030-02-02", iso(2029, 12, 30))
+        assertEquals("2030-02-03", iso(2030, 1, 1))
+        assertEquals("2033-12-22", iso(2033, 11, 1, true))
+        val eve = ChineseCalendarInfo.toGregorian(2026, 12, 29)
+        assertEquals("2027-02-05", eve?.isoDate)
+        assertEquals("除夕", eve?.primarySubLabel)
+        val newYear = ChineseCalendarInfo.toGregorian(2027, 1, 1)
+        assertEquals("2027-02-06", newYear?.isoDate)
+        assertEquals("春节", newYear?.primarySubLabel)
+    }
+
+    @Test
+    fun `all HKO midnight solar term corrections use the official civil day`() {
+        val cases = mapOf(
+            "1912-10-09" to "寒露", "1912-11-23" to "小雪", "1913-09-24" to "秋分",
+            "1923-02-19" to "雨水", "1927-09-08" to "白露", "1928-06-21" to "夏至",
+            "1950-04-20" to "谷雨", "1951-12-23" to "冬至", "1979-01-21" to "大寒",
+            "2014-03-06" to "惊蛰", "2016-07-07" to "小暑", "2045-07-07" to "小暑",
+            "2047-03-06" to "惊蛰", "2051-03-20" to "春分", "2082-01-20" to "大寒",
+            "2097-05-05" to "立夏",
+        )
+        cases.forEach { (iso, expected) ->
+            assertEquals(iso, expected, ChineseCalendarInfo.fromIsoDate(iso)?.solarTerm)
+        }
+    }
+
+    @Test
+    fun `each 2027 date has the exact statutory badge and rest dates have a festival label`() {
+        val year = java.time.Year.of(2027)
+        val dates = (1..year.length()).map(year::atDay)
+        val rest = setOf(
+            "01-01", "01-02", "01-03", "02-05", "02-06", "02-07", "02-08", "02-09", "02-10",
+            "02-11", "02-12", "02-13", "04-03", "04-04", "04-05", "05-01", "05-02", "05-03",
+            "05-04", "05-05", "06-09", "09-15", "10-01", "10-02", "10-03", "10-04", "10-05",
+            "10-06", "10-07",
+        )
+        val work = setOf("01-31", "02-14", "05-08", "09-26", "10-09")
+        for (date in dates) {
+            val iso = date.toString()
+            val expected = when (iso.substring(5)) {
+                in rest -> HolidayBadge.REST
+                in work -> HolidayBadge.WORK
+                else -> null
+            }
+            val actual = checkNotNull(ChineseCalendarInfo.fromIsoDate(iso))
+            assertEquals(iso, expected, actual.holidayBadge)
+            assertEquals(iso, expected == HolidayBadge.REST, actual.statutoryHoliday != null)
+        }
+        assertEquals("劳动节", ChineseCalendarInfo.fromIsoDate("2026-05-02")?.primarySubLabel)
+        assertEquals("劳动节", ChineseCalendarInfo.fromIsoDate("2027-05-05")?.primarySubLabel)
+    }
 }

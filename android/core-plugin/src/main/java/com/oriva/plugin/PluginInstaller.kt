@@ -55,6 +55,13 @@ class PluginInstaller(
         entry: PluginCatalogEntry,
         safeMode: Boolean = false,
         customSource: CustomPluginSource? = null,
+    ): PluginInstallResult = installWithCommit(entry, safeMode, customSource) { persist -> persist() }
+
+    internal inline fun installWithCommit(
+        entry: PluginCatalogEntry,
+        safeMode: Boolean,
+        customSource: CustomPluginSource?,
+        commit: (() -> PluginInstallResult.Installed) -> PluginInstallResult,
     ): PluginInstallResult {
         if (!PluginSourcePolicy.canDownloadFromSource(entry.manifest.sourceType, safeMode)) {
             return PluginInstallResult.Failed("安全模式已开启，已禁止下载第三方来源插件")
@@ -78,15 +85,18 @@ class PluginInstaller(
             if (entry.sha256.isNotBlank()) {
                 require(verified.sha256.equals(entry.sha256, ignoreCase = true)) { "Plugin checksum mismatch" }
             }
-            val installed = artifactStore.persist(temp, verified.manifest)
-            PluginInstallResult.Installed(
-                verified.manifest,
-                installed,
-                bytes,
-                verified.sha256,
-                verified.signerFingerprint,
-            )
-        } catch (failure: Throwable) {
+            commit {
+                PluginInstallResult.Installed(
+                    verified.manifest,
+                    artifactStore.persist(temp, verified.manifest),
+                    bytes,
+                    verified.sha256,
+                    verified.signerFingerprint,
+                )
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
             PluginInstallResult.Failed(failure.message ?: failure::class.java.simpleName)
         } finally {
             temp.delete()

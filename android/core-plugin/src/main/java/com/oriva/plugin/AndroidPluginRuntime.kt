@@ -6,6 +6,10 @@ import java.io.File
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -103,13 +107,19 @@ class FilePluginArtifactStore(context: Context) : PluginArtifactStore {
         val directory = File(root, "${safeSegment(manifest.id)}/${safeSegment(manifest.version)}")
         require(directory.mkdirs() || directory.isDirectory) { "Cannot create plugin directory" }
         val target = File(directory, "plugin.plp")
-        source.copyTo(target, overwrite = true)
-        ReadOnlyPluginArtifact.seal(target)
-        return target
+        val staged = File.createTempFile("plugin-", ".plp", directory)
+        try {
+            source.copyTo(staged, overwrite = true)
+            ReadOnlyPluginArtifact.seal(staged)
+            android.system.Os.rename(staged.absolutePath, target.absolutePath)
+            return target
+        } finally {
+            staged.delete()
+        }
     }
 
     private fun safeSegment(value: String): String {
-        require(value.matches(Regex("[A-Za-z0-9._-]+"))) { "Unsafe plugin path segment" }
+        require(value.matches(Regex("[A-Za-z0-9._-]+")) && value !in setOf(".", "..")) { "Unsafe plugin path segment" }
         return value
     }
 }
@@ -174,6 +184,7 @@ class ExternalPluginLoader(
 }
 
 object PluginRuntimeRegistry {
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val loaded = MutableStateFlow<List<LoadedPlugin>>(emptyList())
     val plugins: StateFlow<List<LoadedPlugin>> = loaded.asStateFlow()
     private val contributionRevisionFlow = MutableStateFlow(0L)
@@ -202,10 +213,11 @@ object PluginRuntimeRegistry {
     }
 
     fun replace(plugins: List<LoadedPlugin>) {
-        loaded.value.filter { old -> plugins.none { it.instance === old.instance } }.forEach {
-            (it.instance as? java.io.Closeable)?.close()
-        }
+        val previous = loaded.value
         loaded.value = plugins.toList()
+        val removed = previous.filter { old -> plugins.none { it.instance === old.instance } }
+        // Revocation is immediate. Closing plugin-provided code must not run under a host write lock.
+        if (removed.isNotEmpty()) cleanupScope.launch { closeRuntimes(removed) }
         notifyContributionsUpdated()
         val activeIds = plugins.mapTo(mutableSetOf()) { it.manifest.id }
         jsDecisionExecutors.entries.forEach { (id, executor) ->
@@ -215,6 +227,16 @@ object PluginRuntimeRegistry {
         actionExecutors.entries.forEach { (id, executor) ->
             // Quarantine lasts until process restart: reloading must not spawn more stuck workers.
             if (id !in activeIds && !executor.isQuarantined && actionExecutors.remove(id, executor)) executor.close()
+        }
+    }
+
+    internal fun closeRuntimes(plugins: List<LoadedPlugin>) {
+        for (plugin in plugins) {
+            try {
+                (plugin.instance as? java.io.Closeable)?.close()
+            } catch (error: Exception) {
+                android.util.Log.w("OrivaPlugin", "Failed to close plugin ${plugin.manifest.id}", error)
+            }
         }
     }
 

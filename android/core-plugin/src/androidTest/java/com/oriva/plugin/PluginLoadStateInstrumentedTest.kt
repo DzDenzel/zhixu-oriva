@@ -3,6 +3,8 @@ package com.oriva.plugin
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -92,5 +94,108 @@ class PluginLoadStateInstrumentedTest {
             assertFalse(actions.isQuarantined)
             future.get(3, TimeUnit.SECONDS)
         } finally { actions.close(); runtime.close(); decision.shutdownNow() }
+    }
+
+    @Test fun remoteEnableInstallAndRepairKeepTheLocalGlobalSwitchOff() = runBlocking<Unit> {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        check(context.packageName == "com.oriva.core.plugin.test")
+        val platform = PluginPlatform.get(context)
+        val store = PluginStateStore(context)
+        val initial = platform.snapshot()
+        val previousTransport = PluginPublicTransport.get
+        val previousQueries = PluginHostQueries.provider
+        val queries = java.util.concurrent.atomic.AtomicInteger()
+        PluginHostQueries.provider = object : PluginQueryProvider {
+            override fun queryPlan(id: Long): String { queries.incrementAndGet(); return "{}" }
+            override fun queryToday(date: String) = "{}"
+            override fun queryReport(period: String) = "{}"
+        }
+        val bytes = instrumentation.context.assets.open("late-load-fixture.pljs").use { it.readBytes() }
+        val id = "late-load-fixture"
+        val manifest = PluginManifest(id, "Late load", "1", 2, "main", "official", PluginSourceType.OFFICIAL,
+            requiredCapabilities = setOf(PluginCapability.QUERY_PLAN), type = PluginType.JS)
+        val entry = PluginCatalogEntry(manifest, "https://example.com/late.pljs", "")
+        PluginPublicTransport.get = { bytes }
+        try {
+            platform.setGlobalEnabled(false)
+            suspend fun assertRemainsOff(before: Long) {
+                withTimeout(5000) { platform.completedLoads.first { it > before } }
+                assertFalse(platform.snapshot().globalEnabled)
+                assertTrue(platform.snapshot().installed.first { it.manifest.id == id }.enabled)
+                assertEquals(0, queries.get())
+            }
+            val beforeInstall = platform.completedLoads.value
+            assertTrue(platform.install(entry, enableAfterInstall = true,
+                expectedIntentEpoch = platform.intentEpoch(id)) is PluginInstallResult.Installed)
+            assertRemainsOff(beforeInstall)
+            platform.setPluginEnabled(id, false)
+            val beforeEnable = platform.completedLoads.value
+            assertTrue(platform.setPluginEnabled(id, true, expectedIntentEpoch = platform.intentEpoch(id)))
+            assertRemainsOff(beforeEnable)
+
+            val installed = platform.snapshot().installed.first { it.manifest.id == id }
+            store.save(installed.copy(manifest = installed.manifest.copy(version = "0")))
+            val beforeRepair = platform.completedLoads.value
+            assertTrue(platform.install(entry, enableAfterInstall = true,
+                expectedIntentEpoch = platform.intentEpoch(id)) is PluginInstallResult.Installed)
+            assertRemainsOff(beforeRepair)
+            assertEquals("1", platform.snapshot().installed.first { it.manifest.id == id }.manifest.version)
+            platform.markInstallFailed(id, "network unavailable", expectedIntentEpoch = platform.intentEpoch(id))
+            assertTrue(platform.snapshot().installed.first { it.manifest.id == id }.enabled)
+        } finally {
+            platform.uninstall(id)
+            platform.setGlobalEnabled(initial.globalEnabled)
+            PluginPublicTransport.get = previousTransport
+            PluginHostQueries.provider = previousQueries
+        }
+    }
+
+    @Test fun aStaleDownloadCannotReplaceTheCommittedReinstallArtifact() = runBlocking<Unit> {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        check(context.packageName == "com.oriva.core.plugin.test")
+        val platform = PluginPlatform.get(context)
+        val initial = platform.snapshot()
+        val previousTransport = PluginPublicTransport.get
+        val bytes = instrumentation.context.assets.open("late-load-fixture.pljs").use { it.readBytes() }
+        val id = "late-load-fixture"
+        val manifest = PluginManifest(id, "Late load", "1", 2, "main", "official", PluginSourceType.OFFICIAL,
+            requiredCapabilities = setOf(PluginCapability.QUERY_PLAN), type = PluginType.JS)
+        val entry = PluginCatalogEntry(manifest, "https://example.com/late.pljs", "")
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val counter = java.util.concurrent.atomic.AtomicInteger()
+        PluginPublicTransport.get = {
+            if (counter.getAndIncrement() == 0) {
+                started.countDown()
+                check(release.await(8, TimeUnit.SECONDS))
+            }
+            bytes
+        }
+        try {
+            platform.setGlobalEnabled(false)
+            val epoch = platform.intentEpoch(id)
+            val stale = async(Dispatchers.IO) { platform.install(entry, expectedIntentEpoch = epoch) }
+            try {
+                assertTrue(started.await(5, TimeUnit.SECONDS))
+                val latest = platform.install(entry, enableAfterInstall = true, configJson = """{"latest":true}""")
+                assertTrue(latest is PluginInstallResult.Installed)
+                val path = (latest as PluginInstallResult.Installed).file.absolutePath
+                val inode = android.system.Os.stat(path).st_ino
+                release.countDown()
+                assertTrue(stale.await() is PluginInstallResult.Failed)
+                assertEquals(inode, android.system.Os.stat(path).st_ino)
+                val state = platform.snapshot().installed.first { it.manifest.id == id }
+                assertTrue(state.enabled)
+                assertEquals("""{"latest":true}""", state.configJson)
+            } finally {
+                release.countDown()
+            }
+        } finally {
+            platform.uninstall(id)
+            platform.setGlobalEnabled(initial.globalEnabled)
+            PluginPublicTransport.get = previousTransport
+        }
     }
 }

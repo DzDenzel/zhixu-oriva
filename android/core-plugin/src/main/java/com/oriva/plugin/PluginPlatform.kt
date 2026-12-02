@@ -53,6 +53,9 @@ class PluginPlatform private constructor(context: Context) {
     private val completedLoad = MutableStateFlow(0L)
     internal val completedLoads = completedLoad.asStateFlow()
     private val reloadLock = Any()
+    private val intentEpochs = mutableMapOf<String, Long>()
+    private val activeLocalInstalls = mutableMapOf<String, Long>()
+    private var globalSwitchEpoch = 0L
     private val installer = PluginInstaller(
         downloader = HttpPluginDownloader(),
         verifier = verifier,
@@ -60,27 +63,43 @@ class PluginPlatform private constructor(context: Context) {
         tempFileFactory = { File.createTempFile("download-", ".plp", appContext.cacheDir) },
     )
 
+    private fun bumpIntentEpoch(id: String): Long =
+        ((intentEpochs[id] ?: 0L) + 1L).also { intentEpochs[id] = it }
+
+    fun intentEpoch(id: String): Long = synchronized(reloadLock) { intentEpochs[id] ?: 0L }
+
+    fun canReconcile(id: String, expectedIntentEpoch: Long): Boolean = synchronized(reloadLock) {
+        intentEpoch(id) == expectedIntentEpoch && id !in activeLocalInstalls
+    }
+
     init {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             for (request in reloadRequests) {
                 val generation = revision.get()
                 val errors = mutableListOf<Pair<InstalledPluginRecord, String?>>()
-                val plugins = loader.loadEffective { record, error -> errors += record to error }
-                synchronized(reloadLock) {
-                    if (generation == revision.get()) {
-                        errors.forEach { (record, error) -> stateStore.setError(record.manifest.id, error) }
-                        PluginRuntimeRegistry.replace(plugins)
-                        currentSnapshot.value = stateStore.snapshot()
-                        completedLoad.value = generation
-                    }
-                    else plugins.forEach { (it.instance as? java.io.Closeable)?.close() }
+                val plugins = try {
+                    loader.loadEffective { record, error -> errors += record to error }
+                } catch (error: Exception) {
+                    android.util.Log.w("OrivaPlugin", "Plugin reload failed", error)
+                    emptyList()
                 }
+                val published = synchronized(reloadLock) {
+                    if (generation != revision.get()) return@synchronized false
+                    errors.forEach { (record, error) -> stateStore.setError(record.manifest.id, error) }
+                    PluginRuntimeRegistry.replace(plugins)
+                    currentSnapshot.value = stateStore.snapshot()
+                    completedLoad.value = generation
+                    true
+                }
+                if (!published) PluginRuntimeRegistry.closeRuntimes(plugins)
             }
         }
         reload()
     }
 
     fun snapshot(): PluginPlatformSnapshot = stateStore.snapshot()
+
+    fun installedPlugin(id: String): InstalledPluginRecord? = stateStore.record(id)
 
     fun customSources(): List<CustomPluginSource> = sourceStore.list()
 
@@ -104,74 +123,117 @@ class PluginPlatform private constructor(context: Context) {
     }
 
     fun setGlobalEnabled(enabled: Boolean) = synchronized(reloadLock) {
+        globalSwitchEpoch++
         stateStore.setGlobalEnabled(enabled)
-        reload()
+        runCatching { reload() }
+        Unit
     }
 
     fun setSafeMode(enabled: Boolean) = synchronized(reloadLock) {
         stateStore.setSafeMode(enabled)
-        reload()
+        runCatching { reload() }
+        Unit
     }
 
-    fun install(
+    suspend fun install(
         entry: PluginCatalogEntry,
         customSource: CustomPluginSource? = null,
         enableAfterInstall: Boolean = false,
         configJson: String? = null,
+        updateGlobalEnabled: Boolean = false,
+        expectedIntentEpoch: Long? = null,
+        commitIfCurrent: suspend (() -> Unit) -> Unit = { it() },
+        onInstalled: (InstalledPluginRecord) -> Unit = {},
     ): PluginInstallResult {
-        val effectiveSafeMode = if (customSource == null && entry.manifest.sourceId in PluginTrustAnchors.fingerprintsBySource) {
-            false
-        } else {
-            stateStore.snapshot().safeMode
+        val pluginId = entry.manifest.id
+        val localInstall = expectedIntentEpoch == null
+        val (epoch, switchEpoch) = synchronized(reloadLock) {
+            val epoch = expectedIntentEpoch ?: bumpIntentEpoch(pluginId).also { activeLocalInstalls[pluginId] = it }
+            epoch to globalSwitchEpoch
         }
-        val result = installer.install(
-            entry,
-            safeMode = effectiveSafeMode,
-            customSource = customSource,
-        )
-        if (result is PluginInstallResult.Installed) {
-            synchronized(reloadLock) {
-                val resolvedConfigJson = configJson ?: stateStore.record(result.manifest.id)?.configJson
-                if (enableAfterInstall && !stateStore.snapshot().globalEnabled) {
-                    stateStore.setGlobalEnabled(true)
+        val stale = PluginInstallResult.Failed("本地插件状态已更新，请重试")
+        if (!localInstall && !canReconcile(pluginId, epoch)) return stale
+        val effectiveSafeMode = stateStore.snapshot().safeMode &&
+            (customSource != null || entry.manifest.sourceId !in PluginTrustAnchors.fingerprintsBySource)
+        try {
+            return installer.installWithCommit(entry, effectiveSafeMode, customSource) { persist ->
+                var outcome: PluginInstallResult = stale
+                commitIfCurrent {
+                    synchronized(reloadLock) {
+                        val current = if (localInstall) intentEpoch(pluginId) == epoch else canReconcile(pluginId, epoch)
+                        if (current) {
+                            val result = persist()
+                            val record = InstalledPluginRecord(
+                                manifest = result.manifest,
+                                path = result.file.absolutePath,
+                                sha256 = result.sha256,
+                                signerFingerprint = result.signerFingerprint,
+                                enabled = enableAfterInstall,
+                                configJson = if (localInstall) configJson ?: stateStore.record(pluginId)?.configJson else configJson,
+                            )
+                            stateStore.save(record)
+                            if (localInstall) bumpIntentEpoch(pluginId)
+                            if (enableAfterInstall && updateGlobalEnabled && globalSwitchEpoch == switchEpoch) {
+                                stateStore.setGlobalEnabled(true)
+                            }
+                            onInstalled(record)
+                            reload()
+                            outcome = result
+                        }
+                    }
                 }
-                stateStore.save(
-                    InstalledPluginRecord(
-                        manifest = result.manifest,
-                        path = result.file.absolutePath,
-                        sha256 = result.sha256,
-                        signerFingerprint = result.signerFingerprint,
-                        enabled = enableAfterInstall,
-                        configJson = resolvedConfigJson,
-                    )
-                )
-                reload()
+                outcome
+            }
+        } finally {
+            if (localInstall) synchronized(reloadLock) {
+                if (activeLocalInstalls[pluginId] == epoch) activeLocalInstalls.remove(pluginId)
             }
         }
-        return result
     }
 
-    fun setPluginEnabled(id: String, enabled: Boolean): Boolean = synchronized(reloadLock) {
-        if (enabled && !stateStore.snapshot().globalEnabled) {
+    fun setPluginEnabled(
+        id: String,
+        enabled: Boolean,
+        updateGlobalEnabled: Boolean = false,
+        expectedIntentEpoch: Long? = null,
+        onCommitted: () -> Unit = {},
+    ): Boolean = synchronized(reloadLock) {
+        if (expectedIntentEpoch == null) bumpIntentEpoch(id)
+        if (expectedIntentEpoch != null && !canReconcile(id, expectedIntentEpoch)) return@synchronized false
+        if (!stateStore.setEnabled(id, enabled)) return@synchronized false
+        if (enabled && updateGlobalEnabled) {
+            globalSwitchEpoch++
             stateStore.setGlobalEnabled(true)
         }
-        stateStore.setEnabled(id, enabled).also { reload() }
+        onCommitted()
+        reload()
+        true
     }
 
-    fun setPluginConfigJson(id: String, configJson: String?): Boolean = synchronized(reloadLock) {
-        stateStore.setConfigJson(id, configJson).also { changed -> if (changed) reload() }
+    fun setPluginConfigJson(
+        id: String,
+        configJson: String?,
+        expectedIntentEpoch: Long? = null,
+        onCommitted: () -> Unit = {},
+    ): Boolean = synchronized(reloadLock) {
+        if (expectedIntentEpoch == null) bumpIntentEpoch(id)
+        if (expectedIntentEpoch != null && !canReconcile(id, expectedIntentEpoch)) return@synchronized false
+        stateStore.setConfigJson(id, configJson).also { changed -> if (changed) { onCommitted(); reload() } }
     }
 
-    fun markInstallFailed(id: String, message: String) = synchronized(reloadLock) {
+    fun markInstallFailed(
+        id: String,
+        message: String,
+        expectedIntentEpoch: Long? = null,
+    ) = synchronized(reloadLock) {
+        if (expectedIntentEpoch != null && !canReconcile(id, expectedIntentEpoch)) return@synchronized
         if (stateStore.record(id) != null) {
-            stateStore.setEnabled(id, false)
             stateStore.setError(id, message)
-            reload()
+            currentSnapshot.value = stateStore.snapshot()
         }
     }
 
     fun isArtifactHealthy(record: InstalledPluginRecord): Boolean {
-        if (record.lastError != null) return false
         val artifact = File(record.path)
         if (!artifact.isFile || artifact.length() <= 0L) return false
         return runCatching {
@@ -179,17 +241,28 @@ class PluginPlatform private constructor(context: Context) {
         }.getOrDefault(false)
     }
 
-    fun uninstall(id: String): Boolean = synchronized(reloadLock) {
-        stateStore.uninstall(id).also { reload() }
+    fun uninstall(
+        id: String,
+        expectedIntentEpoch: Long? = null,
+        onCommitted: () -> Unit = {},
+    ): Boolean = synchronized(reloadLock) {
+        if (expectedIntentEpoch == null) bumpIntentEpoch(id)
+        if (expectedIntentEpoch != null && !canReconcile(id, expectedIntentEpoch)) return@synchronized false
+        stateStore.uninstall(id).also { changed -> if (changed) { onCommitted(); reload() } }
     }
 
     fun reload() {
         // Revoke stale callbacks immediately; validation and native initialization never run on UI.
         synchronized(reloadLock) {
             revision.incrementAndGet()
-            PluginRuntimeRegistry.replace(emptyList())
-            currentSnapshot.value = stateStore.snapshot()
-            reloadRequests.trySend(Unit)
+            try {
+                PluginRuntimeRegistry.replace(emptyList())
+            } catch (error: Exception) {
+                android.util.Log.w("OrivaPlugin", "Plugin runtime cleanup failed", error)
+            } finally {
+                currentSnapshot.value = stateStore.snapshot()
+                reloadRequests.trySend(Unit)
+            }
         }
     }
 

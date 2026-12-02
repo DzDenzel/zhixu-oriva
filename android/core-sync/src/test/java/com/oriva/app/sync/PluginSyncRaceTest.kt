@@ -1,10 +1,13 @@
 package com.oriva.app.sync
 
+import com.oriva.app.record.EffectiveUserPluginsSnapshot
 import com.oriva.app.record.entity.UserPluginEntity
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -59,10 +62,11 @@ class PluginSyncRaceTest {
                 pushSucceeded = pushSucceeded,
                 hasPulledUserPlugins = true,
                 awaitPendingWrites = { queue.awaitIdle() },
-                pendingUserPluginIds = { if (pendingUpsert) setOf("quick-notes") else emptySet() },
-                effectiveUserPlugins = { pulled },
+                readEffectiveSnapshot = {
+                    EffectiveUserPluginsSnapshot("inst\n1", pulled, if (pendingUpsert) setOf("quick-notes") else emptySet())
+                },
             )
-            safe?.forEach { if (it.pluginId == "quick-notes") runtimeEnabled = it.enabled }
+            safe?.plugins?.forEach { if (it.pluginId == "quick-notes") runtimeEnabled = it.enabled }
         }
 
         // Let refresh reach awaitIdle(), then release the in-flight DB write.
@@ -107,12 +111,11 @@ class PluginSyncRaceTest {
             pushSucceeded = false,
             hasPulledUserPlugins = true,
             awaitPendingWrites = { queue.awaitIdle() },
-            pendingUserPluginIds = { setOf("quick-notes") },
-            effectiveUserPlugins = { listOf(entity("quick-notes", enabled = false)) },
+            readEffectiveSnapshot = { error("A failed push must skip projection") },
         )
 
         assertNull(safe)
-        safe?.forEach { if (it.pluginId == "quick-notes") runtimeEnabled = it.enabled }
+        safe?.plugins?.forEach { if (it.pluginId == "quick-notes") runtimeEnabled = it.enabled }
         assertTrue(runtimeEnabled)
     }
 
@@ -126,16 +129,15 @@ class PluginSyncRaceTest {
             pushSucceeded = true,
             hasPulledUserPlugins = true,
             awaitPendingWrites = { queue.awaitIdle() },
-            pendingUserPluginIds = { setOf("quick-notes") },
-            effectiveUserPlugins = {
-                listOf(
+            readEffectiveSnapshot = {
+                EffectiveUserPluginsSnapshot("inst\n1", listOf(
                     entity("quick-notes", enabled = false),
                     entity("other-plugin", enabled = true),
-                )
+                ), setOf("quick-notes"))
             },
         )
 
-        safe?.forEach {
+        safe?.plugins?.forEach {
             when (it.pluginId) {
                 "quick-notes" -> quickNotesRuntime = it.enabled
                 "other-plugin" -> otherRuntime = it.enabled
@@ -143,5 +145,39 @@ class PluginSyncRaceTest {
         }
         assertTrue(quickNotesRuntime)
         assertTrue(otherRuntime)
+    }
+
+    @Test
+    fun `cancelling a waiting tail preserves the barrier and skips only its action`() = runBlocking {
+        val queue = UserPluginWriteQueue(this)
+        val release = CompletableDeferred<Unit>()
+        val events = mutableListOf<String>()
+        queue.enqueue {
+            release.await()
+            events += "first"
+        }
+        val cancelled = queue.enqueue { events += "cancelled" }
+        yield()
+        cancelled.cancel()
+        val last = queue.enqueue { events += "last" }
+        val idle = launch { queue.awaitIdle(); events += "idle" }
+        yield()
+        assertTrue(events.isEmpty())
+        assertFalse(idle.isCompleted)
+        release.complete(Unit)
+        last.await()
+        idle.join()
+        assertEquals(listOf("first", "last", "idle"), events)
+    }
+
+    @Test
+    fun `persistence failure is observable and the next write still runs`() = runBlocking {
+        val failures = mutableListOf<Throwable>()
+        val queue = UserPluginWriteQueue(this) { failures += it }
+        val failed = queue.enqueue { error("disk unavailable") }
+        val next = queue.enqueue {}
+        assertEquals("disk unavailable", runCatching { failed.await() }.exceptionOrNull()?.message)
+        next.await()
+        assertEquals("disk unavailable", failures.single().message)
     }
 }

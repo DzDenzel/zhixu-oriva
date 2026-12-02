@@ -98,10 +98,15 @@ class CapabilityAccess(context: Context) {
         return CapabilityRequest(capability, "capability.${capability.name.lowercase()}.title", "capability.${capability.name.lowercase()}.reason", intent, runtime)
     }
 
-    fun observe(onResume: () -> Unit = {}): Closeable {
+    fun observe(targetActivity: Activity? = null, onResume: () -> Unit = {}): Closeable {
         val application = app as Application
         val observer = object : Application.ActivityLifecycleCallbacks {
-            override fun onActivityResumed(activity: Activity) { refresh(); onResume() }
+            override fun onActivityResumed(activity: Activity) {
+                if (targetActivity == null || activity === targetActivity) {
+                    refresh()
+                    onResume()
+                }
+            }
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
             override fun onActivityStarted(activity: Activity) = Unit
             override fun onActivityPaused(activity: Activity) = Unit

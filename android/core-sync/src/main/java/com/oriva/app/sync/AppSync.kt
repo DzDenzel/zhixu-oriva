@@ -4,6 +4,7 @@ import android.content.Context
 import android.provider.Settings
 import com.oriva.app.api.*
 import com.oriva.app.api.dto.*
+import com.oriva.app.record.EffectiveUserPluginsSnapshot
 import com.oriva.app.record.RecordStore
 import com.oriva.app.record.entity.UserPluginEntity
 import kotlinx.coroutines.*
@@ -23,7 +24,7 @@ class AppSync private constructor(context: Context) {
     private val records = RecordStore(app)
     var beforePlanMapping: suspend (Long, Long) -> Unit = { _, _ -> }
     var afterGuestMerge: suspend (List<String>, String) -> Unit = { _, _ -> }
-    var onUserPluginsPulled: (suspend (List<UserPluginEntity>) -> Unit)? = null
+    var onUserPluginsPulled: (suspend (String, List<UserPluginEntity>) -> Unit)? = null
     var onPluginRecordsPulled: (suspend (List<SyncPluginRecordView>) -> Unit)? = null
     private val client = SyncClient(api, records, owner = { TokenStore.userId }) { old, new -> beforePlanMapping(old, new) }
     val cache = SyncOverviewCache(app.orivaPreferences)
@@ -48,7 +49,14 @@ class AppSync private constructor(context: Context) {
     private val mergeJournal = GuestMergeJournal(app.orivaPreferences)
     val guestMergeOffer = mergeOffer.asStateFlow()
     private val uploads = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.CONFLATED)
-    private val pluginWriteQueue = UserPluginWriteQueue(scope)
+    private val identityGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+    private val pluginWriteErrorState = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    val pluginWriteError = pluginWriteErrorState.asStateFlow()
+    private val pluginWriteQueue = UserPluginWriteQueue(scope) { error ->
+        android.util.Log.w("OrivaPluginSync", "Plugin local persistence failed", error)
+        pluginWriteErrorState.value = error.message ?: "扩展状态保存失败，请重试"
+        coordinator.pendingFeedback("扩展状态保存失败，请重试")
+    }
 
     init {
         scope.launch {
@@ -118,23 +126,56 @@ class AppSync private constructor(context: Context) {
     }
 
     fun localChangesCommitted() {
+        localChangesCommittedForScope(records.currentScope())
+    }
+
+    private fun localChangesCommittedForScope(targetScope: String) {
+        if (targetScope != records.currentScope()) return
         coordinator.pendingFeedback("未同步，已保留本机数据")
-        uploads.trySend(records.currentScope())
+        uploads.trySend(targetScope)
     }
 
     /** Nudges the background uploader after awaiting any in-flight plugin DB mutations. */
     fun requestSilentPluginUpload() {
+        val targetScope = records.currentScope()
         scope.launch {
             pluginWriteQueue.awaitIdle()
-            if (ConnectionStore.state.value.config != null && records.pending().isNotEmpty()) {
-                uploads.trySend(records.currentScope())
+            if (targetScope == records.currentScope() &&
+                ConnectionStore.state.value.config != null &&
+                records.forScope(targetScope).pending().isNotEmpty()
+            ) {
+                uploads.trySend(targetScope)
             }
         }
     }
 
+    fun currentDataScope(): String = records.currentScope()
+
     suspend fun effectiveUserPlugins(): List<UserPluginEntity> {
         pluginWriteQueue.awaitIdle()
         return records.effectiveUserPlugins()
+    }
+
+    suspend fun effectiveUserPluginsSnapshot(): EffectiveUserPluginsSnapshot {
+        pluginWriteQueue.awaitIdle()
+        return records.effectiveUserPluginsSnapshot()
+    }
+
+    suspend fun withUserPluginReconciliation(
+        expected: UserPluginEntity,
+        identity: UserPluginWriteIdentity,
+        commit: () -> Unit,
+    ) {
+        pluginWriteQueue.awaitIdle()
+        localIdentityLock.withLock {
+            if (identity != captureUserPluginWriteIdentity() || expected.scope != identity.scope) return@withLock
+            records.withEffectiveUserPluginsSnapshot { snapshot ->
+                if (snapshot.scope == expected.scope && expected.pluginId !in snapshot.pendingIds &&
+                    expected.pluginId !in failedPluginWrites[identity].orEmpty() &&
+                    expected in snapshot.plugins
+                ) commit()
+            }
+        }
     }
 
     suspend fun userPlugin(pluginId: String): UserPluginEntity? {
@@ -147,29 +188,38 @@ class AppSync private constructor(context: Context) {
         return records.userPlugin(pluginId)?.configJson
     }
 
-    suspend fun recordUserPluginChange(
-        pluginId: String,
-        pluginVersion: String,
-        sourceId: String,
-        enabled: Boolean,
-        configJson: String? = null,
-        deleted: Boolean = false,
-        preserveConfigWhenNull: Boolean = true,
-    ) {
-        withContext(NonCancellable) {
-            withLocalMutation {
-                records.saveUserPlugin(
-                    pluginId = pluginId,
-                    pluginVersion = pluginVersion,
-                    sourceId = sourceId,
-                    enabled = enabled,
-                    configJson = configJson,
-                    deleted = deleted,
-                    preserveConfigWhenNull = preserveConfigWhenNull,
-                )
-            }
-            localChangesCommitted()
+    @ConsistentCopyVisibility
+    data class UserPluginWriteIdentity internal constructor(
+        val scope: String,
+        internal val generation: Long,
+        internal val connection: ConnectionState,
+    )
+
+    fun captureUserPluginWriteIdentity(): UserPluginWriteIdentity =
+        UserPluginWriteIdentity(records.currentScope(), identityGeneration.get(), ConnectionStore.state.value)
+
+    private data class UserPluginWrite(
+        val pluginId: String,
+        val pluginVersion: String,
+        val sourceId: String,
+        val enabled: Boolean,
+        val configJson: String?,
+        val deleted: Boolean,
+        val preserveConfigWhenNull: Boolean,
+    )
+
+    // Guarded by localIdentityLock. Keep failed intents out of projection until a retry succeeds.
+    private val failedPluginWrites = mutableMapOf<UserPluginWriteIdentity, MutableMap<String, UserPluginWrite>>()
+
+    suspend fun withUserPluginWriteIdentity(identity: UserPluginWriteIdentity, commit: () -> Unit) {
+        localIdentityLock.withLock {
+            checkPluginWriteIdentity(identity)
+            commit()
         }
+    }
+
+    private fun checkPluginWriteIdentity(identity: UserPluginWriteIdentity) {
+        check(identity == captureUserPluginWriteIdentity()) { "账号或连接已切换，请重试扩展操作" }
     }
 
     fun recordUserPluginChangePersistent(
@@ -180,17 +230,64 @@ class AppSync private constructor(context: Context) {
         configJson: String? = null,
         deleted: Boolean = false,
         preserveConfigWhenNull: Boolean = true,
-    ): Job = pluginWriteQueue.enqueue {
-        runCatching {
-            recordUserPluginChange(
-                pluginId = pluginId,
-                pluginVersion = pluginVersion,
-                sourceId = sourceId,
-                enabled = enabled,
-                configJson = configJson,
-                deleted = deleted,
-                preserveConfigWhenNull = preserveConfigWhenNull,
+        identity: UserPluginWriteIdentity = captureUserPluginWriteIdentity(),
+    ): Deferred<Unit> {
+        val request = UserPluginWrite(pluginId, pluginVersion, sourceId, enabled, configJson, deleted, preserveConfigWhenNull)
+        return pluginWriteQueue.enqueue {
+            localIdentityLock.withLock {
+                checkPluginWriteIdentity(identity)
+                persistUserPluginWrite(identity, request)
+            }
+            localChangesCommittedForScope(identity.scope)
+        }
+    }
+
+    fun retryUserPluginWrites() {
+        val identity = captureUserPluginWriteIdentity()
+        pluginWriteErrorState.value = null
+        pluginWriteQueue.enqueue {
+            var firstFailure: Exception? = null
+            var committed = false
+            localIdentityLock.withLock {
+                checkPluginWriteIdentity(identity)
+                for (request in failedPluginWrites[identity].orEmpty().values.toList()) {
+                    try {
+                        persistUserPluginWrite(identity, request)
+                        committed = true
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        if (firstFailure == null) firstFailure = error
+                    }
+                }
+            }
+            if (committed) localChangesCommittedForScope(identity.scope)
+            firstFailure?.let { throw it }
+        }
+    }
+
+    private suspend fun persistUserPluginWrite(identity: UserPluginWriteIdentity, request: UserPluginWrite) {
+        try {
+            records.forScope(identity.scope).saveUserPlugin(
+                pluginId = request.pluginId,
+                pluginVersion = request.pluginVersion,
+                sourceId = request.sourceId,
+                enabled = request.enabled,
+                configJson = request.configJson,
+                deleted = request.deleted,
+                preserveConfigWhenNull = request.preserveConfigWhenNull,
             )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            failedPluginWrites.getOrPut(identity) { mutableMapOf() }[request.pluginId] = request
+            throw error
+        }
+        val failures = failedPluginWrites[identity]
+        failures?.remove(request.pluginId)
+        if (failures.isNullOrEmpty()) {
+            failedPluginWrites.remove(identity)
+            pluginWriteErrorState.value = null
         }
     }
 
@@ -277,12 +374,20 @@ class AppSync private constructor(context: Context) {
     }
 
     /** Identity commit/merge cannot overlap an automatic transfer authenticated as the old identity. */
-    suspend fun <T> withSessionChange(block: suspend () -> T): T = sessionLock.withLock { localIdentityLock.withLock {
-        val previousConnection = ConnectionStore.state.value
-        val result = block()
-        if (ConnectionStore.state.value.config == null || ConnectionStore.state.value != previousConnection) coordinator.clearError()
-        result
-    } }
+    suspend fun <T> withSessionChange(block: suspend () -> T): T = sessionLock.withLock {
+        pluginWriteQueue.awaitIdle()
+        localIdentityLock.withLock {
+            identityGeneration.incrementAndGet()
+            val previousConnection = ConnectionStore.state.value
+            try {
+                block()
+            } finally {
+                identityGeneration.incrementAndGet()
+                failedPluginWrites.clear()
+                if (ConnectionStore.state.value.config == null || ConnectionStore.state.value != previousConnection) coordinator.clearError()
+            }
+        }
+    }
 
     /** Caller holds the session lock and has checked a successful merge response. */
     suspend fun acceptMergedHistory(guestId: Long) {
@@ -314,6 +419,7 @@ class AppSync private constructor(context: Context) {
         if (ConnectionStore.state.value.config == null) return
         ensureSession()
         val owner = TokenStore.userId
+        val syncScope = records.currentScope()
         var overview = try { cache.read(owner) }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { SyncOverview() } // A corrupt cache must be repairable by a successful refresh.
@@ -355,15 +461,15 @@ class AppSync private constructor(context: Context) {
         pulledSnapshot?.let { pulled ->
             if (owner == TokenStore.userId) {
                 try {
-                    val safePlugins = selectSafePulledUserPlugins(
+                    val safeProjection = selectSafePulledUserPlugins(
                         pushSucceeded = pushSucceeded,
                         hasPulledUserPlugins = pulled.userPlugins != null,
+                        expectedScope = syncScope,
                         awaitPendingWrites = { pluginWriteQueue.awaitIdle() },
-                        pendingUserPluginIds = { records.pendingUserPluginIds() },
-                        effectiveUserPlugins = { records.effectiveUserPlugins() },
+                        readEffectiveSnapshot = { records.effectiveUserPluginsSnapshot() },
                     )
-                    if (safePlugins != null) {
-                        onUserPluginsPulled?.invoke(safePlugins)
+                    if (safeProjection != null) {
+                        onUserPluginsPulled?.invoke(safeProjection.scope, safeProjection.plugins)
                     }
                     pulled.pluginRecords?.let { onPluginRecordsPulled?.invoke(it) }
                 } catch (e: CancellationException) {

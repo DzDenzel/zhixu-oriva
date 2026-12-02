@@ -9,7 +9,10 @@ import com.oriva.plugin.PluginInstallResult
 import com.oriva.plugin.PluginPublicTransport
 import com.oriva.plugin.PluginSlots
 import com.oriva.plugin.PluginTrustAnchors
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -82,7 +85,7 @@ class PluginSyncBridgeTest {
 
         val failures = PluginSyncBridge.reconcileWithHandlers(
             remotePlugins = effectiveList,
-            installedStates = { installed.toMap() },
+            installedState = installed::get,
             onSetEnabled = { id, en ->
                 installed[id] = installed[id]!!.copy(enabled = en)
                 toggleCalls += "$id:$en"
@@ -179,7 +182,7 @@ class PluginSyncBridgeTest {
 
         val failures = PluginSyncBridge.reconcileWithHandlers(
             remotePlugins = listOf(entity("ink-focus-cue", "0.1.0", "oriva-community-examples", enabled = true)),
-            installedStates = { installed.toMap() },
+            installedState = installed::get,
             onSetEnabled = { _, _ -> },
             onSetConfigJson = { _, _ -> },
             onUninstall = { },
@@ -211,7 +214,7 @@ class PluginSyncBridgeTest {
     }
 
     @Test
-    fun `reconcileWithHandlers repairs corrupt artifact and reinstalls on version drift, keeping failed broken plugin inactive`() = runBlocking {
+    fun `reconcileWithHandlers repairs corrupt artifact and reports failed repair without changing intended enablement`() = runBlocking {
         PluginPublicTransport.get = { url ->
             assertEquals(PluginTrustAnchors.OFFICIAL_PUBLIC_CATALOG_URL, url)
             """
@@ -250,7 +253,7 @@ class PluginSyncBridgeTest {
                 entity("quick-notes", "1.1.0", "official", enabled = true, configJson = """{"limit":20}"""),
                 entity("broken-plugin", "1.0.0", "official", enabled = true),
             ),
-            installedStates = { installed.toMap() },
+            installedState = installed::get,
             onSetEnabled = { id, en -> installed[id] = installed[id]!!.copy(enabled = en) },
             onSetConfigJson = { _, _ -> },
             onUninstall = { },
@@ -272,7 +275,6 @@ class PluginSyncBridgeTest {
                 )
             },
             onInstallFailed = { id, err ->
-                installed[id] = installed[id]!!.copy(enabled = false)
                 failedCallbacks[id] = err
             },
         )
@@ -281,7 +283,7 @@ class PluginSyncBridgeTest {
         assertTrue(installed["quick-notes"]?.healthy == true)
         assertEquals("""{"limit":20}""", installed["quick-notes"]?.configJson)
 
-        assertFalse(installed["broken-plugin"]!!.enabled)
+        assertTrue(installed["broken-plugin"]!!.enabled)
         assertEquals("Signature verification failed", failedCallbacks["broken-plugin"])
         assertEquals("Signature verification failed", failures["broken-plugin"])
     }
@@ -350,5 +352,51 @@ class PluginSyncBridgeTest {
 
         assertNotNull(matchAssistantPluginTool("查看轻单", listOf(bound to tool)))
         assertNull(matchAssistantPluginTool("今天有什么安排", listOf(bound to tool)))
+    }
+
+    @Test
+    fun `a suspended reconciliation cannot disable or delete plugins after new local intent`() = runBlocking<Unit> {
+        withTimeout(5_000) {
+            val epochs = mutableMapOf<String, Long>()
+            val installed = mutableMapOf(
+                "toggle" to ReconciledPluginState("1.0", enabled = false),
+                "reinstall" to ReconciledPluginState("1.0", enabled = true),
+                "untouched" to ReconciledPluginState("1.0", enabled = true),
+            )
+            val suspended = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val reconciliation = launch {
+                PluginSyncBridge.reconcileWithHandlers(
+                    remotePlugins = listOf(
+                        entity("blocked"),
+                        entity("toggle", version = "1.0", enabled = false),
+                        entity("reinstall", deleted = true),
+                        entity("untouched", version = "1.0", enabled = false),
+                    ),
+                    installedState = installed::get,
+                    onSetEnabled = { id, enabled -> installed[id] = installed.getValue(id).copy(enabled = enabled) },
+                    onSetConfigJson = { _, _ -> },
+                    onUninstall = { installed.remove(it) },
+                    onInstall = { _, _, _ -> error("No catalog candidates") },
+                    resolveCandidates = {
+                        suspended.complete(Unit)
+                        release.await()
+                        emptyList()
+                    },
+                    readIntentEpoch = { epochs[it] ?: 0L },
+                )
+            }
+            suspended.await()
+            epochs["toggle"] = 1
+            installed["toggle"] = ReconciledPluginState("1.0", enabled = true)
+            epochs["reinstall"] = 1
+            installed["reinstall"] = ReconciledPluginState("2.0", enabled = true)
+            release.complete(Unit)
+            reconciliation.join()
+            assertTrue(installed.getValue("toggle").enabled)
+            assertEquals("2.0", installed.getValue("reinstall").version)
+            assertTrue(installed.getValue("reinstall").enabled)
+            assertFalse(installed.getValue("untouched").enabled)
+        }
     }
 }

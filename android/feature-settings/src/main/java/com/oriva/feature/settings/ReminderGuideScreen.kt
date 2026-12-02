@@ -1,14 +1,9 @@
 package com.oriva.feature.settings
 
 import android.Manifest
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -52,6 +47,7 @@ import com.oriva.design.InkHue
 import com.oriva.design.InkText
 import com.oriva.design.InkTone
 import com.oriva.design.PageAtmosphere
+import com.oriva.design.RuntimePermissionOutcome
 import com.oriva.design.SettingsDivider
 import com.oriva.design.SettingsGroup
 import com.oriva.design.SettingsHero
@@ -60,6 +56,8 @@ import com.oriva.design.SettingsStateTag
 import com.oriva.design.SettingsSwitchItem
 import com.oriva.design.orivaAtmosphere
 import com.oriva.design.color
+import com.oriva.design.rememberRuntimePermissionRequester
+import com.oriva.design.startSettingsActivitySafely
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -76,7 +74,6 @@ fun ReminderGuideScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    val activity = remember(context) { context.findGuideActivity() }
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     var readiness by remember { mutableStateOf<ReminderReadiness?>(null) }
@@ -102,46 +99,49 @@ fun ReminderGuideScreen(
         }
     }
     fun launchSettingsIntent(intent: Intent) {
-        runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-            .onFailure { runCatching { context.startActivity(com.oriva.app.security.PermissionIntent.appDetails(context).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+        startSettingsActivitySafely(
+            context = context,
+            intent = intent,
+            fallback = com.oriva.app.security.PermissionIntent.appDetails(context),
+        )
     }
-    val calendarPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-        if (result.values.all { it }) {
-            applyCalendar(true)
-        } else {
-            val denied = result.filterValues { !it }.keys
-            val canAskAgain = denied.any { activity?.shouldShowRequestPermissionRationale(it) == true }
-            if (!canAskAgain && denied.isNotEmpty()) {
-                calendarNote = "日历权限已被系统拒绝，请在应用权限设置中开启日历读写"
-                launchSettingsIntent(com.oriva.app.security.PermissionIntent.appDetails(context))
-            } else {
+    val calendarRequester = rememberRuntimePermissionRequester("CALENDAR_FALLBACK") { outcome ->
+        when (outcome) {
+            RuntimePermissionOutcome.GRANTED -> applyCalendar(true)
+            RuntimePermissionOutcome.CANCELLED -> {
+                calendarNote = null
+                refresh()
+            }
+            RuntimePermissionOutcome.DENIED_CAN_RETRY -> {
                 calendarNote = "未允许日历权限，日历兜底保持关闭；可再次点击允许"
+            }
+            RuntimePermissionOutcome.PERMANENTLY_DENIED_OPEN_SETTINGS -> {
+                calendarNote = "日历权限已被系统关闭，请在应用权限设置中开启日历读写"
+                launchSettingsIntent(com.oriva.app.security.PermissionIntent.appDetails(context))
             }
         }
     }
-    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (!granted && Build.VERSION.SDK_INT >= 33 &&
-            activity?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) != true &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            launchSettingsIntent(
-                com.oriva.app.security.PermissionIntent.forKind(
-                    context,
-                    com.oriva.app.security.PermissionKind.NOTIFICATIONS,
-                ),
-            )
-        } else {
-            refresh()
+    val notificationRequester = rememberRuntimePermissionRequester(com.oriva.app.security.Capability.NOTIFICATIONS.name) { outcome ->
+        when (outcome) {
+            RuntimePermissionOutcome.PERMANENTLY_DENIED_OPEN_SETTINGS -> {
+                launchSettingsIntent(
+                    com.oriva.app.security.PermissionIntent.forKind(
+                        context,
+                        com.oriva.app.security.PermissionKind.NOTIFICATIONS,
+                    ),
+                )
+            }
+            else -> refresh()
         }
     }
     fun requestCalendar(on: Boolean) {
         if (!on) return applyCalendar(false)
-        val needed = arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
+        val needed = listOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
         if (needed.all { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }) {
             applyCalendar(true)
             return
         }
-        calendarPermission.launch(needed)
+        calendarRequester.request(needed)
     }
     fun open(key: ReadinessKey, intent: Intent?) {
         if (key == ReadinessKey.PUNCTUAL_START) {
@@ -151,7 +151,7 @@ fun ReminderGuideScreen(
         if (key == ReadinessKey.NOTIFICATIONS && Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            notificationRequester.request(listOf(Manifest.permission.POST_NOTIFICATIONS))
             return
         }
         intent ?: return
@@ -229,10 +229,4 @@ private fun CalendarGroup(on: Boolean, busy: Boolean, note: String?, recommendat
             checked = on, enabled = !busy, onCheckedChange = onChange)
         note?.let { Text(it, Modifier.padding(horizontal = 14.dp, vertical = 8.dp), style = InkText.caption, color = InkTone.soft) }
     }
-}
-
-private tailrec fun Context.findGuideActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findGuideActivity()
-    else -> null
 }

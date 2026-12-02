@@ -1,8 +1,6 @@
 package com.oriva.design
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CapabilityRequestRouteTest {
@@ -32,27 +30,36 @@ class CapabilityRequestRouteTest {
         }
     }
 
-    @Test fun permanentDenialAfterSystemCallbackRoutesToSettings() {
-        assertTrue(
-            shouldOpenSettingsAfterRuntimeDenial(
-                grantedAfter = false,
-                deniedPermissions = listOf("android.permission.ACCESS_COARSE_LOCATION"),
-                anyShouldShowRationale = false,
-            ),
-        )
-        assertFalse(
-            shouldOpenSettingsAfterRuntimeDenial(
-                grantedAfter = false,
-                deniedPermissions = listOf("android.permission.ACCESS_COARSE_LOCATION"),
-                anyShouldShowRationale = true,
-            ),
-        )
-        assertFalse(
-            shouldOpenSettingsAfterRuntimeDenial(
-                grantedAfter = true,
-                deniedPermissions = emptyList(),
-                anyShouldShowRationale = false,
-            ),
-        )
+
+    private fun outcome(
+        callback: Map<String, Boolean>,
+        missing: List<String> = listOf("camera"),
+        before: Map<String, Boolean> = mapOf("camera" to false),
+        after: Map<String, Boolean> = mapOf("camera" to false),
+        hasActivity: Boolean = true,
+    ) = evaluateRuntimePermissionOutcome(callback, missing, hasActivity, before, after)
+
+    @Test fun cancellationAndAmbiguousDenialNeverOpenSettings() {
+        assertEquals(RuntimePermissionOutcome.CANCELLED, outcome(emptyMap(), before = mapOf("camera" to true)))
+        val denied = mapOf("camera" to false)
+        assertEquals(RuntimePermissionOutcome.DENIED_CAN_RETRY, outcome(denied))
+        assertEquals(RuntimePermissionOutcome.DENIED_CAN_RETRY, outcome(denied, after = mapOf("camera" to true)))
+        assertEquals(RuntimePermissionOutcome.DENIED_CAN_RETRY,
+            outcome(denied, before = mapOf("camera" to true), hasActivity = false))
+    }
+
+    @Test fun rationaleTransitionOnTheMissingPermissionOpensSettings() {
+        assertEquals(RuntimePermissionOutcome.PERMANENTLY_DENIED_OPEN_SETTINGS,
+            outcome(mapOf("camera" to false), before = mapOf("camera" to true)))
+        assertEquals(RuntimePermissionOutcome.GRANTED,
+            outcome(mapOf("camera" to false), missing = emptyList()))
+    }
+
+    @Test fun partialCalendarGrantRechecksTheActualGrantOfEachPermission() {
+        val callback = mapOf("read" to true, "write" to false)
+        val before = mapOf("read" to true, "write" to false)
+        val after = mapOf("read" to false, "write" to false)
+        assertEquals(RuntimePermissionOutcome.DENIED_CAN_RETRY, outcome(callback, listOf("write"), before, after))
+        assertEquals(RuntimePermissionOutcome.DENIED_CAN_RETRY, outcome(mapOf("read" to false), listOf("write"), before, after))
     }
 }
