@@ -72,10 +72,10 @@
   color-scheme: dark;
   /* 纸与墨（§3.1 夜墨 · 深） */
   --ink-paper: #0e1210;
-  --ink-paper-raised: #161b18;
-  --ink-surface-container: #1a201c;
-  --ink-paper-sunk: #1e2420;
-  --ink-paper-deep: #272e2a;
+  --ink-paper-raised: #1a201c;
+  --ink-surface-container: #131815;
+  --ink-paper-sunk: #0a0d0b;
+  --ink-paper-deep: #242b27;
   --ink-text: #ece5d8;
   --ink-text-soft: #a9a69a;
   --ink-text-faint: #6f6e66;
@@ -2356,19 +2356,29 @@ a.now-strip:hover .now-strip-title {
     grid-column: 1 / -1;
   }
 
-  /* 仅在其后确有扩展轻单时才让出右栏；没有插件时今日记录独占整行 */
-  .today-page.stack-lg > .today-journal-section:not(:last-child) {
+  /* 仅在其后确有扩展轻单时左右配对；没有活跃插件时今日记录独占整行 */
+  .today-page.stack-lg > .today-journal-section:has(+ .today-plugins-column:not(:empty)) {
     grid-column: 1;
   }
 
-  .today-page.stack-lg > .today-journal-section ~ .plugin-slot {
+  .today-page.stack-lg > .today-plugins-column {
     grid-column: 2;
+  }
+
+  .today-page.stack-lg > .today-plugins-column:empty {
+    display: none;
   }
 }
 
 /* —— 今日记录 —— */
 .today-journal-section {
   gap: 12px;
+}
+
+.today-journal-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .today-journal-toggle {
@@ -2406,15 +2416,34 @@ a.now-strip:hover .now-strip-title {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 2px 0 2px 16px;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: none;
+  border-radius: var(--ink-radius-sm);
+  padding: 6px 8px 6px 16px;
+  margin-right: -8px;
+  cursor: pointer;
+  transition: background-color var(--ink-t-fast) var(--ink-ease);
+}
+
+.today-journal-note:hover {
+  background: var(--ink-surface-container);
+}
+
+.today-journal-note:focus-visible {
+  outline: 2px solid var(--ink-jade);
+  outline-offset: 2px;
 }
 
 .today-journal-note::before {
   content: '';
   position: absolute;
   left: 0;
-  top: 3px;
-  bottom: 3px;
+  top: 7px;
+  bottom: 7px;
   width: 3px;
   border-radius: 3px;
   background: var(--ink-jade);
@@ -2811,7 +2840,7 @@ a.now-strip:hover .now-strip-title {
 
 @media (hover: hover) {
   .plugin-check-row:hover {
-    background: var(--ink-paper-sunk);
+    background: var(--ink-surface-container);
   }
 
   .plugin-check-label:hover .ink-check-input:not(:checked):not(:disabled) + .ink-check-circle {
@@ -2856,7 +2885,7 @@ a.now-strip:hover .now-strip-title {
 }
 
 .plugin-inline-add:focus-within {
-  background: var(--ink-paper-sunk);
+  background: var(--ink-surface-container);
 }
 
 .ink-check-circle.is-add {
@@ -2943,11 +2972,45 @@ a.now-strip:hover .now-strip-title {
   margin-bottom: 4px;
 }
 
+.extension-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.extension-empty-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink-text);
+}
+
+.extension-empty-desc {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--ink-text-soft);
+  line-height: 1.6;
+}
+
+.extension-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 6px;
+}
+
 /* —— 触屏：热区放大到 ≥ 40px，去掉依赖悬停的半隐 —— */
 @media (hover: none), (pointer: coarse) {
+  .today-journal-toggle,
+  .today-journal-section .text-link-btn {
+    min-height: 40px;
+    padding: 8px 10px;
+  }
+
   .today-mood-pill {
-    min-height: 36px;
-    padding: 6px 15px;
+    min-height: 40px;
+    padding: 8px 16px;
   }
 
   .today-journal-save-btn {
@@ -2969,7 +3032,8 @@ a.now-strip:hover .now-strip-title {
   }
 
   .plugin-row-action {
-    padding: 9px 12px;
+    min-height: 40px;
+    padding: 10px 12px;
   }
 }
 
@@ -2981,5 +3045,9 @@ a.now-strip:hover .now-strip-title {
   .today-journal-content,
   .plugin-check-text {
     font-size: 14.5px;
+  }
+
+  .plugin-check-label {
+    flex-basis: 9em;
   }
 }

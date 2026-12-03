@@ -391,28 +391,40 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
       <section class="ledger-section today-journal-section" aria-labelledby="today-journal-heading">
         <div class="ledger-section-head">
           <h2 id="today-journal-heading" class="ledger-section-title">今日记录</h2>
-          {todayJournals.length > 0 && (
+          <div class="today-journal-actions">
             <button
               type="button"
-              class="text-link-btn today-journal-toggle"
-              aria-expanded={journalComposerOpen}
-              onClick={() => setJournalComposerOpen((open) => !open)}
+              class="text-link-btn"
+              onClick={() => navigateTo('/journal')}
             >
-              {journalComposerOpen ? '收起' : '记一笔'}
+              全部记录
             </button>
-          )}
+            {todayJournals.length > 0 && (
+              <button
+                type="button"
+                class="text-link-btn today-journal-toggle"
+                aria-expanded={journalComposerOpen}
+                onClick={() => setJournalComposerOpen((open) => !open)}
+              >
+                {journalComposerOpen ? '收起' : '记一笔'}
+              </button>
+            )}
+          </div>
         </div>
 
         {todayJournals.length > 0 && (
           <div class="today-journal-list">
             {todayJournals.map((entry) => (
-              <article
+              <button
                 key={entry.id}
+                type="button"
                 class={`today-journal-note${entry.id === freshJournalId ? ' is-fresh' : ''}`}
+                aria-label="进入日常记录"
+                onClick={() => navigateTo('/journal')}
               >
                 {entry.mood && <span class="today-journal-mood">{entry.mood}</span>}
-                <p class="today-journal-content">{entry.content}</p>
-              </article>
+                <span class="today-journal-content">{entry.content}</span>
+              </button>
             ))}
           </div>
         )}
@@ -475,7 +487,9 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
         )}
       </section>
 
-      <PluginSlot slot="today.section" />
+      <div class="today-plugins-column stack-lg">
+        <PluginSlot slot="today.section" />
+      </div>
     </div>
   );
 }

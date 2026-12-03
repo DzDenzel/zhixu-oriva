@@ -187,6 +187,7 @@ class PluginPlatform private constructor(context: Context) {
         commitIfCurrent: suspend (() -> Unit) -> Unit = { it() },
         onInstalled: (InstalledPluginRecord) -> Unit = {},
         expectedSignerSha256: String? = null,
+        expectedAllowedCapabilities: Set<PluginCapability>? = null,
     ): PluginInstallResult {
         val pluginId = entry.manifest.id
         val sourceId = entry.manifest.sourceId
@@ -213,7 +214,7 @@ class PluginPlatform private constructor(context: Context) {
         val effectiveSafeMode = stateStore.snapshot().safeMode &&
             (customSource != null || entry.manifest.sourceId !in PluginTrustAnchors.fingerprintsBySource)
         try {
-            return installer.installWithCommit(entry, effectiveSafeMode, customSource, pinnedSigner) { verified, persist ->
+            return installer.installWithCommit(entry, effectiveSafeMode, customSource, pinnedSigner, expectedAllowedCapabilities) { verified, persist ->
                 var outcome: PluginInstallResult = stale
                 commitIfCurrent {
                     synchronized(reloadLock) {

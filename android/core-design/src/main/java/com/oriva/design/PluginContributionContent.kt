@@ -43,6 +43,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -201,9 +203,12 @@ private fun PluginChecklistCard(
     onEvent: (BoundPluginContribution, PluginActionEvent) -> Unit,
 ) {
     var draftText by rememberSaveable(bound.pluginId, checklist.id) { mutableStateOf("") }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -222,13 +227,14 @@ private fun PluginChecklistCard(
             }
         }
         Box(Modifier.fillMaxWidth().height(0.5.dp).background(InkTone.hairline))
+        Spacer(Modifier.height(8.dp))
 
         if (checklist.items.isEmpty()) {
             Text(
                 text = if (checklist.allowAdd) "在下方记下第一件无闹钟轻单" else "暂无轻单，可在「扩展」中添加",
                 style = InkText.caption,
                 color = InkTone.faint,
-                modifier = Modifier.padding(vertical = 12.dp),
+                modifier = Modifier.padding(vertical = 8.dp),
             )
         } else {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -320,7 +326,7 @@ private fun PluginChecklistCard(
                                         PluginActionEvent(actionId = deleteEvent, itemId = entry.id),
                                     )
                                 },
-                                modifier = Modifier.size(34.dp),
+                                modifier = Modifier.size(44.dp),
                             ) {
                                 Icon(Icons.Filled.Close, contentDescription = "删除", tint = InkTone.faint, modifier = Modifier.size(16.dp))
                             }
@@ -340,7 +346,7 @@ private fun PluginChecklistCard(
         }
 
         if (checklist.allowAdd) {
-            fun submitNewItem() {
+            fun submitNewItem(dismissIfBlank: Boolean = false) {
                 val trimmed = draftText.trim()
                 if (trimmed.isNotEmpty() && enabled) {
                     draftText = ""
@@ -348,6 +354,9 @@ private fun PluginChecklistCard(
                         bound,
                         PluginActionEvent(actionId = checklist.addEvent, value = trimmed),
                     )
+                } else if (dismissIfBlank) {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
                 }
             }
             Spacer(Modifier.height(6.dp))
@@ -356,42 +365,55 @@ private fun PluginChecklistCard(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(InkTone.sunk.copy(alpha = 0.55f))
-                    .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Box(modifier = Modifier.weight(1f).padding(vertical = 8.dp)) {
-                    if (draftText.isEmpty()) {
-                        Text("新增一项轻单…", style = MaterialTheme.typography.bodyMedium, color = InkTone.faint)
-                    }
-                    BasicTextField(
-                        value = draftText,
-                        onValueChange = { if (it.length <= 200) draftText = it },
-                        enabled = enabled,
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = InkTone.text),
-                        cursorBrush = SolidColor(InkTone.jade),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { submitNewItem() }),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                BasicTextField(
+                    value = draftText,
+                    onValueChange = { if (it.length <= 200) draftText = it },
+                    enabled = enabled,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = InkTone.text),
+                    cursorBrush = SolidColor(InkTone.jade),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submitNewItem(dismissIfBlank = true) }),
+                    modifier = Modifier.weight(1f),
+                    decorationBox = { innerTextField ->
+                        Box(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (draftText.isEmpty()) {
+                                Text("新增一项轻单…", style = MaterialTheme.typography.bodyMedium, color = InkTone.faint)
+                            }
+                            innerTextField()
+                        }
+                    },
+                )
                 val canSubmit = enabled && draftText.isNotBlank()
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
-                        .background(if (canSubmit) InkTone.jade else InkTone.hairline)
                         .clickable(enabled = canSubmit, role = Role.Button) { submitNewItem() }
                         .semantics { contentDescription = "添加轻单" },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = null,
-                        tint = if (canSubmit) InkTone.onAccent else InkTone.faint,
-                        modifier = Modifier.size(18.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (canSubmit) InkTone.jade else InkTone.hairline),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = null,
+                            tint = if (canSubmit) InkTone.onAccent else InkTone.faint,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
         }
@@ -522,7 +544,7 @@ private fun PluginNoteCardsSection(
                                                 ),
                                             )
                                         },
-                                        modifier = Modifier.size(32.dp),
+                                        modifier = Modifier.size(44.dp),
                                     ) {
                                         Icon(
                                             imageVector = if (note.pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
@@ -542,7 +564,7 @@ private fun PluginNoteCardsSection(
                                                 PluginActionEvent(actionId = deleteEvent, itemId = note.id),
                                             )
                                         },
-                                        modifier = Modifier.size(32.dp),
+                                        modifier = Modifier.size(44.dp),
                                     ) {
                                         Icon(Icons.Filled.Close, contentDescription = "删除", tint = InkTone.faint, modifier = Modifier.size(16.dp))
                                     }

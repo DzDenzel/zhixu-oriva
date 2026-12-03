@@ -72,9 +72,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -243,6 +247,7 @@ fun JournalScreen(
     onBack: () -> Unit,
     openComposerInitially: Boolean = false,
     onNotice: (String) -> Unit = {},
+    initialEditId: Long? = null,
 ) {
     val context = LocalContext.current
     val store = remember { RecordStore(context) }
@@ -267,6 +272,7 @@ fun JournalScreen(
     var query by rememberSaveable(currentScope) { mutableStateOf("") }
 
     var initialComposerConsumed by rememberSaveable { mutableStateOf(false) }
+    var initialEditConsumed by rememberSaveable(currentScope, initialEditId) { mutableStateOf(false) }
     var editorSession by remember(currentScope) { mutableStateOf<JournalEditorSession?>(null) }
     var saving by remember(currentScope) { mutableStateOf(false) }
     var selectedConfirmation by remember(currentScope) { mutableStateOf<SyncConfirmation?>(null) }
@@ -305,6 +311,16 @@ fun JournalScreen(
     val entries = remember(journalState, currentScope) { visibleJournalsForScope(journalState, currentScope) }
     val loading = journalState.scope != currentScope || journalState.loading
     val loadError = journalState.error.takeIf { journalState.scope == currentScope }
+
+    LaunchedEffect(initialEditId, currentScope, loading, entries) {
+        if (initialEditId != null && !initialEditConsumed && !loading) {
+            val target = entries.firstOrNull { it.id == initialEditId && it.scope == currentScope }
+            initialEditConsumed = true
+            if (target != null) {
+                editorSession = JournalEditorSession(scope = currentScope, targetId = target.id, snapshot = target)
+            }
+        }
+    }
 
     val filtered = remember(entries, selectedMood, selectedTag, query) {
         filterJournalEntries(entries, selectedMood, selectedTag, query)
@@ -1010,6 +1026,12 @@ fun JournalEditorSheet(
 
 private val TODAY_QUICK_MOODS = listOf("平静", "专注", "愉悦", "充实")
 
+private fun scopeBoundStringSaver(expectedScope: String, fallback: String) =
+    androidx.compose.runtime.saveable.listSaver<String, String>(
+        save = { value -> listOf(expectedScope, value) },
+        restore = { saved -> if (saved.size >= 2 && saved[0] == expectedScope) saved[1] else fallback },
+    )
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TodayJournalNoteSection(
@@ -1020,20 +1042,41 @@ internal fun TodayJournalNoteSection(
     saving: Boolean,
     onSaveQuickEntry: (mood: String?, content: String, onSuccess: () -> Unit) -> Unit,
     modifier: Modifier = Modifier,
+    onOpenHistory: () -> Unit = {},
+    onEditEntry: (Long) -> Unit = {},
 ) {
     val dayEntries = remember(journals, selectedDate, activeScope) {
         journals.filter { it.status == 1 && it.entryDate == selectedDate && (activeScope.isEmpty() || it.scope == activeScope) }
             .sortedByDescending { it.id }
     }
-    var composerExpanded by rememberSaveable(activeScope, selectedDate) { mutableStateOf(false) }
-    var draftText by rememberSaveable(activeScope, selectedDate) { mutableStateOf("") }
-    var selectedMood by rememberSaveable(activeScope, selectedDate) { mutableStateOf("平静") }
+    var composerExpanded by remember(activeScope, selectedDate) { mutableStateOf(false) }
+    var focusOnExpand by remember(activeScope, selectedDate) { mutableStateOf(false) }
+    var draftText by rememberSaveable(
+        activeScope,
+        selectedDate,
+        stateSaver = scopeBoundStringSaver(activeScope, ""),
+    ) { mutableStateOf("") }
+    var selectedMood by rememberSaveable(
+        activeScope,
+        selectedDate,
+        stateSaver = scopeBoundStringSaver(activeScope, "平静"),
+    ) { mutableStateOf("平静") }
+    val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    LaunchedEffect(composerExpanded) {
+        if (composerExpanded && focusOnExpand) {
+            focusOnExpand = false
+            focusRequester.requestFocus()
+            keyboardController?.show()
+        }
+    }
     val showComposer = dayEntries.isEmpty() || composerExpanded
     val heading = if (selectedDate == todayKey) "今日记录" else "${selectedDate.takeLast(5).replace('-', '.')} 记录"
 
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(modifier = modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -1043,29 +1086,56 @@ internal fun TodayJournalNoteSection(
                 fontWeight = FontWeight.SemiBold,
                 color = InkTone.text,
             )
-            if (dayEntries.isNotEmpty()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 TextButton(
-                    onClick = { composerExpanded = !composerExpanded },
+                    onClick = onOpenHistory,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                 ) {
                     Text(
-                        text = if (composerExpanded) "收起" else "记一笔",
-                        style = InkText.caption.copy(fontWeight = FontWeight.SemiBold),
-                        color = InkTone.jade,
+                        text = "全部",
+                        style = InkText.caption,
+                        color = InkTone.soft,
                     )
+                }
+                if (dayEntries.isNotEmpty()) {
+                    TextButton(
+                        onClick = {
+                            if (composerExpanded) {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                                composerExpanded = false
+                            } else {
+                                focusOnExpand = true
+                                composerExpanded = true
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = if (composerExpanded) "收起" else "记一笔",
+                            style = InkText.caption.copy(fontWeight = FontWeight.SemiBold),
+                            color = InkTone.jade,
+                        )
+                    }
                 }
             }
         }
         Box(Modifier.fillMaxWidth().height(0.5.dp).background(InkTone.hairline))
+        Spacer(Modifier.height(10.dp))
 
         if (dayEntries.isNotEmpty()) {
-            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 dayEntries.forEach { entry ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(androidx.compose.foundation.layout.IntrinsicSize.Min)
-                            .padding(vertical = 2.dp),
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onEditEntry(entry.id) }
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Box(
@@ -1095,6 +1165,9 @@ internal fun TodayJournalNoteSection(
                     }
                 }
             }
+            if (showComposer) {
+                Spacer(Modifier.height(10.dp))
+            }
         }
 
         if (showComposer) {
@@ -1103,6 +1176,7 @@ internal fun TodayJournalNoteSection(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(InkTone.raised.copy(alpha = 0.72f))
+                    .border(0.5.dp, InkTone.hairline.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -1116,34 +1190,43 @@ internal fun TodayJournalNoteSection(
                             shape = RoundedCornerShape(999.dp),
                             color = if (picked) InkTone.jade.inkTint() else Color.Transparent,
                             border = BorderStroke(0.5.dp, if (picked) InkTone.jade else InkTone.hairline),
-                            modifier = Modifier.clickable(enabled = !saving) { selectedMood = mood },
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .clickable(enabled = !saving) { selectedMood = mood },
                         ) {
-                            Text(
-                                text = mood,
-                                style = InkText.caption.copy(fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal),
-                                color = if (picked) InkTone.jade else InkTone.soft,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = mood,
+                                    style = InkText.caption.copy(fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal),
+                                    color = if (picked) InkTone.jade else InkTone.soft,
+                                )
+                            }
                         }
                     }
                 }
-                Box(modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)) {
-                    if (draftText.isEmpty()) {
-                        Text(
-                            text = if (selectedDate == todayKey) "写下今天此刻的一件小事、心情或想法…" else "补充这一天的记录…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = InkTone.faint,
-                        )
-                    }
-                    BasicTextField(
-                        value = draftText,
-                        onValueChange = { if (it.length <= 10_000) draftText = it },
-                        enabled = !saving,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = InkTone.text),
-                        cursorBrush = SolidColor(InkTone.jade),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                BasicTextField(
+                    value = draftText,
+                    onValueChange = { if (it.length <= 10_000) draftText = it },
+                    enabled = !saving,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = InkTone.text),
+                    cursorBrush = SolidColor(InkTone.jade),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                    decorationBox = { innerTextField ->
+                        Box(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                            if (draftText.isEmpty()) {
+                                Text(
+                                    text = if (selectedDate == todayKey) "写下今天此刻的一件小事、心情或想法…" else "补充这一天的记录…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = InkTone.faint,
+                                )
+                            }
+                            innerTextField()
+                        }
+                    },
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
@@ -1154,23 +1237,30 @@ internal fun TodayJournalNoteSection(
                         shape = RoundedCornerShape(999.dp),
                         color = if (canSave) InkTone.jade else InkTone.sunk,
                         modifier = Modifier
+                            .heightIn(min = 38.dp)
                             .clickable(enabled = canSave, role = Role.Button) {
                                 val text = draftText.trim()
                                 if (text.isNotEmpty()) {
                                     onSaveQuickEntry(selectedMood, text) {
                                         draftText = ""
                                         composerExpanded = false
+                                        focusManager.clearFocus()
+                                        keyboardController?.hide()
                                     }
                                 }
                             }
                             .semantics { role = Role.Button; contentDescription = "保存今日记录" },
                     ) {
-                        Text(
-                            text = if (saving) "保存中…" else "记下",
-                            style = InkText.caption.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (canSave) InkTone.onAccent else InkTone.faint,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = if (saving) "保存中…" else "记下",
+                                style = InkText.caption.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (canSave) InkTone.onAccent else InkTone.faint,
+                            )
+                        }
                     }
                 }
             }

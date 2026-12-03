@@ -383,8 +383,12 @@ private fun AppContent(
     val topRoutes = TopLevelDestination.entries.map { it.route }.toSet()
     val loadedPlugins by com.oriva.plugin.PluginRuntimeRegistry.plugins.collectAsState()
     val contributionRevision by com.oriva.plugin.PluginRuntimeRegistry.contributionRevision.collectAsState()
-    val hasExtensions = remember(loadedPlugins, contributionRevision) {
-        com.oriva.plugin.projectContributions(loadedPlugins, com.oriva.plugin.PluginSlots.NAV_EXTENSION).isNotEmpty()
+    val grantedPermissions = com.oriva.design.rememberPermissionPresentation().granted
+    val hasExtensions = remember(loadedPlugins, contributionRevision, grantedPermissions) {
+        com.oriva.plugin.visibleContributions(
+            com.oriva.plugin.projectContributions(loadedPlugins, com.oriva.plugin.PluginSlots.NAV_EXTENSION),
+            grantedPermissions,
+        ).isNotEmpty()
     }
     LaunchedEffect(route, hasExtensions) {
         if (route == "extension" && !hasExtensions) {
@@ -485,20 +489,28 @@ private fun AppContent(
                     onOpenJournal = { compose ->
                         navController.navigate(if (compose) "journal?compose=true" else "journal") { launchSingleTop = true }
                     },
+                    onOpenJournalEntry = { entryId ->
+                        navController.navigate("journal?editId=$entryId")
+                    },
                     onCreatePlanDraft = { title ->
                         navController.navigate("edit/-1?draftTitle=${android.net.Uri.encode(title)}")
                     },
                 )
             }
             composable(
-                "journal?compose={compose}",
-                arguments = listOf(navArgument("compose") { type = NavType.BoolType; defaultValue = false }),
+                "journal?compose={compose}&editId={editId}",
+                arguments = listOf(
+                    navArgument("compose") { type = NavType.BoolType; defaultValue = false },
+                    navArgument("editId") { type = NavType.StringType; nullable = true; defaultValue = null },
+                ),
             ) { backStack ->
                 val compose = backStack.arguments?.getBoolean("compose") ?: false
+                val editId = backStack.arguments?.getString("editId")?.toLongOrNull()
                 JournalScreen(
                     onBack = { navController.popBackStack() },
                     openComposerInitially = compose,
                     onNotice = { message -> lifecycleOwner.lifecycleScope.launch { snackbar.showSnackbar(message) } },
+                    initialEditId = editId,
                 )
             }
             composable(TopLevelDestination.PLANS.route) {

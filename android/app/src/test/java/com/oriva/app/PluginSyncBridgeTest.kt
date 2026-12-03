@@ -687,5 +687,28 @@ class PluginSyncBridgeTest {
         assertTrue(updatedFailures.isEmpty())
         assertEquals(listOf(newSha), installCalls)
         assertEquals(newSha, installed.sha256)
+
+        // Damaged cache repair path (!healthy) must also reject capability escalation beyond prior approval.
+        val repairCalls = mutableListOf<String>()
+        val damaged = installed.copy(healthy = false)
+        val repairEscalationFailures = PluginSyncBridge.reconcileWithHandlers(
+            remotePlugins = listOf(remote),
+            installedState = { damaged },
+            onApply = { },
+            onUninstall = { error("Unexpected uninstall") },
+            onInstall = { candidate, _, _ ->
+                repairCalls += candidate.entry.sha256
+                PluginInstallResult.Installed(candidate.entry.manifest, File("dummy.pljs"), 1024L, candidate.entry.sha256, officialSigner)
+            },
+            resolveCandidates = {
+                val manifest = PluginManifest(
+                    "quick-notes", "每日轻单", "0.1.0", 3, "entryPoint", "official", PluginSourceType.OFFICIAL,
+                    requiredCapabilities = setOf(PluginCapability.STORAGE, PluginCapability.QUERY_TODAY, PluginCapability.QUERY_PLAN),
+                )
+                listOf(ResolvedPluginCatalogCandidate(PluginCatalogEntry(manifest, "https://example.org/escalated.pljs", "D".repeat(64))))
+            },
+        )
+        assertTrue(repairCalls.isEmpty())
+        assertTrue(repairEscalationFailures.containsKey("quick-notes"))
     }
 }

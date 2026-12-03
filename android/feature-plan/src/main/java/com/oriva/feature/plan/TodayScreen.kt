@@ -43,6 +43,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -50,6 +51,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -148,7 +150,7 @@ import androidx.compose.animation.togetherWith
 import com.oriva.design.inkPressClick
 import com.oriva.design.inkPressScale
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun TodayScreen(
     onCreate: (Boolean) -> Unit,
@@ -158,6 +160,7 @@ fun TodayScreen(
     onAsk: () -> Unit = {},
     onOpenJournal: (Boolean) -> Unit = {},
     onCreatePlanDraft: (String) -> Unit = {},
+    onOpenJournalEntry: (Long) -> Unit = { onOpenJournal(false) },
 ) {
     val context = LocalContext.current
     val api = remember { ApiClient.create() }
@@ -295,7 +298,7 @@ fun TodayScreen(
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         snackbarHost = { com.oriva.design.InkSnackbarHost(snackbar) },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        floatingActionButton = { if (!loading) InkFab({ showCreateActions = true }, "新建安排") },
+        floatingActionButton = { if (!loading && !WindowInsets.isImeVisible) InkFab({ showCreateActions = true }, "新建安排") },
     ) { padding ->
         SyncRefreshHost(syncState.running, readError ?: syncState.error, { localHolder.refresh(currentLocalKey); syncClient.coordinator.refresh() },
             Modifier.fillMaxSize().padding(padding),
@@ -364,6 +367,8 @@ fun TodayScreen(
                             showScheduleEditor = true
                         },
                         onAsk = onAsk,
+                        onOpenJournalHistory = { onOpenJournal(false) },
+                        onOpenJournalEntry = onOpenJournalEntry,
                         onSaveJournalNote = { mood, content, onSaved ->
                             if (!savingQuickJournal) {
                                 val targetDate = selectedKey
@@ -527,6 +532,8 @@ private data class TodayOverviewActions(
     val onOpenPlan: (Long) -> Unit,
     val onOpenSchedule: (Long) -> Unit,
     val onAsk: () -> Unit = {},
+    val onOpenJournalHistory: () -> Unit = {},
+    val onOpenJournalEntry: (Long) -> Unit = {},
     val onSaveJournalNote: (mood: String?, content: String, onSuccess: () -> Unit) -> Unit = { _, _, _ -> },
     val onPluginEvent: (BoundPluginContribution, PluginActionEvent) -> Unit = { _, _ -> },
     val onPluginRequest: (BoundPluginContribution, PluginContribution.CapabilityRequest) -> Unit = { _, _ -> },
@@ -638,7 +645,7 @@ private fun TodayOverviewContent(
         val statItems = todayStatsSummaryItems(model.streak, model.unlocks)
         if (statItems.isNotEmpty()) {
             item(key = "today-stats-strip") {
-                TodayStatsStrip(statItems, Modifier.padding(top = 18.dp))
+                TodayStatsStrip(statItems, Modifier.padding(top = 24.dp))
             }
         }
         item(key = "today-journal-entry") {
@@ -649,7 +656,9 @@ private fun TodayOverviewContent(
                 todayKey = model.todayKey,
                 saving = model.savingQuickJournal,
                 onSaveQuickEntry = actions.onSaveJournalNote,
-                modifier = Modifier.padding(top = 20.dp),
+                modifier = Modifier.padding(top = 24.dp),
+                onOpenHistory = actions.onOpenJournalHistory,
+                onEditEntry = actions.onOpenJournalEntry,
             )
         }
         if (model.pluginContributions.isNotEmpty()) {
@@ -660,7 +669,7 @@ private fun TodayOverviewContent(
                     onEvent = actions.onPluginEvent,
                     onRequest = actions.onPluginRequest,
                     actionsEnabled = model.pluginActionsEnabled,
-                    modifier = Modifier.padding(top = 18.dp),
+                    modifier = Modifier.padding(top = 24.dp),
                 )
             }
         }
@@ -933,19 +942,15 @@ private fun NowStrip(plan: PlanSnapshotEntity, nowMinutes: Int, onOpen: () -> Un
 
 @Composable
 private fun TodayStatsStrip(items: List<String>, modifier: Modifier = Modifier) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = InkTone.raised,
-        border = BorderStroke(0.5.dp, InkTone.hairline),
-    ) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().height(0.5.dp).background(InkTone.hairline))
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             items.forEachIndexed { index, label ->
                 if (index > 0) {
-                    Box(Modifier.width(1.dp).height(14.dp).background(InkTone.hairline))
+                    Box(Modifier.width(0.5.dp).height(14.dp).background(InkTone.hairline))
                 }
                 Text(
                     text = label,
@@ -958,6 +963,7 @@ private fun TodayStatsStrip(items: List<String>, modifier: Modifier = Modifier) 
                 )
             }
         }
+        Box(Modifier.fillMaxWidth().height(0.5.dp).background(InkTone.hairline))
     }
 }
 

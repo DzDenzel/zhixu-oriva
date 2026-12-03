@@ -297,8 +297,11 @@ fun PluginSettingsScreen(
         if (refreshTargets.isNotEmpty()) {
             withContext(Dispatchers.IO) {
                 refreshTargets.forEach { (record, match) ->
+                    val grantedCaps = record.manifest.requiredCapabilities.toSet()
                     val candidates = listOf(match) + match.fallbackCandidates.filter {
-                        it.document.sourceId == match.document.sourceId && it.item.version == match.item.version
+                        it.document.sourceId == match.document.sourceId &&
+                            it.item.version == match.item.version &&
+                            it.item.requiredCapabilities.all { cap -> cap in grantedCaps }
                     }
                     runCatching {
                         installWithCatalogFallbacks(candidates, null) { candidate, _ ->
@@ -309,6 +312,7 @@ fun PluginSettingsScreen(
                                 configJson = record.configJson,
                                 expectedScope = currentSnapshot.activeScope,
                                 expectedSignerSha256 = record.signerFingerprint,
+                                expectedAllowedCapabilities = grantedCaps,
                             )
                         }
                     }.onFailure { if (it is CancellationException) throw it }

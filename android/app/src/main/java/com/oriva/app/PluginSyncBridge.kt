@@ -131,6 +131,9 @@ internal object PluginSyncBridge {
             },
             onInstall = { candidate, enable, configJson ->
                 val id = candidate.entry.manifest.id
+                val existingAllowed = platform.installedPlugin(id)
+                    ?.takeIf { it.manifest.sourceId == candidate.entry.manifest.sourceId && it.manifest.version == candidate.entry.manifest.version }
+                    ?.manifest?.requiredCapabilities?.toSet()
                 platform.install(
                     entry = candidate.entry,
                     customSource = candidate.customSource,
@@ -138,6 +141,7 @@ internal object PluginSyncBridge {
                     configJson = configJson,
                     expectedIntentEpoch = capturedEpochs.getValue(id),
                     expectedSignerSha256 = projection.getValue(id).signerSha256,
+                    expectedAllowedCapabilities = existingAllowed,
                     commitIfCurrent = { write -> commit(id, write) },
                 )
             },
@@ -192,13 +196,19 @@ internal object PluginSyncBridge {
                 if (fresh()) onInstallFailed(remote.pluginId, message)
                 return@forEach
             }
+            val sameIdentity = current != null &&
+                current.sourceId == remote.sourceId &&
+                current.version == remote.pluginVersion
+            val allowedCaps = if (sameIdentity) current?.requiredCapabilities else null
             val needsInstallOrRepair = current == null ||
                 current.sourceId != remote.sourceId ||
                 current.version != remote.pluginVersion ||
                 current.signerSha256 != remote.signerSha256 ||
                 !current.healthy
             if (needsInstallOrRepair) {
-                val candidates = resolveCandidates(remote)
+                val candidates = resolveCandidates(remote).filter { candidate ->
+                    allowedCaps == null || candidate.entry.manifest.requiredCapabilities.all { it in allowedCaps }
+                }
                 if (!fresh()) return@forEach
                 var installedOk = false
                 var abortedStale = false
@@ -215,7 +225,10 @@ internal object PluginSyncBridge {
                         if (err is CancellationException) throw err
                         PluginInstallResult.Failed(err.message ?: "插件安装失败")
                     }
+                    val capsAllowed = allowedCaps == null ||
+                        (result is PluginInstallResult.Installed && result.manifest.requiredCapabilities.all { it in allowedCaps })
                     if (result is PluginInstallResult.Installed &&
+                        capsAllowed &&
                         remote.matches(result.manifest) && result.signerFingerprint == remote.signerSha256) {
                         installedOk = true
                         break
@@ -233,7 +246,6 @@ internal object PluginSyncBridge {
                     onInstallFailed(remote.pluginId, message)
                 }
             } else if (!remote.cloudUpdateNeedsApproval && !current.sha256.isNullOrBlank()) {
-                val allowedCaps = current.requiredCapabilities
                 val candidates = resolveCandidates(remote).filter { candidate ->
                     remote.matches(candidate.entry.manifest) &&
                         candidate.entry.sha256.isNotBlank() &&
@@ -248,7 +260,10 @@ internal object PluginSyncBridge {
                         if (err is CancellationException) throw err
                         PluginInstallResult.Failed(err.message ?: "插件更新失败")
                     }
+                    val capsAllowed = allowedCaps == null ||
+                        (result is PluginInstallResult.Installed && result.manifest.requiredCapabilities.all { it in allowedCaps })
                     if (result is PluginInstallResult.Installed &&
+                        capsAllowed &&
                         remote.matches(result.manifest) && result.signerFingerprint == remote.signerSha256) {
                         break
                     }

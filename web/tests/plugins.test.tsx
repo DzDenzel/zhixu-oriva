@@ -7,6 +7,7 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, type ApiClient } from '../src/api/client';
+import { ExtensionPage } from '../src/pages/ExtensionPage';
 import { PluginsPage } from '../src/pages/PluginsPage';
 import { parseContributions } from '../src/plugins/contributions';
 import { verifyPluginPackage } from '../src/plugins/package';
@@ -424,5 +425,29 @@ describe('Web plugin runtime and sync', () => {
     const confirm = [...dom.querySelectorAll('button')].find((b) => b.textContent === '确认安装');
     await act(() => confirm!.click());
     expect(installFn).toHaveBeenCalledOnce();
+  });
+
+  it('renders a calm empty state in ExtensionPage when no plugin declares nav.extension or assistant.tool', async () => {
+    const { entry } = await signedEntry();
+    const session = {} as unknown as PluginSession;
+    render(
+      <PluginContext.Provider value={{
+        session,
+        active: [{
+          manifest: { ...entry, contractVersion: 2, contributions: [] },
+          script: '',
+          install: { pluginId: entry.id, pluginVersion: entry.version, sourceId: entry.sourceId, enabled: true, deleted: false, syncVersion: 1, configJson: null },
+        }],
+        revision: 1,
+        draftPlan: vi.fn(),
+        notify: vi.fn(),
+      }}>
+        <ExtensionPage />
+      </PluginContext.Provider>,
+      dom,
+    );
+    expect(dom.querySelector('.extension-empty-state')?.textContent).toContain('暂无已启用的扩展界面');
+    const buttons = [...dom.querySelectorAll('.extension-empty-actions button')].map((b) => b.textContent);
+    expect(buttons).toEqual(['前往插件商店', '返回今日']);
   });
 });

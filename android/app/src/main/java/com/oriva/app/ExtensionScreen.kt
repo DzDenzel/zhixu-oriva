@@ -35,6 +35,7 @@ import com.oriva.plugin.PluginPlatform
 import com.oriva.plugin.PluginRuntimeRegistry
 import com.oriva.plugin.PluginSlots
 import com.oriva.plugin.projectContributions
+import com.oriva.plugin.visibleContributions
 import kotlinx.coroutines.launch
 
 /**
@@ -53,8 +54,8 @@ fun ExtensionScreen(
     val contributionRevision by PluginRuntimeRegistry.contributionRevision.collectAsState()
     val granted = rememberPermissionPresentation().granted
     val permissionPrompt = rememberPluginPermissionPrompt()
-    val items = remember(loadedPlugins, contributionRevision) {
-        projectContributions(loadedPlugins, PluginSlots.NAV_EXTENSION)
+    val items = remember(loadedPlugins, contributionRevision, granted) {
+        visibleContributions(projectContributions(loadedPlugins, PluginSlots.NAV_EXTENSION), granted)
     }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()

@@ -56,13 +56,15 @@ class PluginInstaller(
         safeMode: Boolean = false,
         customSource: CustomPluginSource? = null,
         expectedSignerSha256: String? = null,
-    ): PluginInstallResult = installWithCommit(entry, safeMode, customSource, expectedSignerSha256) { _, persist -> persist() }
+        expectedAllowedCapabilities: Set<PluginCapability>? = null,
+    ): PluginInstallResult = installWithCommit(entry, safeMode, customSource, expectedSignerSha256, expectedAllowedCapabilities) { _, persist -> persist() }
 
     internal inline fun installWithCommit(
         entry: PluginCatalogEntry,
         safeMode: Boolean,
         customSource: CustomPluginSource?,
         expectedSignerSha256: String?,
+        expectedAllowedCapabilities: Set<PluginCapability>? = null,
         commit: (VerifiedPluginPackage, () -> PluginInstallResult.Installed) -> PluginInstallResult,
     ): PluginInstallResult {
         if (!PluginSourcePolicy.canDownloadFromSource(entry.manifest.sourceType, safeMode)) {
@@ -95,6 +97,9 @@ class PluginInstaller(
             val approvedCapabilities = entry.manifest.requiredCapabilities
             require(verified.manifest.requiredCapabilities.all { it in approvedCapabilities }) {
                 "Plugin capabilities exceed catalog approval"
+            }
+            require(expectedAllowedCapabilities == null || verified.manifest.requiredCapabilities.all { it in expectedAllowedCapabilities }) {
+                "Plugin capabilities exceed local authorization"
             }
             if (entry.sha256.isNotBlank()) {
                 require(verified.sha256.equals(entry.sha256, ignoreCase = true)) { "Plugin checksum mismatch" }

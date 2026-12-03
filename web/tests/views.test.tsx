@@ -1907,8 +1907,10 @@ describe('v2.5 plans toolbar, today summary, and rhythm distractions', () => {
     await flushUi();
 
     expect(container.querySelector('.plugin-assistant')).toBeNull();
+    expect(container.querySelector('.today-plugins-column')).not.toBeNull();
     expect(container.textContent).not.toContain('前天的历史记录不应出现');
     expect(container.textContent).not.toContain('查看全部');
+    expect(container.querySelector('.today-journal-actions')?.textContent).toContain('全部记录');
 
     const children = [...(container.querySelector('.today-page')?.children ?? [])];
     const stageIdx = children.findIndex((el) => el.classList.contains('today-stage'));
