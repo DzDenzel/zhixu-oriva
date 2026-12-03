@@ -34,7 +34,8 @@ function expectSigningError({ script, input }, signingEnabled, expected, ...args
   ], { env, encoding: 'utf8', timeout: 10000 });
   assert.ifError(run.error);
   assert.equal(run.status, 1);
-  assert.match(run.stderr, expected);
+  const firstMessage = run.stderr.split(/\r?\nAt\s/)[0].replace(/\r?\n/g, '');
+  assert.match(firstMessage, expected);
 }
 
 test('signing reports the required environment variable before checking inputs', windowsOnly, async t => {

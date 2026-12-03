@@ -6,12 +6,27 @@
       "name": "专注建议",
       "version": "0.1.0",
       "contractVersion": 2,
+      "type": "js",
       "entryPoint": "entryPoint",
       "requiredCapabilities": [
         "QUERY_TODAY",
         "FEEDBACK"
       ],
       "description": "读取宿主今日缓存生成专注建议；计划编辑页可切换建议、选择风格及修改提示语，变更由宿主保存并给出反馈。"
+    },
+    {
+      "artifact": "plugin-quick-notes-0.1.0.pljs",
+      "id": "quick-notes",
+      "name": "无闹钟便签与每日轻单",
+      "version": "0.1.0",
+      "contractVersion": 3,
+      "type": "js",
+      "entryPoint": "entryPoint",
+      "requiredCapabilities": [
+        "STORAGE",
+        "QUERY_TODAY"
+      ],
+      "description": "随手记便签、勾选每日轻单，或把条目带入正式计划草稿。"
     }
   ]
 }
