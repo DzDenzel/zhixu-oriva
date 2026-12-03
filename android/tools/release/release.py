@@ -1077,22 +1077,28 @@ def _audit_spring_yaml(data, rel):
     scalars = {}
     defined_leaves = set()
     defined_parents = set()
+    defined_canon = set()
     block_indent = None
     seq_indent = None
     seq_item_keys = set()
 
+    def canonical_parts(parts):
+        return tuple(re.sub(r'[-_]', '', re.sub(r'\[[^\]]*\]$', '', seg)).lower() for seg in parts)
+
     def register_node(norm_parts, is_leaf):
         full = '.'.join(norm_parts)
+        canon = '.'.join(canonical_parts(norm_parts))
         if not (len(norm_parts) > 2 and norm_parts[:2] == ('logging', 'level')):
             for prefix_len in range(1, len(norm_parts)):
                 prefix = '.'.join(norm_parts[:prefix_len])
                 need(prefix not in defined_leaves, 'Duplicate YAML property: ' + str(rel) + ':' + prefix)
                 defined_parents.add(prefix)
         if is_leaf:
-            need(full not in defined_leaves and full not in defined_parents, 'Duplicate YAML property: ' + str(rel) + ':' + full)
+            need(full not in defined_leaves and full not in defined_parents and canon not in defined_canon, 'Duplicate YAML property: ' + str(rel) + ':' + full)
             defined_leaves.add(full)
+            defined_canon.add(canon)
         else:
-            need(full not in defined_leaves, 'Duplicate YAML property: ' + str(rel) + ':' + full)
+            need(full not in defined_leaves and canon not in defined_leaves, 'Duplicate YAML property: ' + str(rel) + ':' + full)
             defined_parents.add(full)
         return full
 
@@ -1158,7 +1164,15 @@ def _audit_spring_yaml(data, rel):
         raw_parts = [item[1] for item in stack] + [key]
         norm_parts = tuple(seg for part in raw_parts for seg in part.split('.') if seg)
         need(bool(norm_parts) and not any(part.startswith('.') or part.endswith('.') or '..' in part for part in raw_parts), label)
-        need(not (len(norm_parts) >= 3 and norm_parts[:2] == ('spring', 'config') and norm_parts[2] in {'import', 'location', 'additional-location'}), 'Unsupported Spring config override: ' + str(rel))
+        canon_parts = canonical_parts(norm_parts)
+        need(
+            not (len(canon_parts) >= 3 and canon_parts[:2] == ('spring', 'config') and canon_parts[2] in {'import', 'location', 'additionallocation'}),
+            'Unsupported Spring config override: ' + str(rel),
+        )
+        need(
+            not (len(canon_parts) >= 3 and canon_parts[:2] == ('spring', 'profiles') and canon_parts[2] in {'include', 'group'}),
+            'Unsupported Spring config override: ' + str(rel),
+        )
         if raw_val == '' or raw_val.startswith(('&', '*')):
             need(not raw_val.startswith(('&', '*')), label)
             register_node(norm_parts, is_leaf=False)
