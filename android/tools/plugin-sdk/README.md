@@ -18,7 +18,7 @@ powershell -NoProfile -File tools/sign-package.ps1
 node tools/validate.mjs dist/plugin-focus-advice-0.1.0.pljs
 ```
 
-签名脚本默认使用 `android/.plugin-signing/oriva-plugin-dev.p12`（official）。第三方开发者须提供自己来源对应的 keystore、alias，不能使用官方来源冒充可信插件。SDK `validate` 仅检查结构/JS 静态入口；真实安装复用宿主的 JAR 全 payload 验签及来源信任锚。`META-INF` 文件存在不能证明签名有效。
+签名脚本默认在 `android/.plugin-signing/` 中查找 `oriva-plugin-dev.p12`，缺失时使用现有的官方开发密钥库 `planlock-plugin-dev.p12` 及同名别名。第三方开发者须提供自己来源对应的 keystore、alias，不能使用官方来源冒充可信插件。SDK `validate` 仅检查结构/JS 静态入口；真实安装复用宿主的 JAR 全 payload 验签及来源信任锚。`META-INF` 文件存在不能证明签名有效。
 
 ## 2. 包与入口契约
 

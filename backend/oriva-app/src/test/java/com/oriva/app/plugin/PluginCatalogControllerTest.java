@@ -4,16 +4,25 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.security.MessageDigest;
-import java.util.HexFormat;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.jar.JarFile;
+import java.util.zip.ZipFile;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import jdk.security.jarsigner.JarSigner;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -153,6 +162,107 @@ class PluginCatalogControllerTest {
     }
 
     @Test
+    void officialCatalogListsV2AndV3WithCapabilitiesAndFiltersUntrustedV3() throws Exception {
+        Path deployed = Path.of("../plugins/official");
+        Path official = Files.createDirectories(directory.resolve("official"));
+        Files.copy(deployed.resolve("plugin-focus-advice-0.1.0.pljs"),
+                official.resolve("plugin-focus-advice-0.1.0.pljs"));
+
+        String quickNotesFile = "plugin-quick-notes-0.1.0.pljs";
+        Path unsigned = Path.of("../../android/tools/plugin-sdk/examples/quick-notes/artifacts",
+                "plugin-quick-notes-0.1.0.unsigned.pljs");
+        Path signed = official.resolve(quickNotesFile);
+        signFixture(unsigned, signed);
+        var signers = JarSignerVerifier.verify(signed);
+        assertEquals(1, signers.size());
+        var officialSigner = PluginTrustAnchors.SOURCES.get("official");
+        assertTrue(signers.stream().noneMatch(officialSigner::trusts));
+        assertThrows(SecurityException.class, () -> JarSignerVerifier.verify(unsigned));
+
+        ObjectMapper mapper = new ObjectMapper();
+        var document = mapper.readTree(deployed.resolve("catalog.json").toFile());
+        var entries = (ArrayNode) document.get("plugins");
+        var focusAdvice = entries.get(0);
+        entries.removeAll().add(focusAdvice);
+        var quickNotes = entries.addObject().put("artifact", quickNotesFile).put("author", "ORIVA Team")
+                .put("homepage", "https://oriva.example.org/plugins/quick-notes")
+                .put("repository", "https://git.example.org/oriva/quick-notes").put("license", "MIT");
+        try (var jar = new JarFile(signed.toFile(), true);
+             var input = jar.getInputStream(jar.getJarEntry("plugin.json"))) {
+            var manifest = mapper.readTree(input);
+            assertEquals("js", manifest.path("type").asText());
+            assertEquals("official", manifest.path("sourceId").asText());
+            assertEquals("OFFICIAL", manifest.path("sourceType").asText());
+            for (String field : List.of("id", "name", "version", "contractVersion", "type", "entryPoint",
+                    "requiredCapabilities", "description")) {
+                quickNotes.set(field, manifest.get(field));
+            }
+        }
+        mapper.writeValue(official.resolve("catalog.json").toFile(), document);
+
+        var controller = new PluginCatalogController(directory.toString());
+        var untrusted = mapper.valueToTree(controller.catalog("official")).path("plugins");
+        assertEquals(1, untrusted.size());
+        assertEquals("focus-advice", untrusted.get(0).path("id").asText());
+        assertEquals(404, controller.artifact("official", quickNotesFile).getStatusCode().value());
+
+        // Emulate the official signer identity only for this independently verified fixture.
+        try (var verifier = mockStatic(JarSignerVerifier.class, CALLS_REAL_METHODS)) {
+            verifier.when(() -> JarSignerVerifier.verify(signed)).thenReturn(
+                    Set.of(new JarSignerVerifier.Signer(officialSigner.certSha256(), officialSigner.spkiSha256())));
+            var catalog = mapper.valueToTree(controller.catalog("official"));
+            assertEquals("official", catalog.path("sourceId").asText());
+            assertEquals("OFFICIAL", catalog.path("sourceType").asText());
+            assertEquals(2, catalog.path("plugins").size());
+            assertEquals("focus-advice", catalog.at("/plugins/0/id").asText());
+            assertEquals(2, catalog.at("/plugins/0/contractVersion").asInt());
+            var item = catalog.at("/plugins/1");
+            assertEquals("quick-notes", item.path("id").asText());
+            assertEquals(3, item.path("contractVersion").asInt());
+            assertEquals(mapper.valueToTree(List.of("STORAGE", "QUERY_TODAY")), item.path("requiredCapabilities"));
+            for (String field : List.of("name", "version", "entryPoint", "description", "author", "homepage",
+                    "repository", "license")) {
+                assertEquals(quickNotes.get(field), item.get(field), field);
+            }
+            assertEquals("/api/v1/plugins/artifacts/official/" + quickNotesFile, item.path("downloadUrl").asText());
+            assertEquals(HexFormat.of().withUpperCase().formatHex(
+                    MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(signed))), item.path("sha256").asText());
+            assertEquals(200, controller.artifact("official", quickNotesFile).getStatusCode().value());
+        }
+
+        Files.copy(unsigned, signed, StandardCopyOption.REPLACE_EXISTING);
+        var remaining = mapper.valueToTree(controller.catalog("official")).path("plugins");
+        assertEquals(1, remaining.size());
+        assertEquals("focus-advice", remaining.get(0).path("id").asText());
+        assertEquals(404, controller.artifact("official", quickNotesFile).getStatusCode().value());
+    }
+
+    private void signFixture(Path unsigned, Path signed) throws Exception {
+        Path store = directory.resolve("fixture.p12");
+        String alias = "fixture";
+        String password = UUID.randomUUID().toString();
+        String executable = System.getProperty("os.name").startsWith("Windows") ? "keytool.exe" : "keytool";
+        String keytool = Path.of(System.getProperty("java.home"), "bin", executable).toString();
+        var command = new ProcessBuilder(keytool, "-genkeypair", "-storetype", "PKCS12", "-keystore",
+                store.toString(), "-storepass:env", "ORIVA_TEST_STOREPASS", "-alias", alias, "-keyalg", "RSA",
+                "-dname", "CN=Catalog Test", "-validity", "1")
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD);
+        command.environment().put("ORIVA_TEST_STOREPASS", password);
+        var process = command.start();
+        try {
+            assertTrue(process.waitFor(30, TimeUnit.SECONDS), "Timed out creating a temporary signer");
+            assertEquals(0, process.exitValue(), "Failed to create a temporary signer");
+        } finally {
+            process.destroyForcibly();
+        }
+        var keystore = KeyStore.getInstance(store.toFile(), password.toCharArray());
+        var entry = (KeyStore.PrivateKeyEntry) keystore.getEntry(alias, new KeyStore.PasswordProtection(password.toCharArray()));
+        try (var zip = new ZipFile(unsigned.toFile()); var output = Files.newOutputStream(signed)) {
+            new JarSigner.Builder(entry).build().sign(zip, output);
+        }
+    }
+
+    @Test
     void deployedSignedPackagesKeepBothSourceContractsSignersAndActualDownloadHashes() throws Exception {
         Path deployed = Path.of("../plugins").toAbsolutePath().normalize();
         PluginCatalogController controller = new PluginCatalogController(deployed.toString());
@@ -166,10 +276,9 @@ class PluginCatalogControllerTest {
             assertEquals(1, catalog.get("catalogFormatVersion"));
             @SuppressWarnings("unchecked")
             var plugins = (List<Map<String, Object>>) catalog.get("plugins");
-            assertEquals(source.equals("official") ? 1 : 0, plugins.size());
-            if (source.equals("official")) {
-                assertEquals("focus-advice", plugins.getFirst().get("id"));
-            }
+            var declared = mapper.readTree(deployed.resolve(source).resolve("catalog.json").toFile()).path("plugins");
+            assertEquals(declared.size(), plugins.size());
+            if (source.equals("official")) assertEquals("focus-advice", plugins.getFirst().get("id"));
             for (var item : plugins) {
             assertEquals(Set.of("id", "name", "version", "contractVersion", "entryPoint", "requiredCapabilities", "description", "downloadUrl", "sha256"), item.keySet());
             String url = item.get("downloadUrl").toString();

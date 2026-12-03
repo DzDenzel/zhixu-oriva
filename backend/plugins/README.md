@@ -41,7 +41,7 @@
 | `artifact` | 条目（必填） | 来源目录下文件名，仅含 `[A-Za-z0-9._-]`，不得为 `.` / `..` 或含路径分隔符 |
 | `id` / `name` / `version` / `entryPoint` | 条目（必填） | 非空字符串；同源 `id` 唯一 |
 | `contractVersion` | 条目（必填） | 正整数（`>= 1`）；安装端仍负责校验支持范围 |
-| `type` | 条目（可选） | `"dex"`（默认）或 `"js"`（`js` 需 `contractVersion == 2`） |
+| `type` | 条目（可选） | `"dex"`（默认）或 `"js"`（`js` 支持 `contractVersion` 为 `2` 或 `3`） |
 | `requiredCapabilities` | 条目（必填） | 非空字符串组成的数组，可为空 |
 | `description` | 条目（必填） | 字符串，可为空 |
 | `author` / `license` | 条目（可选） | 纯文本字符串（`<= 200` 字符、无控制字符）；缺省或空串返回时省略 |
