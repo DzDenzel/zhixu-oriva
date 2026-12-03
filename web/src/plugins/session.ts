@@ -344,6 +344,10 @@ export class PluginSession {
         if (!(error instanceof ApiError) || error.isUnauthorized || !entry.downloadUrl?.startsWith(sameOriginPrefix)) {
           throw error;
         }
+        const staleKey = grantKey(entry.sourceId, entry.id, entry.version);
+        if (this.bundles.get(staleKey)?.digest.toLowerCase() !== entryPolicy.sha256.toLowerCase()) {
+          this.bundles.delete(staleKey);
+        }
         await this.bundle(entryPolicy, entry.downloadUrl);
       }
       if (cacheResolved && !samePolicy(policy, entryPolicy)) {

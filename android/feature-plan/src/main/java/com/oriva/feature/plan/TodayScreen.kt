@@ -136,8 +136,10 @@ import com.oriva.plugin.PluginRuntimeRegistry
 import com.oriva.plugin.PluginSlots
 import com.oriva.plugin.projectContributions
 import com.oriva.plugin.visibleContributions
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Calendar
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -206,6 +208,7 @@ fun TodayScreen(
         visibleContributions(projectContributions(loadedPlugins, PluginSlots.TODAY_SECTION), grantedCapabilities)
     }
     var pluginBusy by remember { mutableStateOf(false) }
+    var savingQuickJournal by remember { mutableStateOf(false) }
 
     PlanActionDialogHost(actionGate, pendingAction, onDismiss = { pendingAction = null })
 
@@ -328,6 +331,7 @@ fun TodayScreen(
                         pluginContributions = todayContributions,
                         grantedCapabilities = grantedCapabilities,
                         pluginActionsEnabled = !pluginBusy,
+                        savingQuickJournal = savingQuickJournal,
                     ),
                     actions = TodayOverviewActions(
                         onWeatherInfo = { showWeatherInfo = true },
@@ -359,7 +363,40 @@ fun TodayScreen(
                             showScheduleEditor = true
                         },
                         onAsk = onAsk,
-                        onOpenJournal = { onOpenJournal(false) },
+                        onSaveJournalNote = { mood, content ->
+                            if (!savingQuickJournal) {
+                                val targetDate = selectedKey
+                                val targetScope = currentLocalKey.scope
+                                savingQuickJournal = true
+                                scope.launch {
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            syncClient.withLocalMutation {
+                                                check(com.oriva.app.api.TokenStore.state.value.dataScope == targetScope) { "scope_changed" }
+                                                store.forScope(targetScope).saveJournalChange(
+                                                    entryDate = targetDate,
+                                                    mood = mood,
+                                                    tags = emptyList(),
+                                                    content = content,
+                                                    id = null,
+                                                    expectedScope = targetScope,
+                                                )
+                                            }
+                                        }
+                                        syncClient.localChangesCommitted()
+                                        localHolder.refresh(currentLocalKey)
+                                        scope.launch { syncClient.syncMutationNow() }
+                                        snackbar.showSnackbar("已记下今日记录")
+                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        snackbar.showSnackbar("保存失败，请重试")
+                                    } finally {
+                                        savingQuickJournal = false
+                                    }
+                                }
+                            }
+                        },
                         onPluginEvent = { bound, event ->
                             if (!pluginBusy) {
                                 pluginBusy = true
@@ -474,6 +511,7 @@ private data class TodayOverviewModel(
     val pluginContributions: List<BoundPluginContribution> = emptyList(),
     val grantedCapabilities: Set<PluginCapability> = emptySet(),
     val pluginActionsEnabled: Boolean = true,
+    val savingQuickJournal: Boolean = false,
 )
 
 private data class TodayOverviewActions(
@@ -486,7 +524,7 @@ private data class TodayOverviewActions(
     val onOpenPlan: (Long) -> Unit,
     val onOpenSchedule: (Long) -> Unit,
     val onAsk: () -> Unit = {},
-    val onOpenJournal: () -> Unit = {},
+    val onSaveJournalNote: (mood: String?, content: String) -> Unit = { _, _ -> },
     val onPluginEvent: (BoundPluginContribution, PluginActionEvent) -> Unit = { _, _ -> },
     val onPluginRequest: (BoundPluginContribution, PluginContribution.CapabilityRequest) -> Unit = { _, _ -> },
 ) {
@@ -601,11 +639,13 @@ private fun TodayOverviewContent(
             }
         }
         item(key = "today-journal-entry") {
-            TodayJournalEntryCard(
+            TodayJournalNoteSection(
                 journals = model.journals,
                 selectedDate = model.selectedKey,
-                onClick = actions.onOpenJournal,
-                modifier = Modifier.padding(top = 18.dp),
+                todayKey = model.todayKey,
+                saving = model.savingQuickJournal,
+                onSaveQuickEntry = actions.onSaveJournalNote,
+                modifier = Modifier.padding(top = 20.dp),
             )
         }
         if (model.pluginContributions.isNotEmpty()) {

@@ -35,6 +35,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -70,6 +71,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -1004,56 +1006,170 @@ fun JournalEditorSheet(
     }
 }
 
+private val TODAY_QUICK_MOODS = listOf("平静", "专注", "愉悦", "充实")
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun TodayJournalEntryCard(
+internal fun TodayJournalNoteSection(
     journals: List<JournalSnapshotEntity>,
     selectedDate: String,
-    onClick: () -> Unit,
+    todayKey: String,
+    saving: Boolean,
+    onSaveQuickEntry: (mood: String?, content: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val active = remember(journals) { journals.filter { it.status == 1 } }
-    val dayEntries = remember(active, selectedDate) {
-        active.filter { it.entryDate == selectedDate }
+    val dayEntries = remember(journals, selectedDate) {
+        journals.filter { it.status == 1 && it.entryDate == selectedDate }
             .sortedByDescending { it.id }
     }
-    val latest = dayEntries.firstOrNull() ?: active.maxWithOrNull(compareBy<JournalSnapshotEntity> { it.entryDate }.thenBy { it.id })
-    val press = rememberInkPress()
-    val shape = RoundedCornerShape(16.dp)
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .inkPressScale(press)
-            .clip(shape)
-            .background(InkTone.raised)
-            .border(1.dp, InkTone.hairline.copy(alpha = 0.65f), shape)
-            .inkPressClick(press, onClick = onClick)
-            .semantics { role = Role.Button; contentDescription = "打开日常记录" }
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        InkSeal("随", sealSize = 34.dp, color = InkTone.jade)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("日常记录", style = MaterialTheme.typography.titleMedium, color = InkTone.text)
-                if (dayEntries.isNotEmpty()) {
-                    Text("${dayEntries.size} 条", style = InkText.caption, color = InkTone.jade)
-                } else if (active.isNotEmpty()) {
-                    Text("共 ${active.size} 条", style = InkText.caption, color = InkTone.soft)
+    var composerExpanded by rememberSaveable(selectedDate) { mutableStateOf(false) }
+    var draftText by rememberSaveable(selectedDate) { mutableStateOf("") }
+    var selectedMood by rememberSaveable(selectedDate) { mutableStateOf("平静") }
+    val showComposer = dayEntries.isEmpty() || composerExpanded
+    val heading = if (selectedDate == todayKey) "今日记录" else "${selectedDate.takeLast(5).replace('-', '.')} 记录"
+
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = heading,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = InkTone.text,
+            )
+            if (dayEntries.isNotEmpty()) {
+                TextButton(
+                    onClick = { composerExpanded = !composerExpanded },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = if (composerExpanded) "收起" else "记一笔",
+                        style = InkText.caption.copy(fontWeight = FontWeight.SemiBold),
+                        color = InkTone.jade,
+                    )
                 }
             }
-            Text(
-                text = when {
-                    dayEntries.isNotEmpty() -> listOfNotNull(latest?.mood?.takeIf { it.isNotBlank() }, latest?.content).joinToString(" · ")
-                    latest != null -> "${latest.entryDate} · ${latest.content}"
-                    else -> "记下今天的心情、标签与随手想法"
-                },
-                style = InkText.caption,
-                color = if (latest != null) InkTone.soft else InkTone.faint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
-        Text("查看", style = InkText.caption.copy(fontWeight = FontWeight.SemiBold), color = InkTone.jade)
+        Box(Modifier.fillMaxWidth().height(0.5.dp).background(InkTone.hairline))
+
+        if (dayEntries.isNotEmpty()) {
+            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                dayEntries.forEach { entry ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(2.5.dp)
+                                .heightIn(min = 24.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(InkTone.jade)
+                                .align(Alignment.Top)
+                                .padding(vertical = 10.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            entry.mood?.takeIf { it.isNotBlank() }?.let { mood ->
+                                Text(
+                                    text = mood,
+                                    style = InkText.caption.copy(fontWeight = FontWeight.SemiBold),
+                                    color = InkTone.jade,
+                                )
+                            }
+                            Text(
+                                text = entry.content,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = InkTone.text,
+                                maxLines = 8,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showComposer) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(InkTone.raised.copy(alpha = 0.72f))
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    TODAY_QUICK_MOODS.forEach { mood ->
+                        val picked = selectedMood == mood
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (picked) InkTone.jade.inkTint() else Color.Transparent,
+                            border = BorderStroke(0.5.dp, if (picked) InkTone.jade else InkTone.hairline),
+                            modifier = Modifier.clickable(enabled = !saving) { selectedMood = mood },
+                        ) {
+                            Text(
+                                text = mood,
+                                style = InkText.caption.copy(fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal),
+                                color = if (picked) InkTone.jade else InkTone.soft,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+                Box(modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)) {
+                    if (draftText.isEmpty()) {
+                        Text(
+                            text = if (selectedDate == todayKey) "写下今天此刻的一件小事、心情或想法…" else "补充这一天的记录…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = InkTone.faint,
+                        )
+                    }
+                    BasicTextField(
+                        value = draftText,
+                        onValueChange = { if (it.length <= 10_000) draftText = it },
+                        enabled = !saving,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = InkTone.text),
+                        cursorBrush = SolidColor(InkTone.jade),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val canSave = !saving && draftText.isNotBlank()
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (canSave) InkTone.jade else InkTone.sunk,
+                        modifier = Modifier
+                            .clickable(enabled = canSave, role = Role.Button) {
+                                val text = draftText.trim()
+                                if (text.isNotEmpty()) {
+                                    draftText = ""
+                                    composerExpanded = false
+                                    onSaveQuickEntry(selectedMood, text)
+                                }
+                            }
+                            .semantics { role = Role.Button; contentDescription = "保存今日记录" },
+                    ) {
+                        Text(
+                            text = if (saving) "保存中…" else "记下",
+                            style = InkText.caption.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (canSave) InkTone.onAccent else InkTone.faint,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+        }
     }
 }

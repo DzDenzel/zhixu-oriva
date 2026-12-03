@@ -42,12 +42,7 @@ action('再次勾选', today, 'tasks.toggle', { itemId: taskId, value: 'true' })
 action('开启每日自动重置', extension, 'tasks.resetPreference', { itemId: 'daily-reset', value: 'true' });
 fixture.today = '2026-12-03';
 show('次日打开：清除勾选，保留条目', { kind: 'load', slot: today });
-const notes = action('扩展页快速记便签', extension, 'notes.add', { value: '记下读书会问题' });
-const noteId = notes.find(item => item.kind === 'NoteCards').notes[0].id;
-action('扩展页将便签置顶', extension, 'notes.pin', { itemId: noteId });
-action('便签转正式计划草稿', extension, 'draft.open', { payload: noteId });
 action('轻单转正式计划草稿', extension, 'draft.open', { payload: taskId });
-tool('助理记便签', '记便签 带上借书证');
+tool('助理添加轻单', '添加轻单 带上借书证');
 tool('助理查看轻单', '查看今天轻单');
-action('删除便签', extension, 'notes.delete', { itemId: noteId });
 action('删除轻单', extension, 'tasks.delete', { itemId: taskId });

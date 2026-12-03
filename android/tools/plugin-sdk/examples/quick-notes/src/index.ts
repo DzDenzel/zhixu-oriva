@@ -25,7 +25,7 @@ function record(raw: string | null): Record<string, unknown> {
     const value: unknown = JSON.parse(raw);
     if (value !== null && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
   } catch {
-    // A malformed individual record should not hide other notes or checklist items.
+    // A malformed individual record should not hide other checklist items.
   }
   return {};
 }
@@ -66,41 +66,29 @@ function newest(a: ItemRow, b: ItemRow): number {
 
 function render(slot: PluginEvent['slot'], items: Map<string, ItemRow>, settings: Settings): PluginContribution[] {
   if (slot === 'assistant.tool') return tools;
-  const ordered = [...items.values()].sort(newest);
-  const tasks = ordered.filter(item => item.kind === 'task');
-  const notes = ordered.filter(item => item.kind === 'note').sort((a, b) => Number(b.pinned) - Number(a.pinned));
+  const tasks = [...items.values()]
+    .filter(item => item.kind === 'task')
+    .sort((a, b) => Number(isChecked(a, settings)) - Number(isChecked(b, settings)) || newest(a, b));
   const asDisplay = (item: ItemRow) => ({ id: item.id, text: item.text });
   const asDraft = (item: ItemRow) => ({ ...asDisplay(item), actionLabel: '转为正式计划', actionPayload: item.id });
   return declarations.filter(item => !slot || slot === item.slot).flatMap((item): PluginContribution[] => {
-    switch (item.kind) {
-      case 'Checklist': {
-        if (item.id === 'reset-settings') {
-          return [{ ...item, items: item.items.map(option => ({ ...option, checked: settings.autoReset })) }];
-        }
-        const rows = tasks.map(task => ({
-          ...(item.slot === 'today.section' ? asDisplay(task) : asDraft(task)),
-          checked: isChecked(task, settings),
-        }));
-        const completed = rows.filter(row => row.checked).length;
-        return [{ ...item, items: rows, badge: {
-          text: `${completed}/${rows.length} 项已完成`,
-          tone: rows.length > 0 && completed === rows.length ? 'active' : 'neutral',
-        } }];
-      }
-      case 'NoteCards': {
-        if (item.slot === 'today.section' && notes.length === 0) return [];
-        const visible = item.slot === 'today.section' ? notes.slice(0, 3) : notes;
-        return [{
-          ...item,
-          notes: visible.map(note => ({
-            ...(item.slot === 'today.section' ? asDisplay(note) : asDraft(note)),
-            pinned: note.pinned,
-          })),
-        }];
-      }
-      default:
-        return [item];
+    if (item.kind !== 'Checklist') return [item];
+    if (item.id === 'reset-settings') {
+      return [{ ...item, items: item.items.map(option => ({ ...option, checked: settings.autoReset })) }];
     }
+    const rows = tasks.map(task => ({
+      ...(item.slot === 'today.section' ? asDisplay(task) : asDraft(task)),
+      checked: isChecked(task, settings),
+    }));
+    const completed = rows.filter(row => row.checked).length;
+    return [{
+      ...item,
+      items: rows,
+      badge: {
+        text: `${completed}/${rows.length} 项已完成`,
+        tone: rows.length > 0 && completed === rows.length ? 'active' : 'neutral',
+      },
+    }];
   });
 }
 
@@ -125,9 +113,16 @@ export const entryPoint: PluginEntry = (event, nativeHost) => {
     }
     const assistant = event.kind === 'assistant';
     const query = event.queryText?.trim() ?? '';
-    const action = event.actionId ?? (assistant
-      ? tools.find(item => item.hints?.some(hint => query.startsWith(hint)))?.actionId
-      : undefined);
+    let action = event.actionId ?? (assistant && query ? 'tasks.assistant' : undefined);
+    let assistantText = query;
+    if (action === 'tasks.assistant') {
+      if (/^(?:添加轻单|记轻单|加轻单|新增轻单)/.test(query)) {
+        action = 'tasks.add';
+        assistantText = query.replace(/^(?:添加轻单|记轻单|加轻单|新增轻单)(?:\s*[:：])?/, '').trim();
+      } else {
+        action = 'tasks.show';
+      }
+    }
     const draftId = event.payload ?? event.itemId ?? event.fieldId;
     const selected = draftId ? items.get(draftId) : undefined;
     let message = '';
@@ -149,23 +144,20 @@ export const entryPoint: PluginEntry = (event, nativeHost) => {
     };
 
     switch (action) {
-      case 'tasks.add':
-      case 'notes.add': {
-        const text = (assistant ? (event.queryText ?? event.value ?? event.payload ?? '').trim().replace(/^记便签(?:\s*[:：])?/, '') :
-          event.value ?? event.payload ?? '').trim();
-        const task = action === 'tasks.add';
+      case 'tasks.add': {
+        const text = (assistant ? assistantText : event.value ?? event.payload ?? '').trim();
         if (!isText(text)) {
-          message = assistant ? '请输入「记便签」和要保存的内容，内容限 120 字。' : '请输入 1 至 120 字的单行内容。';
+          message = assistant ? '请输入「添加轻单」和要加入的内容，限 120 字。' : '请输入 1 至 120 字的单行轻单内容。';
         } else if (records.length >= maxItems) {
-          message = '便签与轻单已达上限，请删除一些条目后再添加。';
+          message = '每日轻单已达上限，请清理部分已完成条目后再添加。';
         } else {
           const createdAt = Date.now();
           const base = `${itemPrefix}${createdAt.toString(36)}-${Math.random().toString(36).slice(2)}`;
           const keys = new Set(records.map(row => row.key));
           let id = base;
           for (let suffix = 1; keys.has(id); suffix++) id = `${base}-${suffix}`;
-          saveItem(id, { kind: task ? 'task' : 'note', text, createdAt, checked: false, checkedOn: null, pinned: false });
-          message = task ? '已添加到每日轻单。' : '已记下便签。';
+          saveItem(id, { kind: 'task', text, createdAt, checked: false, checkedOn: null, pinned: false });
+          message = '已添加到每日轻单。';
         }
         break;
       }
@@ -177,17 +169,8 @@ export const entryPoint: PluginEntry = (event, nativeHost) => {
         saveItem(id, { ...item, checked, checkedOn: checked ? checkedOn : null });
         break;
       }
-      case 'notes.pin': {
-        if (selected?.kind !== 'note') { message = '这条便签已不存在。'; break; }
-        const pinned = event.value === 'true' || (event.value !== 'false' && !selected.pinned);
-        const { id, ...item } = selected;
-        saveItem(id, { ...item, pinned });
-        message = pinned ? '已置顶便签。' : '已取消置顶。';
-        break;
-      }
       case 'tasks.delete':
-      case 'notes.delete':
-        if (selected?.kind === (action === 'tasks.delete' ? 'task' : 'note')) {
+        if (selected?.kind === 'task') {
           host.storage.remove(selected.id);
           items.delete(selected.id);
           message = '已删除。';
@@ -195,7 +178,7 @@ export const entryPoint: PluginEntry = (event, nativeHost) => {
         break;
       case 'draft.open':
         if (selected) draftPlan = { title: selected.text };
-        else message = '这条记录已不存在。';
+        else message = '这条轻单已不存在。';
         break;
       case 'tasks.show': {
         const tasks = [...items.values()].filter(item => item.kind === 'task').sort(newest);
@@ -206,11 +189,11 @@ export const entryPoint: PluginEntry = (event, nativeHost) => {
         break;
       }
       default:
-        if (assistant) message = '可以说「记便签 加上内容」或「查看今天轻单」。';
+        if (assistant) message = '可以说「查看今天轻单」或「添加轻单 加上内容」。';
     }
     return { message, contributions: render(event.slot, items, settings), ...(draftPlan ? { draftPlan } : {}) };
   } catch (error) {
     if (!(error instanceof HostError)) throw error;
-    return { message: '暂时无法读取或更新便签与轻单，请稍后重试。' };
+    return { message: '暂时无法读取或更新每日轻单，请稍后重试。' };
   }
 };

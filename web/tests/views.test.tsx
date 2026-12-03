@@ -1873,6 +1873,70 @@ describe('v2.5 plans toolbar, today summary, and rhythm distractions', () => {
     expect(container.textContent).not.toContain('违规结束');
   });
 
+  it('orders TodayPage with main stage -> inline today-only journal -> today.section and hides assistant.tool', async () => {
+    const createJournal = vi.fn().mockResolvedValue({
+      id: 99,
+      userId: 1,
+      entryDate: '2026-12-03',
+      mood: '专注',
+      tags: [],
+      content: '重构了今日页直觉动线',
+      status: 1,
+      version: 1,
+    });
+    const api = baseClientStub({
+      getToday: vi.fn().mockResolvedValue({
+        date: '2026-12-03',
+        violationCount: 0,
+        unlockCount: 0,
+        executions: [],
+      }),
+      listPlans: vi.fn().mockResolvedValue([]),
+      listSchedules: vi.fn().mockResolvedValue([]),
+      pullSyncMetadata: vi.fn().mockResolvedValue(null),
+      listJournals: vi.fn().mockResolvedValue([
+        {
+          id: 1, userId: 1, entryDate: '2026-12-01', mood: '平静', tags: [], content: '前天的历史记录不应出现',
+          status: 1, version: 1,
+        },
+      ]),
+      createJournal,
+    });
+
+    render(<TodayPage api={api} me={null} now={new Date(2026, 11, 3, 18, 30)} />, container);
+    await flushUi();
+
+    expect(container.querySelector('.plugin-assistant')).toBeNull();
+    expect(container.textContent).not.toContain('前天的历史记录不应出现');
+    expect(container.textContent).not.toContain('查看全部');
+
+    const children = [...(container.querySelector('.today-page')?.children ?? [])];
+    const stageIdx = children.findIndex((el) => el.classList.contains('today-stage'));
+    const journalIdx = children.findIndex((el) => el.classList.contains('today-journal-section'));
+    expect(stageIdx).toBeGreaterThan(-1);
+    expect(journalIdx).toBeGreaterThan(stageIdx);
+
+    const moodBtn = [...container.querySelectorAll<HTMLButtonElement>('.today-mood-pill')]
+      .find((b) => b.textContent === '专注')!;
+    moodBtn.click();
+    await flushUi();
+    const textarea = container.querySelector<HTMLTextAreaElement>('.today-journal-textarea')!;
+    textarea.value = '重构了今日页直觉动线';
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+    const saveBtn = container.querySelector<HTMLButtonElement>('.today-journal-save-btn')!;
+    saveBtn.click();
+    await flushUi();
+
+    expect(createJournal).toHaveBeenCalledWith({
+      entryDate: '2026-12-03',
+      mood: '专注',
+      tags: [],
+      content: '重构了今日页直觉动线',
+    });
+    expect(container.querySelector('.today-journal-note')?.textContent).toContain('重构了今日页直觉动线');
+  });
+
   const summary: RhythmSummary = {
     headline: '我的统计', streakDays: 0,
     completionRate7d: { completed: 0, total: 0 }, completionRatePrev7d: { completed: 0, total: 0 },

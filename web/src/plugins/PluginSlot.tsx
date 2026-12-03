@@ -136,28 +136,49 @@ function Widget({ view, disabled, invoke, config, configJson }: {
     </section>;
     case 'QuickCapture': return <Capture label={view.submitLabel} placeholder={view.placeholder}
       disabled={disabled} action={value => run(view.submitEvent, value)} />;
-    case 'Checklist': return <section class="paper-card stack-sm">
-      <div class="row-between"><h3 class="section-title">{view.title}</h3>
-        {view.badge?.text && tag(view.badge.text, view.badge.tone)}</div>
-      {view.items.length > 0 && <ul class="plugin-items">
-        {view.items.map(item => <li class="row-between plugin-item" key={item.id}>
-          <label class="row-wrap"><input type="checkbox" checked={item.checked} disabled={disabled}
-            onChange={event => {
-              const next = event.currentTarget.checked;
-              event.currentTarget.checked = item.checked;
-              void run(view.toggleEvent, String(next), item.id);
-            }} />{item.text}</label>
-          <div class="row-wrap">
-            {item.actionLabel && button(item.actionLabel, view.itemActionEvent, item.id, item.actionPayload, item.actionPayload)}
-            {button('删除', view.deleteEvent, item.id, undefined, undefined, `删除 ${item.text}`)}
-          </div>
+    case 'Checklist': return <section class="ledger-section plugin-checklist">
+      <div class="ledger-section-head">
+        <h3 class="ledger-section-title">{view.title}</h3>
+        {view.badge?.text && tag(view.badge.text, view.badge.tone)}
+      </div>
+      {view.items.length > 0 ? <ul class="plugin-items">
+        {view.items.map(item => <li class={`plugin-check-row${item.checked ? ' is-done' : ''}`} key={item.id}>
+          <label class="plugin-check-label">
+            <input type="checkbox" class="ink-check-circle" checked={item.checked} disabled={disabled}
+              onChange={event => {
+                const next = event.currentTarget.checked;
+                event.currentTarget.checked = item.checked;
+                void run(view.toggleEvent, String(next), item.id);
+              }} />
+            <span class="plugin-check-text">{item.text}</span>
+          </label>
+          {(item.actionLabel && view.itemActionEvent || view.deleteEvent) && (
+            <div class="plugin-row-actions">
+              {item.actionLabel && view.itemActionEvent && (
+                <button type="button" class="text-link-btn" disabled={disabled}
+                  onClick={() => void run(view.itemActionEvent, item.actionPayload, item.id, item.actionPayload)}>
+                  {item.actionLabel}
+                </button>
+              )}
+              {view.deleteEvent && (
+                <button type="button" class="plugin-row-delete" disabled={disabled} aria-label={`删除 ${item.text}`}
+                  onClick={() => void run(view.deleteEvent, undefined, item.id)}>
+                  ×
+                </button>
+              )}
+            </div>
+          )}
         </li>)}
-      </ul>}
-      {view.allowAdd && view.addEvent && <Capture label="添加" placeholder="新增事项" disabled={disabled}
-        action={value => run(view.addEvent, value)} />}
+      </ul> : !view.allowAdd && (
+        <p class="muted plugin-empty-hint">暂无条目，可在「扩展」中添加</p>
+      )}
+      {view.allowAdd && view.addEvent && <div class="plugin-inline-add">
+        <Capture label="添加" placeholder="新增事项" disabled={disabled}
+          action={value => run(view.addEvent, value)} />
+      </div>}
     </section>;
-    case 'NoteCards': return <section class="paper-card stack-sm">
-      {view.title && <h3 class="section-title">{view.title}</h3>}
+    case 'NoteCards': return <section class="ledger-section">
+      {view.title && <div class="ledger-section-head"><h3 class="ledger-section-title">{view.title}</h3></div>}
       {view.notes.length > 0 && <ul class="plugin-items">
         {view.notes.map(item => <li class="plugin-item stack-sm" key={item.id}>
           <p class="plugin-note">{item.text}</p>

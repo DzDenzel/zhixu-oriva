@@ -17,7 +17,7 @@
     {
       "artifact": "plugin-quick-notes-0.1.0.pljs",
       "id": "quick-notes",
-      "name": "无闹钟便签与每日轻单",
+      "name": "每日轻单",
       "version": "0.1.0",
       "contractVersion": 3,
       "type": "js",
@@ -26,7 +26,7 @@
         "STORAGE",
         "QUERY_TODAY"
       ],
-      "description": "随手记便签、勾选每日轻单，或把条目带入正式计划草稿。"
+      "description": "无闹钟的每日轻量清单：今日页专注展示与勾选，扩展页自由新增、管理或一键转为正式计划。"
     }
   ]
 }

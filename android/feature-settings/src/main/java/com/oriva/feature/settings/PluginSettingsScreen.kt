@@ -279,6 +279,41 @@ fun PluginSettingsScreen(
         storeEntries = entries
         catalogError = if (entries.isEmpty() && firstError != null) formatPluginNetworkError(firstError) else null
         loadingCatalog = false
+
+        val currentSnapshot = platform.snapshot()
+        val refreshTargets = currentSnapshot.installed.mapNotNull { record ->
+            if (record.cloudUpdateNeedsApproval) return@mapNotNull null
+            val match = entries.firstOrNull { candidate ->
+                candidate.item.id == record.manifest.id &&
+                    candidate.document.sourceId == record.manifest.sourceId &&
+                    candidate.item.version == record.manifest.version &&
+                    candidate.item.sha256.isNotBlank() &&
+                    !candidate.item.sha256.equals(record.sha256, ignoreCase = true)
+            } ?: return@mapNotNull null
+            record to match
+        }
+        if (refreshTargets.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                refreshTargets.forEach { (record, match) ->
+                    val candidates = listOf(match) + match.fallbackCandidates.filter {
+                        it.document.sourceId == match.document.sourceId && it.item.version == match.item.version
+                    }
+                    runCatching {
+                        installWithCatalogFallbacks(candidates, null) { candidate, _ ->
+                            platform.install(
+                                entry = candidate.item.toEntry(candidate.document),
+                                customSource = candidate.customSource,
+                                enableAfterInstall = record.enabled,
+                                configJson = record.configJson,
+                                expectedScope = currentSnapshot.activeScope,
+                                expectedSignerSha256 = record.signerFingerprint,
+                            )
+                        }
+                    }.onFailure { if (it is CancellationException) throw it }
+                }
+            }
+            refreshSnapshot()
+        }
     }
 
     LaunchedEffect(hasBackend, connectionConfig.pluginsCatalogUrl, snapshot.safeMode, customSources) {

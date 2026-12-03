@@ -397,4 +397,32 @@ describe('Web plugin runtime and sync', () => {
     }));
     expect(() => storageSnapshot(many, 'mine')).toThrow('插件存储已满');
   });
+
+  it('offers explicit 更新版本 action for unavailable same-version digest changes in PluginsPage', async () => {
+    const { entry } = await signedEntry();
+    const installFn = vi.fn().mockResolvedValue(undefined);
+    const session = { install: installFn } as unknown as PluginSession;
+    const notify = vi.fn();
+    render(
+      <PluginsPage
+        session={session}
+        state={{
+          catalog: [entry],
+          active: [],
+          installs: [{ pluginId: entry.id, pluginVersion: entry.version, sourceId: entry.sourceId, enabled: true, deleted: false, syncVersion: 2, configJson: null }],
+          unavailable: [entry.id],
+          loading: false,
+          revision: 1,
+        }}
+        onNotify={notify}
+      />,
+      dom,
+    );
+    const btn = [...dom.querySelectorAll('button')].find((b) => b.textContent === '更新版本');
+    expect(btn).toBeTruthy();
+    await act(() => btn!.click());
+    const confirm = [...dom.querySelectorAll('button')].find((b) => b.textContent === '确认安装');
+    await act(() => confirm!.click());
+    expect(installFn).toHaveBeenCalledOnce();
+  });
 });

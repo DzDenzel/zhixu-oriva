@@ -76,6 +76,7 @@ internal data class ReconciledPluginState(
     val version: String,
     val healthy: Boolean = true,
     val signerSha256: String? = null,
+    val sha256: String? = null,
 )
 
 internal fun UserPluginEntity.toPluginAccountState() =
@@ -114,6 +115,7 @@ internal object PluginSyncBridge {
                         version = record.manifest.version,
                         healthy = platform.isArtifactHealthy(record),
                         signerSha256 = record.signerFingerprint,
+                        sha256 = record.sha256,
                     )
                 }
             },
@@ -226,6 +228,25 @@ internal object PluginSyncBridge {
                     }
                     failures[remote.pluginId] = message
                     onInstallFailed(remote.pluginId, message)
+                }
+            } else if (!remote.cloudUpdateNeedsApproval && !current.sha256.isNullOrBlank()) {
+                val candidates = resolveCandidates(remote).filter { candidate ->
+                    remote.matches(candidate.entry.manifest) &&
+                        candidate.entry.sha256.isNotBlank() &&
+                        !candidate.entry.sha256.equals(current.sha256, ignoreCase = true)
+                }
+                for (candidate in candidates) {
+                    if (!fresh()) break
+                    val result = runCatching {
+                        onInstall(candidate, remote.enabled, remote.configJson)
+                    }.getOrElse { err ->
+                        if (err is CancellationException) throw err
+                        PluginInstallResult.Failed(err.message ?: "插件更新失败")
+                    }
+                    if (result is PluginInstallResult.Installed &&
+                        remote.matches(result.manifest) && result.signerFingerprint == remote.signerSha256) {
+                        break
+                    }
                 }
             }
         }

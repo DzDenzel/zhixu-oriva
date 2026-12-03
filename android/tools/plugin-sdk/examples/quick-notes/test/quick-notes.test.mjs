@@ -27,17 +27,16 @@ const action = (fixture, slot, actionId, args) => run(fixture, { kind: 'action',
 const assistant = (fixture, queryText) => run(fixture, { kind: 'assistant', slot: assistantSlot, queryText });
 const widget = (view, kind) => view.contributions.find(item => item.kind === kind);
 const checklist = view => widget(view, 'Checklist');
-const notes = view => widget(view, 'NoteCards');
 const reset = view => view.contributions.find(item => item.id === 'reset-settings');
 
-test('checklist click-through uses host date and reopens correctly on another host', () => {
+test('checklist click-through uses host date and omits duplicate note cards', () => {
   const fixture = authorHost('2026-12-02');
   const otherDevice = authorHost(fixture.today, fixture.records);
   const todayEmpty = load(fixture, todaySlot);
   const emptyChecklist = checklist(todayEmpty);
   assert.equal(emptyChecklist.allowAdd, false);
   assert.equal(widget(todayEmpty, 'QuickCapture'), undefined);
-  assert.equal(notes(todayEmpty), undefined);
+  assert.equal(widget(todayEmpty, 'NoteCards'), undefined);
   assert.deepEqual(emptyChecklist.items, []);
 
   const managed = checklist(load(fixture, manageSlot));
@@ -76,33 +75,23 @@ test('checklist click-through uses host date and reopens correctly on another ho
   assert.deepEqual(view.items, []);
 });
 
-test('notes, assistant commands and draft actions use the same independent records', () => {
+test('unchecked tasks stay ahead of checked tasks and assistant commands support adding and listing', () => {
   const fixture = authorHost('2026-12-02');
   const allSlots = run(fixture, { kind: 'load' });
-  assert.equal(allSlots.contributions.filter(view => view.kind === 'AssistantTool').length, 2);
-  const capture = widget(load(fixture, manageSlot), 'QuickCapture');
-  const first = notes(action(fixture, manageSlot, capture.submitEvent, { value: '带上借书证' })).notes[0];
-  for (const text of ['归还三本书', '下周讨论时间', '借阅清单']) {
-    assert.match(assistant(fixture, `记便签 ${text}`).message, /已记下便签/);
-  }
-  assert.equal(notes(load(fixture)).notes.length, 3);
-  let full = notes(load(fixture, manageSlot));
-  assert.equal(full.notes.length, 4);
-  action(fixture, manageSlot, full.pinEvent, { itemId: first.id, value: 'true' });
-  assert.deepEqual(notes(load(fixture)).notes[0], { id: first.id, text: first.text, pinned: true });
-  full = notes(load(fixture, manageSlot));
-  const before = fixture.requests.length;
-  const draft = action(fixture, manageSlot, full.itemActionEvent, { payload: first.actionPayload });
-  assert.deepEqual(draft.draftPlan, { title: '带上借书证' });
-  assert.ok(fixture.requests.slice(before).every(({ op }) => ['query.today', 'storage.get', 'storage.list'].includes(op)));
-  action(fixture, manageSlot, full.deleteEvent, { itemId: first.id });
-  assert.equal(fixture.records.has(first.id), false);
-  assert.equal(notes(load(fixture, manageSlot)).notes.length, 3);
-  assert.equal(assistant(fixture, '查看轻单').message, '每日轻单暂无条目。');
-  action(fixture, manageSlot, checklist(load(fixture, manageSlot)).addEvent, { value: '今天阅读' });
-  assert.match(assistant(fixture, '查看今天轻单').message, /0\/1 项已完成.+\n☐ 今天阅读/);
-  assert.match(assistant(fixture, '记便签').message, /要保存的内容/);
-  assert.ok(fixture.requests.every(({ op }) => op === 'query.today' || op.startsWith('storage.')));
+  assert.equal(allSlots.contributions.filter(view => view.kind === 'AssistantTool').length, 1);
+  assert.equal(allSlots.contributions.filter(view => view.kind === 'QuickCapture' || view.kind === 'NoteCards').length, 0);
+  const addId = checklist(load(fixture, manageSlot)).addEvent;
+  action(fixture, manageSlot, addId, { value: '带上借书证' });
+  const added = checklist(action(fixture, manageSlot, addId, { value: '今天阅读' }));
+  const firstId = added.items.find(item => item.text === '带上借书证').id;
+  action(fixture, todaySlot, added.toggleEvent, { itemId: firstId, value: 'true' });
+  const reordered = checklist(load(fixture, todaySlot));
+  assert.equal(reordered.items[0].text, '今天阅读');
+  assert.equal(reordered.items[1].text, '带上借书证');
+  assert.equal(reordered.items[1].checked, true);
+  assert.match(assistant(fixture, '添加轻单 归还三本书').message, /已添加到每日轻单/);
+  assert.match(assistant(fixture, '添加轻单').message, /要加入的内容/);
+  assert.match(assistant(fixture, '查看今天轻单').message, /1\/3 项已完成/);
 });
 
 test('offline date gaps, malformed records and refused storage fail gracefully', () => {

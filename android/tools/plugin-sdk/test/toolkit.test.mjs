@@ -41,8 +41,8 @@ for (const [name, mutate, expected] of [
   ['stored action payload must be text', m => m.contributions[0].items = [{ id: '1', text: 'a', checked: true, actionPayload: {} }], /actionPayload/],
   ['duplicate row', m => m.contributions[0].items = Array(2).fill({ id: '1', text: 'a', checked: true }), /duplicate row/],
   ['checked must be boolean', m => m.contributions[0].items = [{ id: '1', text: 'a', checked: 'true' }], /checked/],
-  ['empty capture handler', m => m.contributions.find(c => c.kind === 'QuickCapture').submitEvent = '', /submitEvent/],
-  ['pinned must be boolean', m => m.contributions.find(c => c.kind === 'NoteCards').notes = [{ id: '1', text: 'a', pinned: 1 }], /pinned/],
+  ['empty capture handler', m => m.contributions.push({ id: 'cap', slot: 'nav.extension', kind: 'QuickCapture', placeholder: '写', submitLabel: '记', submitEvent: '' }), /submitEvent/],
+  ['pinned must be boolean', m => m.contributions.push({ id: 'notes', slot: 'nav.extension', kind: 'NoteCards', notes: [{ id: '1', text: 'a', pinned: 1 }] }), /pinned/],
   ['assistant without a command action', m => delete m.contributions.at(-1).actionId, /actionId/],
   ['malformed assistant hints', m => m.contributions.at(-1).hints = ['查看', null], /hint/],
 ]) test(`rejects v3 ${name}`, async () => {

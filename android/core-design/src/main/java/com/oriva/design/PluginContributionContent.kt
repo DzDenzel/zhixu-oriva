@@ -1,28 +1,36 @@
 package com.oriva.design
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -33,7 +41,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -77,7 +92,7 @@ fun PluginContributionContent(
 }
 
 /**
- * Contract v3 通用插槽渲染器：支持 Checklist / QuickCapture / NoteCards / Badge / StatusLine / ActionRow / CapabilityRequest。
+ * Contract v3 通用插槽渲染器：无边框轻账页质感，对照 Apple Reminders 圆形勾选与轻盈留白。
  * 空列表直接 return，绝不占用任何像素。
  */
 @Composable
@@ -91,27 +106,32 @@ fun PluginSlotSection(
 ) {
     val visible = visibleContributions(items, granted)
     if (visible.isEmpty()) return
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         visible.forEach { bound ->
             when (val item = bound.contribution) {
                 is PluginContribution.FormSection,
                 is PluginContribution.AssistantTool -> Unit
                 is PluginContribution.Badge -> PluginBadgePill(item.text, item.tone)
                 is PluginContribution.StatusLine -> {
-                    InkSlotCard {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                         PluginStatusLineRow(item, granted)
                     }
                 }
                 is PluginContribution.ActionRow -> {
-                    InkSlotCard {
-                        Button(
-                            onClick = { onEvent(bound, PluginActionEvent(actionId = item.actionId)) },
-                            enabled = actionsEnabled,
-                        ) { Text(item.label) }
-                    }
+                    Button(
+                        onClick = { onEvent(bound, PluginActionEvent(actionId = item.actionId)) },
+                        enabled = actionsEnabled,
+                    ) { Text(item.label) }
                 }
                 is PluginContribution.CapabilityRequest -> if (item.capabilityId !in granted) {
-                    InkSlotCard {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(InkTone.raised.copy(alpha = 0.7f))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Text(item.reason, color = InkTone.soft, style = MaterialTheme.typography.bodySmall)
                         Button(onClick = { onRequest(bound, item) }, enabled = actionsEnabled) { Text("要求授权") }
                     }
@@ -140,25 +160,6 @@ fun PluginSlotSection(
 }
 
 @Composable
-private fun InkSlotCard(
-    modifier: Modifier = Modifier,
-    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
-) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = InkTone.raised,
-        border = BorderStroke(0.5.dp, InkTone.hairline),
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            content = content,
-        )
-    }
-}
-
-@Composable
 private fun PluginStatusLineRow(item: PluginContribution.StatusLine, granted: Set<PluginCapability>) {
     val available = item.requiresCapability == null || item.requiresCapability in granted
     val tone = if (available) item.tone else ContributionTone.WARN
@@ -177,7 +178,7 @@ private fun PluginStatusLineRow(item: PluginContribution.StatusLine, granted: Se
 fun PluginBadgePill(text: String, tone: ContributionTone) {
     val (bg, fg) = when (tone) {
         ContributionTone.NEUTRAL -> InkTone.sunk to InkTone.soft
-        ContributionTone.ACTIVE -> InkHue.sport.tint() to InkHue.sport.color()
+        ContributionTone.ACTIVE -> InkTone.jade.inkTint() to InkTone.jade
         ContributionTone.WARN -> InkTone.vermilion.inkTint() to InkTone.vermilion
     }
     Surface(shape = RoundedCornerShape(999.dp), color = bg) {
@@ -200,9 +201,9 @@ private fun PluginChecklistCard(
     onEvent: (BoundPluginContribution, PluginActionEvent) -> Unit,
 ) {
     var draftText by rememberSaveable(bound.pluginId, checklist.id) { mutableStateOf("") }
-    InkSlotCard {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -220,77 +221,81 @@ private fun PluginChecklistCard(
                 PluginBadgePill(badge.text, badge.tone)
             }
         }
-        if (checklist.allowAdd) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = draftText,
-                    onValueChange = { if (it.length <= 200) draftText = it },
-                    placeholder = { Text("添加一项…", color = InkTone.faint) },
-                    singleLine = true,
-                    enabled = enabled,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f),
-                )
-                Button(
-                    onClick = {
-                        val trimmed = draftText.trim()
-                        if (trimmed.isNotEmpty()) {
-                            draftText = ""
-                            onEvent(
-                                bound,
-                                PluginActionEvent(actionId = checklist.addEvent, value = trimmed),
-                            )
-                        }
-                    },
-                    enabled = enabled && draftText.isNotBlank(),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                    modifier = Modifier.heightIn(min = 44.dp),
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("添加")
-                }
-            }
-        }
+        Box(Modifier.fillMaxWidth().height(0.5.dp).background(InkTone.hairline))
+
         if (checklist.items.isEmpty()) {
-            Text("暂无条目", style = InkText.caption, color = InkTone.faint)
+            Text(
+                text = if (checklist.allowAdd) "在下方记下第一件无闹钟轻单" else "暂无轻单，可在「扩展」中添加",
+                style = InkText.caption,
+                color = InkTone.faint,
+                modifier = Modifier.padding(vertical = 12.dp),
+            )
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                checklist.items.forEach { entry ->
+            Column(modifier = Modifier.fillMaxWidth()) {
+                checklist.items.forEachIndexed { index, entry ->
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(
-                            checked = entry.checked,
-                            enabled = enabled,
-                            onCheckedChange = { checked ->
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 46.dp)
+                            .clickable(
+                                enabled = enabled,
+                                role = Role.Checkbox,
+                            ) {
                                 onEvent(
                                     bound,
                                     PluginActionEvent(
                                         actionId = checklist.toggleEvent,
                                         itemId = entry.id,
-                                        value = checked.toString(),
+                                        value = (!entry.checked).toString(),
                                     ),
                                 )
-                            },
-                        )
+                            }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .semantics {
+                                    contentDescription = if (entry.checked) "取消勾选 ${entry.text}" else "勾选完成 ${entry.text}"
+                                },
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(21.dp)
+                                    .clip(CircleShape)
+                                    .background(if (entry.checked) InkTone.jade else androidx.compose.ui.graphics.Color.Transparent)
+                                    .border(
+                                        width = if (entry.checked) 0.dp else 1.5.dp,
+                                        color = if (entry.checked) InkTone.jade else InkTone.soft.copy(alpha = 0.7f),
+                                        shape = CircleShape,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (entry.checked) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = null,
+                                        tint = InkTone.onAccent,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                            }
+                        }
                         Text(
                             text = entry.text,
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 textDecoration = if (entry.checked) TextDecoration.LineThrough else TextDecoration.None,
                             ),
                             color = if (entry.checked) InkTone.faint else InkTone.text,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).padding(end = 4.dp),
                         )
                         val actionEvent = checklist.itemActionEvent
                         if (actionEvent != null && !entry.actionLabel.isNullOrBlank()) {
                             TextButton(
                                 enabled = enabled,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                 onClick = {
                                     onEvent(
                                         bound,
@@ -302,7 +307,7 @@ private fun PluginChecklistCard(
                                     )
                                 },
                             ) {
-                                Text(entry.actionLabel!!, maxLines = 1)
+                                Text(entry.actionLabel!!, style = InkText.caption, maxLines = 1)
                             }
                         }
                         val deleteEvent = checklist.deleteEvent
@@ -315,12 +320,78 @@ private fun PluginChecklistCard(
                                         PluginActionEvent(actionId = deleteEvent, itemId = entry.id),
                                     )
                                 },
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(34.dp),
                             ) {
                                 Icon(Icons.Filled.Close, contentDescription = "删除", tint = InkTone.faint, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
+                    if (index < checklist.items.lastIndex) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(start = 34.dp)
+                                .height(0.5.dp)
+                                .background(InkTone.hairline.copy(alpha = 0.85f)),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (checklist.allowAdd) {
+            fun submitNewItem() {
+                val trimmed = draftText.trim()
+                if (trimmed.isNotEmpty() && enabled) {
+                    draftText = ""
+                    onEvent(
+                        bound,
+                        PluginActionEvent(actionId = checklist.addEvent, value = trimmed),
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(InkTone.sunk.copy(alpha = 0.55f))
+                    .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(modifier = Modifier.weight(1f).padding(vertical = 8.dp)) {
+                    if (draftText.isEmpty()) {
+                        Text("新增一项轻单…", style = MaterialTheme.typography.bodyMedium, color = InkTone.faint)
+                    }
+                    BasicTextField(
+                        value = draftText,
+                        onValueChange = { if (it.length <= 200) draftText = it },
+                        enabled = enabled,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = InkTone.text),
+                        cursorBrush = SolidColor(InkTone.jade),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { submitNewItem() }),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                val canSubmit = enabled && draftText.isNotBlank()
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(if (canSubmit) InkTone.jade else InkTone.hairline)
+                        .clickable(enabled = canSubmit, role = Role.Button) { submitNewItem() }
+                        .semantics { contentDescription = "添加轻单" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = null,
+                        tint = if (canSubmit) InkTone.onAccent else InkTone.faint,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
         }
@@ -335,35 +406,41 @@ private fun PluginQuickCaptureCard(
     onEvent: (BoundPluginContribution, PluginActionEvent) -> Unit,
 ) {
     var draftText by rememberSaveable(bound.pluginId, capture.id) { mutableStateOf("") }
-    InkSlotCard {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedTextField(
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(InkTone.sunk.copy(alpha = 0.55f))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(modifier = Modifier.weight(1f).padding(vertical = 4.dp)) {
+            if (draftText.isEmpty()) {
+                Text(capture.placeholder, style = MaterialTheme.typography.bodyMedium, color = InkTone.faint)
+            }
+            BasicTextField(
                 value = draftText,
                 onValueChange = { if (it.length <= 1000) draftText = it },
-                placeholder = { Text(capture.placeholder, color = InkTone.faint) },
                 enabled = enabled,
                 singleLine = false,
                 maxLines = 3,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.weight(1f),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = InkTone.text),
+                cursorBrush = SolidColor(InkTone.jade),
+                modifier = Modifier.fillMaxWidth(),
             )
-            Button(
-                onClick = {
-                    val trimmed = draftText.trim()
-                    if (trimmed.isNotEmpty()) {
-                        draftText = ""
-                        onEvent(bound, PluginActionEvent(actionId = capture.submitEvent, value = trimmed))
-                    }
-                },
-                enabled = enabled && draftText.isNotBlank(),
-                modifier = Modifier.heightIn(min = 44.dp),
-            ) {
-                Text(capture.submitLabel)
-            }
+        }
+        TextButton(
+            onClick = {
+                val trimmed = draftText.trim()
+                if (trimmed.isNotEmpty()) {
+                    draftText = ""
+                    onEvent(bound, PluginActionEvent(actionId = capture.submitEvent, value = trimmed))
+                }
+            },
+            enabled = enabled && draftText.isNotBlank(),
+        ) {
+            Text(capture.submitLabel)
         }
     }
 }
@@ -375,97 +452,99 @@ private fun PluginNoteCardsSection(
     enabled: Boolean,
     onEvent: (BoundPluginContribution, PluginActionEvent) -> Unit,
 ) {
-    InkSlotCard {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         section.title?.takeIf { it.isNotBlank() }?.let { title ->
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = InkTone.text)
+            Box(Modifier.fillMaxWidth().height(0.5.dp).background(InkTone.hairline))
         }
         if (section.notes.isEmpty()) {
-            Text("暂无便签", style = InkText.caption, color = InkTone.faint)
+            Text("暂无内容", style = InkText.caption, color = InkTone.faint)
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                section.notes.forEach { note ->
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (note.pinned) InkTone.vermilion.inkTint() else InkTone.sunk.copy(alpha = 0.45f),
-                        border = BorderStroke(0.5.dp, if (note.pinned) InkTone.vermilion.copy(alpha = 0.25f) else InkTone.hairline),
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+            section.notes.forEach { note ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (note.pinned) InkTone.vermilion.inkTint() else InkTone.raised.copy(alpha = 0.65f))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(note.text, style = MaterialTheme.typography.bodyMedium, color = InkTone.text)
+                    val hasFooter = !note.meta.isNullOrBlank() ||
+                        (section.itemActionEvent != null && !note.actionLabel.isNullOrBlank()) ||
+                        section.pinEvent != null ||
+                        section.deleteEvent != null
+                    if (hasFooter) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text(note.text, style = MaterialTheme.typography.bodyMedium, color = InkTone.text)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = note.meta.orEmpty(),
-                                    style = InkText.caption,
-                                    color = InkTone.soft,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    val actionEvent = section.itemActionEvent
-                                    if (actionEvent != null && !note.actionLabel.isNullOrBlank()) {
-                                        TextButton(
-                                            enabled = enabled,
-                                            onClick = {
-                                                onEvent(
-                                                    bound,
-                                                    PluginActionEvent(
-                                                        actionId = actionEvent,
-                                                        itemId = note.id,
-                                                        payload = note.actionPayload,
-                                                    ),
-                                                )
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                        ) {
-                                            Text(note.actionLabel!!, style = MaterialTheme.typography.labelMedium)
-                                        }
-                                    }
-                                    val pinEvent = section.pinEvent
-                                    if (pinEvent != null) {
-                                        IconButton(
-                                            enabled = enabled,
-                                            onClick = {
-                                                onEvent(
-                                                    bound,
-                                                    PluginActionEvent(
-                                                        actionId = pinEvent,
-                                                        itemId = note.id,
-                                                        value = (!note.pinned).toString(),
-                                                    ),
-                                                )
-                                            },
-                                            modifier = Modifier.size(32.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = if (note.pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                                                contentDescription = if (note.pinned) "取消置顶" else "置顶",
-                                                tint = if (note.pinned) InkTone.vermilion else InkTone.faint,
-                                                modifier = Modifier.size(16.dp),
+                            Text(
+                                text = note.meta.orEmpty(),
+                                style = InkText.caption,
+                                color = InkTone.soft,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                val actionEvent = section.itemActionEvent
+                                if (actionEvent != null && !note.actionLabel.isNullOrBlank()) {
+                                    TextButton(
+                                        enabled = enabled,
+                                        onClick = {
+                                            onEvent(
+                                                bound,
+                                                PluginActionEvent(
+                                                    actionId = actionEvent,
+                                                    itemId = note.id,
+                                                    payload = note.actionPayload,
+                                                ),
                                             )
-                                        }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    ) {
+                                        Text(note.actionLabel!!, style = MaterialTheme.typography.labelMedium)
                                     }
-                                    val deleteEvent = section.deleteEvent
-                                    if (deleteEvent != null) {
-                                        IconButton(
-                                            enabled = enabled,
-                                            onClick = {
-                                                onEvent(
-                                                    bound,
-                                                    PluginActionEvent(actionId = deleteEvent, itemId = note.id),
-                                                )
-                                            },
-                                            modifier = Modifier.size(32.dp),
-                                        ) {
-                                            Icon(Icons.Filled.Close, contentDescription = "删除", tint = InkTone.faint, modifier = Modifier.size(16.dp))
-                                        }
+                                }
+                                val pinEvent = section.pinEvent
+                                if (pinEvent != null) {
+                                    IconButton(
+                                        enabled = enabled,
+                                        onClick = {
+                                            onEvent(
+                                                bound,
+                                                PluginActionEvent(
+                                                    actionId = pinEvent,
+                                                    itemId = note.id,
+                                                    value = (!note.pinned).toString(),
+                                                ),
+                                            )
+                                        },
+                                        modifier = Modifier.size(32.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (note.pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                                            contentDescription = if (note.pinned) "取消置顶" else "置顶",
+                                            tint = if (note.pinned) InkTone.vermilion else InkTone.faint,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                                val deleteEvent = section.deleteEvent
+                                if (deleteEvent != null) {
+                                    IconButton(
+                                        enabled = enabled,
+                                        onClick = {
+                                            onEvent(
+                                                bound,
+                                                PluginActionEvent(actionId = deleteEvent, itemId = note.id),
+                                            )
+                                        },
+                                        modifier = Modifier.size(32.dp),
+                                    ) {
+                                        Icon(Icons.Filled.Close, contentDescription = "删除", tint = InkTone.faint, modifier = Modifier.size(16.dp))
                                     }
                                 }
                             }

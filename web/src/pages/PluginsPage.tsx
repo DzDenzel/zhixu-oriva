@@ -99,6 +99,10 @@ export function PluginsPage({ session, state, onNotify }: PluginsPageProps) {
               </span></div>
             {offer?.description && <p class="muted">{offer.description}</p>}
             <div class="row-wrap">
+              {unavailable && offer && (
+                <button type="button" class="btn btn-primary btn-sm" disabled={!session || busy}
+                  onClick={() => setConfirm(offer)}>更新版本</button>
+              )}
               <button type="button" class="btn btn-sm" disabled={!session || busy}
                 onClick={() => session && void perform(() => session.setEnabled(install.pluginId, !install.enabled),
                   install.enabled ? '插件已停用。' : '插件已启用。')}>{install.enabled ? '停用' : '启用'}</button>

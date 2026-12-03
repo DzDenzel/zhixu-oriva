@@ -611,4 +611,57 @@ class PluginSyncBridgeTest {
         assertEquals("http://192.168.1.5:8080/api/v1/plugins/cache/ink-focus-cue.pljs", candidates[0].entry.downloadUrl)
         assertEquals("https://dzdenzel.github.io/zhixu-oriva/artifacts/ink-focus-cue-0.1.0.pljs", candidates[1].entry.downloadUrl)
     }
+
+    @Test
+    fun `reconcileWithHandlers updates healthy installed plugin when same version catalog sha256 changes`() = runBlocking {
+        val oldSha = "A".repeat(64)
+        val newSha = "B".repeat(64)
+        val remote = entity("quick-notes", "0.1.0", "official", enabled = true)
+        var installed = ReconciledPluginState(
+            sourceId = "official",
+            version = "0.1.0",
+            healthy = true,
+            signerSha256 = officialSigner,
+            sha256 = oldSha,
+        )
+        var catalogSha = oldSha
+        val installCalls = mutableListOf<String>()
+
+        val sameDigestFailures = PluginSyncBridge.reconcileWithHandlers(
+            remotePlugins = listOf(remote),
+            installedState = { installed },
+            onApply = { },
+            onUninstall = { error("Unexpected uninstall") },
+            onInstall = { candidate, _, _ ->
+                installCalls += candidate.entry.sha256
+                PluginInstallResult.Installed(candidate.entry.manifest, File("dummy.pljs"), 1024L, candidate.entry.sha256, officialSigner)
+            },
+            resolveCandidates = {
+                val manifest = PluginManifest("quick-notes", "每日轻单", "0.1.0", 3, "entryPoint", "official", PluginSourceType.OFFICIAL)
+                listOf(ResolvedPluginCatalogCandidate(PluginCatalogEntry(manifest, "https://example.org/quick-notes.pljs", catalogSha)))
+            },
+        )
+        assertTrue(sameDigestFailures.isEmpty())
+        assertTrue(installCalls.isEmpty())
+
+        catalogSha = newSha
+        val updatedFailures = PluginSyncBridge.reconcileWithHandlers(
+            remotePlugins = listOf(remote),
+            installedState = { installed },
+            onApply = { },
+            onUninstall = { error("Unexpected uninstall") },
+            onInstall = { candidate, _, _ ->
+                installCalls += candidate.entry.sha256
+                installed = installed.copy(sha256 = candidate.entry.sha256)
+                PluginInstallResult.Installed(candidate.entry.manifest, File("dummy.pljs"), 1024L, candidate.entry.sha256, officialSigner)
+            },
+            resolveCandidates = {
+                val manifest = PluginManifest("quick-notes", "每日轻单", "0.1.0", 3, "entryPoint", "official", PluginSourceType.OFFICIAL)
+                listOf(ResolvedPluginCatalogCandidate(PluginCatalogEntry(manifest, "https://example.org/quick-notes.pljs", catalogSha)))
+            },
+        )
+        assertTrue(updatedFailures.isEmpty())
+        assertEquals(listOf(newSha), installCalls)
+        assertEquals(newSha, installed.sha256)
+    }
 }

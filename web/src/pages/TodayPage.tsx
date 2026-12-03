@@ -3,7 +3,7 @@ import type { ApiClient } from '../api/client';
 import { ApiError, StaleSessionError } from '../api/client';
 import { ZhixingMark } from '../components/Icons';
 import { SundialDial } from '../components/SundialDial';
-import type { MeResponse, PlanItem, ScheduleItem, TodaySummary } from '../types';
+import type { JournalItem, MeResponse, PlanItem, ScheduleItem, TodaySummary } from '../types';
 import {
   buildZhixingBrief,
   evaluateTodayPlans,
@@ -28,13 +28,21 @@ export interface TodayPageProps {
   now?: Date;
 }
 
+const QUICK_MOODS = ['平静', '专注', '愉悦', '充实'] as const;
+
 export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
   const [todaySummary, setTodaySummary] = useState<TodaySummary | null>(null);
   const [plans, setPlans] = useState<PlanItem[]>([]);
   const [schedules, setSchedules] = useState<ScheduleItem[]>([]);
+  const [journals, setJournals] = useState<JournalItem[]>([]);
   const [planTypes, setPlanTypes] = useState<PlanTypeOption[]>(mergePlanTypes());
   const [loading, setLoading] = useState(true);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [journalDraft, setJournalDraft] = useState('');
+  const [journalMood, setJournalMood] = useState<string>('平静');
+  const [journalSaving, setJournalSaving] = useState(false);
+  const [journalComposerOpen, setJournalComposerOpen] = useState(false);
+  const [journalNotice, setJournalNotice] = useState<string | null>(null);
   const [clockNow, setClockNow] = useState<Date>(() => fixedNow ?? new Date());
   const loadedDateRef = useRef<string>(todayIsoDate(fixedNow ?? new Date()));
   const loadSeqRef = useRef(0);
@@ -53,16 +61,21 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
     }
     loadedDateRef.current = todayIsoDate(snapshotNow);
     try {
-      const [todayData, planList, scheduleList, syncMeta] = await Promise.all([
+      const fetchJournals = typeof api.listJournals === 'function'
+        ? api.listJournals().catch(() => [] as JournalItem[])
+        : Promise.resolve([] as JournalItem[]);
+      const [todayData, planList, scheduleList, syncMeta, journalList] = await Promise.all([
         api.getToday(getBrowserTimeZone()),
         api.listPlans(),
         api.listSchedules(),
         api.pullSyncMetadata().catch(() => null),
+        fetchJournals,
       ]);
       if (!api.isGenerationCurrent(gen) || loadSeqRef.current !== seq) return;
       setTodaySummary(todayData);
       setPlans(planList);
       setSchedules(scheduleList);
+      setJournals(journalList);
       if (syncMeta?.planTypes) {
         setPlanTypes(mergePlanTypes(syncMeta.planTypes));
       }
@@ -74,6 +87,34 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
     } finally {
       if (api.isGenerationCurrent(gen) && loadSeqRef.current === seq) {
         setLoading(false);
+      }
+    }
+  }
+
+  async function handleSaveTodayJournal() {
+    const trimmed = journalDraft.trim();
+    if (!trimmed || journalSaving || typeof api.createJournal !== 'function') return;
+    const gen = api.getSessionGeneration();
+    setJournalSaving(true);
+    setJournalNotice(null);
+    try {
+      const saved = await api.createJournal({
+        entryDate: todayDate,
+        mood: journalMood || null,
+        tags: [],
+        content: trimmed,
+      });
+      if (!api.isGenerationCurrent(gen)) return;
+      setJournals((prev) => [saved, ...prev.filter((item) => item.id !== saved.id)]);
+      setJournalDraft('');
+      setJournalComposerOpen(false);
+      setJournalNotice('已记下今天的小记。');
+    } catch (err) {
+      if (err instanceof StaleSessionError || !api.isGenerationCurrent(gen)) return;
+      setJournalNotice(err instanceof ApiError ? err.message : '保存失败，请稍后重试。');
+    } finally {
+      if (api.isGenerationCurrent(gen)) {
+        setJournalSaving(false);
       }
     }
   }
@@ -126,6 +167,10 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
   const unlockCount = summaryMatchesToday ? (todaySummary?.unlockCount ?? 0) : 0;
   const hasStats = evaluatedPlans.length > 0 || unlockCount > 0;
   const todayLunar = getChineseCalendarDay(todayDate);
+  const todayJournals = journals
+    .filter((item) => item.status !== 0 && item.entryDate === todayDate)
+    .sort((a, b) => b.id - a.id);
+  const showInlineComposer = !loading && (todayJournals.length === 0 || journalComposerOpen);
 
   return (
     <div class="today-page stack-lg">
@@ -169,9 +214,6 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
         <ZhixingMark idPrefix="today-zhixing" />
         <p class="zhixing-brief-text">{zhixingBrief}</p>
       </div>
-
-      <PluginSlot slot="assistant.tool" />
-      <PluginSlot slot="today.section" />
 
       {errorText && (
         <div class="notice notice-crimson" role="alert">
@@ -329,6 +371,72 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
           </section>
         </div>
       </div>
+
+      <section class="ledger-section today-journal-section" aria-labelledby="today-journal-heading">
+        <div class="ledger-section-head">
+          <h2 id="today-journal-heading" class="ledger-section-title">今日记录</h2>
+          {todayJournals.length > 0 && (
+            <button
+              type="button"
+              class="text-link-btn"
+              onClick={() => setJournalComposerOpen((open) => !open)}
+            >
+              {journalComposerOpen ? '收起输入' : '记一笔'}
+            </button>
+          )}
+        </div>
+
+        {todayJournals.length > 0 && (
+          <div class="today-journal-list">
+            {todayJournals.map((entry) => (
+              <article key={entry.id} class="today-journal-note">
+                {entry.mood && <span class="today-journal-mood">{entry.mood}</span>}
+                <p class="today-journal-content">{entry.content}</p>
+              </article>
+            ))}
+          </div>
+        )}
+
+        {showInlineComposer && (
+          <div class="today-journal-composer">
+            <div class="today-mood-pills" role="group" aria-label="今日心情">
+              {QUICK_MOODS.map((mood) => (
+                <button
+                  key={mood}
+                  type="button"
+                  class={`today-mood-pill${journalMood === mood ? ' is-selected' : ''}`}
+                  aria-pressed={journalMood === mood}
+                  onClick={() => setJournalMood(mood)}
+                >
+                  {mood}
+                </button>
+              ))}
+            </div>
+            <div class="today-journal-input-row">
+              <textarea
+                class="today-journal-textarea"
+                rows={2}
+                maxLength={10000}
+                placeholder="写下今天此刻的一件小事、心情或随手想法…"
+                value={journalDraft}
+                disabled={journalSaving}
+                onInput={(e) => setJournalDraft(e.currentTarget.value)}
+              />
+              <button
+                type="button"
+                class="btn btn-sm btn-primary today-journal-save-btn"
+                disabled={journalSaving || !journalDraft.trim()}
+                onClick={() => void handleSaveTodayJournal()}
+              >
+                {journalSaving ? '保存中…' : '记下今天'}
+              </button>
+            </div>
+            {journalNotice && <p class="today-journal-feedback">{journalNotice}</p>}
+          </div>
+        )}
+      </section>
+
+      <PluginSlot slot="today.section" />
     </div>
   );
 }
