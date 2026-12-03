@@ -1,0 +1,228 @@
+/* SVG 图形样式（日晷表盘 §4.1） */
+.sundial-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.sundial-svg {
+  width: 280px;
+  height: 280px;
+  display: block;
+  filter: drop-shadow(0 8px 20px rgba(26, 29, 27, 0.08));
+}
+
+[data-theme='dark'] .sundial-svg {
+  filter: drop-shadow(0 10px 26px rgba(0, 0, 0, 0.45));
+}
+
+.sundial-disc {
+  fill: var(--ink-paper-raised);
+  stroke: var(--ink-hairline);
+  stroke-width: 1.25;
+}
+
+.sundial-rim-inner {
+  fill: none;
+  stroke: var(--ink-hairline);
+  stroke-width: 0.75;
+  stroke-opacity: 0.7;
+}
+
+.sundial-ring-bg {
+  fill: none;
+  stroke: var(--ink-paper-sunk);
+  stroke-width: 15;
+}
+
+.sundial-inner-ring {
+  fill: none;
+  stroke: var(--ink-hairline);
+  stroke-width: 0.75;
+  stroke-dasharray: 1.5 4.2;
+  stroke-opacity: 0.85;
+}
+
+.sundial-tick-sub {
+  stroke: var(--ink-text-faint);
+  stroke-width: 0.75;
+  stroke-opacity: 0.5;
+}
+
+.sundial-tick {
+  stroke: var(--ink-text-faint);
+  stroke-width: 1;
+}
+
+.sundial-tick-major {
+  stroke: var(--ink-text);
+  stroke-width: 1.8;
+}
+
+.sundial-num {
+  fill: var(--ink-text-soft);
+  font-family: var(--font-serif);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
+.sundial-num.is-cardinal {
+  fill: var(--ink-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.sundial-shichen {
+  fill: var(--ink-vermilion);
+  font-family: var(--font-serif);
+  font-size: 12px;
+  letter-spacing: 2.5px;
+  text-anchor: middle;
+}
+
+.sundial-clock {
+  fill: var(--ink-text);
+  font-family: var(--font-serif);
+  font-weight: 600;
+  font-size: 36px;
+  font-variant-numeric: tabular-nums;
+  text-anchor: middle;
+}
+
+.sundial-count {
+  fill: var(--ink-text-soft);
+  font-size: 11px;
+  text-anchor: middle;
+}
+
+.sundial-pointer {
+  stroke: var(--ink-vermilion);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+
+.sundial-pointer-halo {
+  fill: var(--ink-vermilion);
+  fill-opacity: 0.22;
+  animation: ink-pulse 2.2s var(--ink-ease) infinite;
+}
+
+.sundial-pointer-dot {
+  fill: var(--ink-vermilion);
+}
+
+.sundial-allday-ring {
+  fill: none;
+  stroke: var(--hue-amber);
+  stroke-width: 2;
+  stroke-opacity: 0.42;
+  stroke-dasharray: 4 3;
+}
+
+.sundial-arc {
+  fill: none;
+  stroke-width: 10;
+  stroke-linecap: round;
+}
+
+.sundial-arc.is-running {
+  stroke-width: 13;
+}
+
+.sundial-arc-halo {
+  fill: none;
+  stroke-width: 21;
+  stroke-linecap: round;
+  stroke-opacity: 0.18;
+}
+
+.arc-study { stroke: var(--hue-study); }
+.arc-work { stroke: var(--hue-work); }
+.arc-sport { stroke: var(--hue-sport); }
+.arc-amber { stroke: var(--hue-amber); }
+.arc-sleep { stroke: var(--hue-sleep); }
+.arc-rose { stroke: var(--hue-rose); }
+.arc-ochre { stroke: var(--hue-ochre); }
+.arc-slate { stroke: var(--hue-slate); }
+
+/* 节奏页 SVG 环形图与柱状图 */
+.ring-svg {
+  width: 116px;
+  height: 116px;
+  flex-shrink: 0;
+}
+
+.ring-track {
+  fill: none;
+  stroke: var(--ink-paper-sunk);
+  stroke-width: 10;
+}
+
+.ring-value {
+  fill: none;
+  stroke: var(--ink-jade);
+  stroke-width: 10;
+  stroke-linecap: round;
+}
+
+.ring-text {
+  fill: var(--ink-text);
+  font-family: var(--font-serif);
+  font-size: 22px;
+  font-weight: 600;
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
+.rhythm-chart-svg {
+  width: 100%;
+  height: 210px;
+  display: block;
+}
+
+.chart-grid-line {
+  stroke: var(--ink-hairline);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.chart-bar-hit {
+  fill: transparent;
+  cursor: pointer;
+}
+
+.chart-bar-completed {
+  fill: var(--ink-jade);
+}
+
+.chart-bar-early {
+  fill: var(--ink-brass);
+}
+
+.chart-bar-missed {
+  fill: var(--ink-text-faint);
+  fill-opacity: 0.45;
+}
+
+.chart-bar-selected {
+  fill: var(--ink-vermilion-soft);
+}
+
+.chart-label {
+  fill: var(--ink-text-soft);
+  font-size: 11px;
+  text-anchor: middle;
+}
+
+.chart-label-today {
+  fill: var(--ink-vermilion);
+  font-weight: 600;
+}
+
+.chart-day:focus-visible .chart-bar-hit {
+  stroke: var(--ink-vermilion);
+  stroke-width: 3px;
+}

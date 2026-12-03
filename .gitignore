@@ -34,6 +34,22 @@
 **/*.lastUpdated
 /backend/org/
 
+# Root Maven cache debris and stray test evidence.
+/ch/
+/com/
+/commons-codec/
+/commons-io/
+/io/
+/jakarta/
+/javax/
+/net/
+/org/
+/redis/
+/xmlpull/
+/HEAD
+/backend/tmp/
+**/test-evidence/
+
 # Local IDE, machine paths and credentials; never publish signing keys.
 **/.idea/
 **/.vscode/

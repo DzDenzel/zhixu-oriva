@@ -1,79 +1,36 @@
 package com.oriva.feature.plan
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.widthIn
-import com.oriva.design.DialArc
-import com.oriva.design.AssistantMark
-import com.oriva.design.AssistantIdentity
-import com.oriva.design.InkFab
-import com.oriva.design.inkTint
-import com.oriva.design.tint
-import com.oriva.design.color
-import com.oriva.design.forColorKey
-import com.oriva.design.InkHue
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.layout.layout
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.material.icons.filled.Today
-import com.oriva.design.LocalReducedMotion
-import com.oriva.design.InkRoundAction
-import com.oriva.design.DayRibbon
-import com.oriva.design.EnsoMark
-import com.oriva.design.Ink
-import com.oriva.design.InkMasthead
-import com.oriva.design.InkPulseDot
-import com.oriva.design.InkRing
-import com.oriva.design.InkRule
-import com.oriva.design.InkSeal
-import com.oriva.design.InkText
-import com.oriva.design.InkTone
-import com.oriva.design.themed
-import com.oriva.design.LocalDarkTheme
-import com.oriva.design.SundialDial
-import com.oriva.design.inkReveal
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.filled.Today
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,52 +39,45 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.dp
 import com.oriva.app.api.ApiClient
 import com.oriva.app.api.PlanTypeDefinition
-import com.oriva.app.api.PlanTypes
-import com.oriva.app.api.orivaPreferences
 import com.oriva.app.api.WeatherSnapshot
-import androidx.datastore.preferences.core.edit
+import com.oriva.app.api.orivaPreferences
 import com.oriva.app.engine.ExecutionEngine
 import com.oriva.app.engine.ExecutionFeedback
 import com.oriva.app.engine.executionHaptic
-import com.oriva.app.record.PlanOccurrence
-import com.oriva.app.record.OccurrenceDate
 import com.oriva.app.record.DayTimeline
+import com.oriva.app.record.OccurrenceDate
 import com.oriva.app.record.RecordStore
 import com.oriva.app.record.ScheduleReminderScheduler
 import com.oriva.app.record.TimelineEntry
 import com.oriva.app.record.TimelineKind
-import com.oriva.app.record.TimelineState
 import com.oriva.app.record.entity.JournalSnapshotEntity
 import com.oriva.app.record.entity.PlanSnapshotEntity
 import com.oriva.app.record.entity.ScheduleSnapshotEntity
-import com.oriva.app.sync.AppSync
-import androidx.compose.runtime.collectAsState
-import com.oriva.design.SyncRefreshHost
-import com.oriva.design.StatusRegion
 import com.oriva.app.security.BackupPasswordStore
-import com.oriva.design.PlanCardData
-import com.oriva.design.PlanVisualState
+import com.oriva.app.sync.AppSync
+import com.oriva.design.DialArc
+import com.oriva.design.InkFab
+import com.oriva.design.InkText
+import com.oriva.design.InkTone
+import com.oriva.design.PageAtmosphere
+import com.oriva.design.PluginSlotSection
+import com.oriva.design.StatusRegion
+import com.oriva.design.SundialDial
+import com.oriva.design.SyncRefreshHost
 import com.oriva.design.UIStatePanel
 import com.oriva.design.UiState
 import com.oriva.design.V2Tokens
-import com.oriva.design.PluginSlotSection
+import com.oriva.design.color
+import com.oriva.design.inkReveal
 import com.oriva.design.orivaAtmosphere
-import com.oriva.design.PageAtmosphere
 import com.oriva.design.rememberPermissionPresentation
 import com.oriva.design.rememberPluginPermissionPrompt
+import com.oriva.design.themed
 import com.oriva.plugin.BoundPluginContribution
 import com.oriva.plugin.PluginActionEvent
 import com.oriva.plugin.PluginActionStatus
@@ -138,17 +88,14 @@ import com.oriva.plugin.PluginRuntimeRegistry
 import com.oriva.plugin.PluginSlots
 import com.oriva.plugin.projectContributions
 import com.oriva.plugin.visibleContributions
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.Calendar
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import androidx.compose.animation.togetherWith
-import com.oriva.design.inkPressClick
-import com.oriva.design.inkPressScale
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
@@ -437,7 +384,7 @@ fun TodayScreen(
 /**
  * 今日页的入场时钟键（v4.6）：首帧（开屏下）与完整今日页共用，日晷「转圈」与各块落笔只播一次、换树不重播不闪。
  */
-private const val TODAY_INTRO = "today"
+internal const val TODAY_INTRO = "today"
 
 /** Cheap display-only projection used under the final splash fade. */
 @Composable
@@ -674,404 +621,4 @@ private fun TodayOverviewContent(
             }
         }
     }
-}
-
-private fun greeting(clock: Calendar): String = when (clock.get(Calendar.HOUR_OF_DAY)) {
-    in 5..10 -> "早上好"
-    in 11..12 -> "中午好"
-    in 13..17 -> "下午好"
-    in 18..22 -> "晚上好"
-    else -> "夜深了"
-}
-
-internal fun formatTodayWeatherSummary(weather: WeatherSnapshot?): String? =
-    weather?.let { "${weatherLabel(it.weatherCode)} ${"%.0f".format(Locale.US, it.temperatureC)}°" }
-
-@Composable
-private fun TodayHeader(
-    clock: Calendar,
-    weather: WeatherSnapshot?,
-    onWeatherInfo: () -> Unit,
-    syncStatus: @Composable () -> Unit,
-) {
-    val weatherText = formatTodayWeatherSummary(weather)
-    Column(
-        Modifier.fillMaxWidth().inkReveal(0, introKey = TODAY_INTRO, introLeadMs = com.oriva.design.TODAY_INTRO_LEAD_MS),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            com.oriva.design.FitText(
-                formatCurrentDate(clock),
-                InkText.caption,
-                InkTone.soft,
-                modifier = Modifier.weight(1f),
-            )
-            syncStatus()
-        }
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(greeting(clock), style = InkText.masthead, color = InkTone.text, modifier = Modifier.weight(1f))
-            weatherText?.let { summary ->
-                Text(
-                    summary,
-                    style = InkText.caption,
-                    color = InkTone.soft,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onWeatherInfo)
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                )
-            }
-        }
-    }
-}
-
-/**
- * 助理简报：今日页顶部的一句话，由助理说出「接下来是什么」。点按进入助理继续对话。
- * 这是 AI 融入日常的入口：现在由本地规则生成，接入 AI 后换成个性化的一句。
- */
-@Composable
-private fun AssistantBrief(
-    entries: List<TimelineEntry>,
-    isToday: Boolean,
-    onAsk: () -> Unit,
-) {
-    // BUG-102：优先级见 todayBriefLine（全天日程永不作为「正在进行」）
-    val line = todayBriefLine(entries, isToday)
-    Row(
-        Modifier.fillMaxWidth().padding(top = 16.dp).inkReveal(1, introKey = TODAY_INTRO, introLeadMs = com.oriva.design.TODAY_INTRO_LEAD_MS)
-            .clip(RoundedCornerShape(18.dp)).background(InkTone.raised)
-            .clickable(onClick = onAsk)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        AssistantMark(markSize = 28.dp)
-        // 简报换句（如一项安排开始 / 结束）时淡出淡入，让变化可见；减弱动画时直接切换
-        val reduced = com.oriva.design.LocalReducedMotion.current
-        androidx.compose.animation.AnimatedContent(
-            targetState = line,
-            modifier = Modifier.weight(1f).padding(start = 10.dp),
-            transitionSpec = {
-                if (reduced) androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
-                else androidx.compose.animation.fadeIn(tween(240, delayMillis = 80)) togetherWith androidx.compose.animation.fadeOut(tween(120))
-            },
-            label = "brief-line",
-        ) { text ->
-            Text(text ?: "和${AssistantIdentity.NAME}说说今天", style = MaterialTheme.typography.bodyMedium,
-                color = if (text != null) InkTone.text else InkTone.faint, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-
-@Composable
-private fun WeekIndicator(todayKey: String, selectedKey: String, plans: List<PlanSnapshotEntity>, schedules: List<ScheduleSnapshotEntity>, nowMinutes: Int, onSelect: (String) -> Unit) {
-    val today = remember(todayKey) { SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(todayKey) }
-    val start = remember(today) {
-        Calendar.getInstance().apply {
-            time = today ?: Date()
-            add(Calendar.DAY_OF_MONTH, -((get(Calendar.DAY_OF_WEEK) + 5) % 7))
-        }
-    }
-    val days = remember(todayKey, plans, schedules, nowMinutes, start) {
-        (0..6).map { dayIndex ->
-            val day = (start.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, dayIndex) }
-            val key = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(day.time)
-            val lunar = com.oriva.design.ChineseCalendarInfo.fromIsoDate(key)
-            WeekIndicatorDay(
-                label = listOf("一", "二", "三", "四", "五", "六", "日")[dayIndex],
-                dayOfMonth = day.get(Calendar.DAY_OF_MONTH),
-                dateKey = key,
-                count = todayListEntries(todayTimeline(key, plans, schedules, if (key == todayKey) nowMinutes else 0)).size,
-                lunarSubLabel = lunar?.primarySubLabel.orEmpty(),
-                lunarHighlight = lunar?.let {
-                    it.traditionalFestival != null || it.solarTerm != null || it.holidayBadge == com.oriva.design.HolidayBadge.REST
-                } == true,
-                lunarSpoken = lunar?.let { "${it.lunarMonthName}${it.lunarDayName}" }.orEmpty(),
-            )
-        }
-    }
-    val accent = InkTone.vermilion
-    // v4.3（审查 U7f）：七格等分整行，并向两侧各借 14dp 页边距——日期格的可点区域在 360dp 屏上 ≥ 48dp
-    //（320dp 窄屏约 43dp，为七格同排的上限）；每格高度 ≥ 68dp（含极轻农历/节气/假日副标）。
-    Row(Modifier.fillMaxWidth().padding(top = 14.dp).inkReveal(1, introKey = TODAY_INTRO, introLeadMs = com.oriva.design.TODAY_INTRO_LEAD_MS).layout { measurable, constraints ->
-            val extra = 14.dp.roundToPx()
-            val width = constraints.maxWidth + extra * 2
-            val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
-            layout(constraints.maxWidth, placeable.height) { placeable.place(-extra, 0) }
-        }) {
-        days.forEach { day ->
-            val selected = day.dateKey == selectedKey
-            val isToday = day.dateKey == todayKey
-            val bg by animateColorAsState(if (selected) InkTone.inverse else androidx.compose.ui.graphics.Color.Transparent,
-                tween(240, easing = Ink.Easing), label = "week-day")
-            Column(
-                Modifier.weight(1f).heightIn(min = 68.dp).clip(RoundedCornerShape(20.dp))
-                    .clickable(onClickLabel = "查看这一天") { onSelect(day.dateKey) }
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = "周${day.label} ${day.dayOfMonth} 日" +
-                            (if (day.lunarSpoken.isNotEmpty()) "，${day.lunarSpoken}" else "") +
-                            (if (isToday) "，今天" else "") +
-                            (if (day.count > 0) "，${day.count} 项安排" else "，无安排")
-                        this.selected = day.dateKey == selectedKey
-                    }
-                    .padding(vertical = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(day.label, style = InkText.caption.copy(fontSize = 11.sp), color = if (isToday) accent else InkTone.soft)
-                Box(Modifier.padding(top = 3.dp).size(32.dp).clip(androidx.compose.foundation.shape.CircleShape).background(bg),
-                    contentAlignment = Alignment.Center) {
-                    Text("${day.dayOfMonth}", fontFamily = InkTone.display, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
-                        color = when { selected -> InkTone.onInverse; isToday -> accent; else -> InkTone.text })
-                }
-                if (day.lunarSubLabel.isNotEmpty()) {
-                    com.oriva.design.FitText(
-                        day.lunarSubLabel,
-                        InkText.caption.copy(
-                            fontSize = 9.sp,
-                            lineHeight = 11.sp,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                        ),
-                        color = if (day.lunarHighlight) accent.copy(alpha = 0.88f) else InkTone.faint,
-                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp, start = 1.dp, end = 1.dp),
-                        minSize = 7.sp,
-                    )
-                }
-                Box(Modifier.padding(top = 2.dp).size(4.dp).clip(androidx.compose.foundation.shape.CircleShape)
-                    .background(if (day.count > 0) InkTone.faint else androidx.compose.ui.graphics.Color.Transparent))
-            }
-        }
-    }
-}
-
-private data class WeekIndicatorDay(
-    val label: String,
-    val dayOfMonth: Int,
-    val dateKey: String,
-    val count: Int,
-    val lunarSubLabel: String,
-    val lunarHighlight: Boolean,
-    val lunarSpoken: String,
-)
-
-@Composable
-private fun timelineColor(entry: TimelineEntry): androidx.compose.ui.graphics.Color = when (entry.state) {
-    TimelineState.RUNNING -> InkTone.vermilion
-    TimelineState.UPCOMING -> if (entry.kind == TimelineKind.PLAN) InkTone.text.copy(alpha = .75f) else InkTone.brass
-    TimelineState.ENDED -> InkTone.faint.copy(alpha = .45f)
-    TimelineState.PAUSED -> Ink.stone.copy(alpha = .6f)
-}
-
-@Composable
-private fun WeatherInfoDialog(snapshot: WeatherSnapshot, fromCache: Boolean, onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("天气数据") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(snapshot.location.displayName, style = MaterialTheme.typography.titleMedium)
-                Text("${"%.1f".format(Locale.US, snapshot.temperatureC)}°C · ${weatherLabel(snapshot.weatherCode)}")
-                Text("观测时间 · ${snapshot.observedAt.takeLast(5)}")
-                if (fromCache) Text("当前显示上次成功获取的数据", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("© Open-Meteo.com", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("CC BY 4.0", style = V2Tokens.labelMicro.themed(), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("知道了") } },
-    )
-}
-
-/**
- * 此刻：一行名称、衬线倒计时、一根朱色细线；「结束」是文字动作。
- * v4.6（真机宽度 360dp）：「结束」移到卡片右上角——原来在右下角，正好落在右下「+」悬浮按钮下面被挡住一半；
- * 起止时间移到名称同一行右端，右下角只留倒计时与进度线，悬浮按钮压上去也不挡操作。
- */
-@Composable
-private fun NowStrip(plan: PlanSnapshotEntity, nowMinutes: Int, onOpen: () -> Unit, onPause: () -> Unit) {
-    val remaining = PlanTime.remainingMinutes(plan, nowMinutes)
-    val progress = PlanTime.progress(plan, nowMinutes).coerceIn(0f, 1f)
-    val reduced = LocalReducedMotion.current
-    val grow by androidx.compose.animation.core.animateFloatAsState(progress,
-        if (reduced) androidx.compose.animation.core.snap() else tween(800, easing = Ink.Easing), label = "now-progress")
-    Column(
-        Modifier.fillMaxWidth().padding(top = 16.dp).clip(RoundedCornerShape(20.dp))
-            .background(InkTone.vermilion.inkTint())
-            .clickable(onClick = onOpen)
-            .padding(start = 18.dp, end = 6.dp, top = 4.dp, bottom = 14.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            InkPulseDot(InkTone.vermilion, dotSize = 6.dp)
-            Text(" 正在进行", style = InkText.caption.copy(fontWeight = FontWeight.SemiBold), color = InkTone.vermilion)
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = onPause, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "提前结束计划" }) {
-                Text("结束", color = InkTone.vermilion, style = MaterialTheme.typography.labelLarge)
-            }
-        }
-        Row(Modifier.padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(plan.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = InkTone.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${PlanTime.format(plan.startTime)} — ${PlanTime.format(plan.endTime)}", style = InkText.meta, color = InkTone.soft,
-                modifier = Modifier.padding(start = 8.dp), maxLines = 1)
-        }
-        Row(
-            modifier = Modifier.padding(top = 4.dp, end = 12.dp),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                "剩余",
-                style = InkText.caption.copy(fontSize = 13.sp, lineHeight = 18.sp),
-                color = InkTone.soft,
-                modifier = Modifier.padding(bottom = 8.dp),
-            )
-            com.oriva.design.FitText(
-                "%02d:%02d".format(Locale.US, remaining / 60, remaining % 60),
-                V2Tokens.numeralHero.themed().copy(fontSize = 42.sp, lineHeight = 46.sp),
-                InkTone.text,
-                minSize = 28.sp,
-            )
-        }
-        Box(Modifier.fillMaxWidth().padding(top = 6.dp, end = 12.dp).height(2.dp).background(InkTone.hairline)) {
-            Box(Modifier.fillMaxWidth(grow).height(2.dp).background(InkTone.vermilion))
-        }
-    }
-}
-
-@Composable
-private fun TodayStatsStrip(items: List<String>, modifier: Modifier = Modifier) {
-    Column(modifier = modifier.fillMaxWidth()) {
-        Box(Modifier.fillMaxWidth().height(0.5.dp).background(InkTone.hairline))
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            items.forEachIndexed { index, label ->
-                if (index > 0) {
-                    Box(Modifier.width(0.5.dp).height(14.dp).background(InkTone.hairline))
-                }
-                Text(
-                    text = label,
-                    style = InkText.caption.copy(fontWeight = FontWeight.Medium),
-                    color = InkTone.soft,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
-                )
-            }
-        }
-        Box(Modifier.fillMaxWidth().height(0.5.dp).background(InkTone.hairline))
-    }
-}
-
-internal fun todayTimelineRows(
-    listEntries: List<TimelineEntry>,
-    activeRunningPlanId: Long?,
-): List<TimelineEntry> = if (activeRunningPlanId == null) {
-    listEntries
-} else {
-    listEntries.filterNot { it.kind == TimelineKind.PLAN && it.id == activeRunningPlanId && it.isRunningNow }
-}
-
-internal fun todayStatsSummaryItems(streak: Int, unlocks: Int): List<String> = listOfNotNull(
-    "连续 $streak 天".takeIf { streak > 0 },
-    "提前解锁 $unlocks".takeIf { unlocks > 0 },
-)
-
-/** 一项安排的颜色：进行中（仅定时安排）= 朱；日程 = 琥珀；计划 = 按类型。 */
-private fun entryHue(entry: TimelineEntry, type: String?, customTypes: List<PlanTypeDefinition> = emptyList()): InkHue.Hue = when {
-    entry.isRunningNow -> InkHue.seal
-    entry.kind == TimelineKind.SCHEDULE -> InkHue.amber
-    else -> InkHue.forColorKey(PlanTypes.definition(type, customTypes).color, type)
-}
-
-/** 时间卡：类别色淡底 + 左侧色条；已结束的一项退成淡纸色。 */
-@Composable
-private fun TimelineRow(entry: TimelineEntry, hue: InkHue.Hue, kind: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    // v4.3（审查 U7a/b 方案 B）：无左色条；进行中 = 时刻前呼吸点；状态在最右；元信息「类型 粗 + 来源 软」
-    val running = entry.isRunningNow
-    val ended = entry.state == TimelineState.ENDED || entry.state == TimelineState.PAUSED
-    val color = hue.color()
-    val press = com.oriva.design.rememberInkPress()
-    val timeLabels = todayRowTimeLabels(entry)
-    Row(
-        modifier.fillMaxWidth().padding(vertical = 4.dp).then(Modifier.inkPressScale(press)).clip(RoundedCornerShape(16.dp))
-            .background(if (ended) InkTone.sunk.copy(alpha = .6f) else hue.tint())
-            .then(Modifier.inkPressClick(press, onClick = onClick))
-            .height(androidx.compose.foundation.layout.IntrinsicSize.Min),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.padding(start = 14.dp, end = 10.dp, top = 13.dp, bottom = 13.dp).widthIn(min = 42.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (running) { InkPulseDot(color, dotSize = 7.dp); Spacer(Modifier.width(6.dp)) }
-                Text(timeLabels.start,
-                    style = InkText.caption.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-                    color = if (ended) InkTone.soft else color,
-                    maxLines = 1, softWrap = false)
-            }
-            timeLabels.end?.let { endLabel ->
-                Text(endLabel,
-                    style = InkText.caption.copy(fontSize = 11.sp),
-                    color = InkTone.soft,
-                    maxLines = 1, softWrap = false)
-            }
-        }
-        Column(Modifier.weight(1f).padding(vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(entry.title, style = MaterialTheme.typography.titleMedium, color = if (ended) InkTone.soft else InkTone.text,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(kind, style = InkText.caption.copy(fontWeight = FontWeight.SemiBold), color = if (ended) InkTone.soft else color, maxLines = 1)
-                if (entry.kind == TimelineKind.PLAN && kind != "计划") Text("计划", style = InkText.caption, color = InkTone.soft, maxLines = 1)
-            }
-        }
-        val state = todayRowStateLabel(entry)
-        if (state != null) Text(state, modifier = Modifier.padding(start = 6.dp, end = 14.dp),
-            style = InkText.caption.copy(fontWeight = if (running) FontWeight.SemiBold else FontWeight.Normal),
-            color = if (running) color else InkTone.soft, maxLines = 1, softWrap = false)
-        else Spacer(Modifier.width(14.dp))
-    }
-}
-
-internal fun compactTimelineBottomSpacing(index: Int, itemCount: Int): Int =
-    if (index >= 0 && index < itemCount - 1) 8 else 0
-
-internal fun PlanSnapshotEntity.toCardData(
-    state: PlanVisualState? = null,
-    customTypes: List<PlanTypeDefinition> = emptyList(),
-) = PlanCardData(
-    id = id,
-    name = name,
-    type = PlanTypes.label(type, customTypes),
-    timeText = "${PlanTime.format(startTime)} 至 ${PlanTime.format(endTime)}",
-    repeatText = repeatLabel(repeatRule),
-    state = state ?: visualState(Calendar.getInstance()),
-    colorKey = PlanTypes.definition(type, customTypes).color,
-)
-
-internal fun repeatLabel(raw: String?): String = when {
-    raw == null || raw.contains("daily") -> "每天"
-    raw.contains("1,2,3,4,5") || raw.contains("1, 2, 3, 4, 5") -> "工作日"
-    raw.contains("6,7") || raw.contains("6, 7") -> "周末"
-    else -> "自定义"
-}
-
-private fun formatCurrentDate(clock: Calendar): String {
-    val week = listOf("星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六")[clock.get(Calendar.DAY_OF_WEEK) - 1]
-    return "${clock.get(Calendar.MONTH) + 1} 月 ${clock.get(Calendar.DAY_OF_MONTH)} 日 · $week"
-}
-
-private fun weatherLabel(code: Int): String = when (code) {
-    0 -> "晴"
-    1, 2 -> "少云"
-    3 -> "阴"
-    45, 48 -> "雾"
-    in 51..67 -> "雨"
-    in 71..77 -> "雪"
-    in 80..82 -> "阵雨"
-    in 85..86 -> "阵雪"
-    in 95..99 -> "雷雨"
-    else -> "天气"
 }

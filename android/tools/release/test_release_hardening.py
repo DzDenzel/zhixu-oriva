@@ -1557,5 +1557,109 @@ class R4R5VerifyAndDownloadHardeningTests(unittest.TestCase):
             self.assertEqual(t_http.read_bytes(), payload)
 
 
+class TreeCleanlinessGateTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="oriva-clean-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        for args in [
+            ["init", "-b", "main"],
+            ["config", "user.name", "Release Test"],
+            ["config", "user.email", "release@example.invalid"],
+            ["config", "core.autocrlf", "false"],
+        ]:
+            self.git(*args)
+        (self.root / "android/app").mkdir(parents=True)
+        (self.root / "android/app/build.gradle.kts").write_text(
+            'versionCode = 7\nversionName = "2.7.0"\n', encoding="utf8"
+        )
+        (self.root / "backend").mkdir()
+        (self.root / "web").mkdir()
+        (self.root / ".gitignore").write_text(
+            "/*\n!/android/\n!/backend/\n!/web/\n!/.gitignore\n/work/\n**/work/\n**/tmp/\n**/test-evidence/\n",
+            encoding="utf8",
+        )
+        self.git("add", ".")
+        self.git("commit", "-m", "initial")
+
+    def git(self, *args: str) -> str:
+        return subprocess.check_output(["git", *args], cwd=self.root, text=True, stderr=subprocess.DEVNULL).strip()
+
+    def test_clean_tree_and_release_owned_work_subdirs_pass(self) -> None:
+        r.require_clean(self.root)
+        (self.root / "work/releases/v2.7.0").mkdir(parents=True)
+        (self.root / "work/maven-repo").mkdir(parents=True)
+        (self.root / "work/notes.md").write_text("notes\n", encoding="utf8")
+        r.require_clean(self.root)
+
+    def test_blocks_root_maven_cache_debris_even_when_gitignored(self) -> None:
+        for name in r.ROOT_CACHE_DEBRIS:
+            with self.subTest(debris=name):
+                target = self.root / name
+                if name == "HEAD":
+                    target.write_text("ref: refs/heads/main\n", encoding="utf8")
+                else:
+                    target.mkdir()
+                try:
+                    with self.assertRaisesRegex(r.ReleaseError, "clutter/cache debris"):
+                        r.require_clean(self.root)
+                finally:
+                    if target.is_dir():
+                        target.rmdir()
+                    else:
+                        target.unlink()
+
+    def test_blocks_stray_work_and_test_evidence_paths(self) -> None:
+        cases = [
+            ("backend/test-evidence", True),
+            ("backend/tmp", True),
+            ("backend/org", True),
+            ("android/work", True),
+            ("web/test-evidence", True),
+            ("work", True),
+            ("work/scratch.txt", False),
+        ]
+        for rel, is_dir in cases:
+            with self.subTest(rel=rel):
+                target = self.root / rel
+                if is_dir:
+                    target.mkdir(parents=True, exist_ok=True)
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text("stray\n", encoding="utf8")
+                try:
+                    with self.assertRaisesRegex(r.ReleaseError, "clutter/cache debris"):
+                        r.require_clean(self.root)
+                finally:
+                    if target.is_dir():
+                        r.shutil.rmtree(target)
+                    else:
+                        target.unlink()
+                        if target.parent != self.root and target.parent.exists():
+                            r.shutil.rmtree(target.parent)
+
+    def test_audit_archive_rejects_test_evidence_directory(self) -> None:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("zhixu-oriva-2.7.0/backend/test-evidence/report.txt", b"evidence")
+        with zipfile.ZipFile(io.BytesIO(buf.getvalue())) as z:
+            with self.assertRaises(r.ReleaseError):
+                r.audit_archive(z)
+
+    def test_repo_gitignore_covers_root_maven_cache_and_evidence(self) -> None:
+        repo_root = Path(__file__).resolve().parents[3]
+        gitignore_lines = {
+            line.strip()
+            for line in (repo_root / ".gitignore").read_text(encoding="utf8").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        }
+        expected = {
+            "/ch/", "/com/", "/commons-codec/", "/commons-io/", "/io/", "/jakarta/",
+            "/javax/", "/net/", "/org/", "/redis/", "/xmlpull/", "/HEAD",
+            "/backend/tmp/", "**/test-evidence/",
+        }
+        self.assertTrue(expected.issubset(gitignore_lines), f"Missing .gitignore entries: {expected - gitignore_lines}")
+
+
 if __name__ == "__main__":
     unittest.main()

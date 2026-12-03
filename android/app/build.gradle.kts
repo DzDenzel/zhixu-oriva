@@ -90,7 +90,6 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.androidx.navigation.compose)
-    implementation(libs.hilt.android)
 
     testImplementation(libs.junit)
     androidTestImplementation("androidx.test:runner:1.6.2")

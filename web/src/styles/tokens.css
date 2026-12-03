@@ -1,0 +1,193 @@
+/* ==========================================================================
+ * 知序 ORIVA · 墨序（Ink）设计系统 CSS Tokens（宣纸浅 / 夜墨深）
+ * 对齐 Obsidian/04-技术实现/UI 设计规范.md §3.1, §3.2, §3.2b, §3.3, §3.4
+ * 严格零外部字体 / 零外部资源 / 零内联样式依赖（100% 兼容 strict CSP）
+ * ========================================================================== */
+
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+  /* 纸与墨（§3.1 宣纸 · 浅） */
+  --ink-paper: #f2ede3;
+  --ink-paper-raised: #faf7f1;
+  --ink-surface-container: #eee8dc;
+  --ink-paper-sunk: #eae3d6;
+  --ink-paper-deep: #ddd4c3;
+  --ink-text: #1a1d1b;
+  --ink-text-soft: #5b5f59;
+  --ink-text-faint: #8e8c84;
+  --ink-hairline: #d9d1c2;
+  --ink-on-primary: #faf7f1;
+  --ink-block-bg: var(--ink-surface-container);
+  --ink-block-fg: var(--ink-text);
+  --ink-block-soft: var(--ink-text-soft);
+  --ink-block-accent: #a8321f;
+  --ink-block-border: var(--ink-hairline);
+
+  /* 四印 + 违（§3.2 浅） */
+  --ink-vermilion: #c8412b;
+  --ink-vermilion-soft: rgba(200, 65, 43, 0.11);
+  --ink-jade: #2e6b56;
+  --ink-jade-soft: rgba(46, 107, 86, 0.12);
+  --ink-brass: #9c6f22;
+  --ink-brass-soft: rgba(156, 111, 34, 0.13);
+  --ink-indigo: #3d5878;
+  --ink-indigo-soft: rgba(61, 88, 120, 0.12);
+  --ink-crimson: #a3202a;
+  --ink-crimson-soft: rgba(163, 32, 42, 0.12);
+  --ink-stone: #8a877f;
+  --ink-stone-soft: rgba(138, 135, 127, 0.14);
+
+  /* 八类别色（§3.2b 浅） */
+  --hue-study: #3f5fa0;
+  --hue-work: #23727f;
+  --hue-sport: #4e8a3a;
+  --hue-amber: #a9701e;
+  --hue-sleep: #6e58a0;
+  --hue-rose: #b44a6a;
+  --hue-ochre: #a34d28;
+  --hue-slate: #59606b;
+
+  /* 阴影与圆角 */
+  --ink-shadow-sm: 0 2px 10px rgba(26, 29, 27, 0.05);
+  --ink-shadow-md: 0 10px 28px rgba(26, 29, 27, 0.08);
+  --ink-radius-xs: 4px;
+  --ink-radius-sm: 8px;
+  --ink-radius-md: 12px;
+  --ink-radius-lg: 16px;
+  --ink-radius-xl: 20px;
+
+  /* 字体栈（零外链，纯系统字体） */
+  --font-serif: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'STSong', 'SimSun', Georgia, serif;
+  --font-sans: system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei UI', 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace;
+
+  /* 动效曲线（§3.5 落笔曲线） */
+  --ink-ease: cubic-bezier(0.2, 0, 0, 1);
+  --ink-t-fast: 150ms;
+  --ink-t-mid: 260ms;
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+  /* 纸与墨（§3.1 夜墨 · 深） */
+  --ink-paper: #0e1210;
+  --ink-paper-raised: #1a201c;
+  --ink-surface-container: #131815;
+  --ink-paper-sunk: #0a0d0b;
+  --ink-paper-deep: #242b27;
+  --ink-text: #ece5d8;
+  --ink-text-soft: #a9a69a;
+  --ink-text-faint: #6f6e66;
+  --ink-hairline: #2b322e;
+  --ink-on-primary: #0e1210;
+  --ink-block-bg: var(--ink-surface-container);
+  --ink-block-fg: var(--ink-text);
+  --ink-block-soft: var(--ink-text-soft);
+  --ink-block-accent: var(--ink-vermilion);
+  --ink-block-border: var(--ink-hairline);
+
+  /* 四印 + 违（§3.2 深） */
+  --ink-vermilion: #ff7d5e;
+  --ink-vermilion-soft: rgba(255, 125, 94, 0.16);
+  --ink-jade: #74c7a6;
+  --ink-jade-soft: rgba(116, 199, 166, 0.15);
+  --ink-brass: #e2b765;
+  --ink-brass-soft: rgba(226, 183, 101, 0.16);
+  --ink-indigo: #93b3d8;
+  --ink-indigo-soft: rgba(147, 179, 216, 0.15);
+  --ink-crimson: #ffb0a8;
+  --ink-crimson-soft: rgba(255, 176, 168, 0.16);
+  --ink-stone: #8a877f;
+  --ink-stone-soft: rgba(138, 135, 127, 0.2);
+
+  /* 八类别色（§3.2b 深） */
+  --hue-study: #9db4ea;
+  --hue-work: #7ccad6;
+  --hue-sport: #a6d68f;
+  --hue-amber: #e8bc6a;
+  --hue-sleep: #b9a6e6;
+  --hue-rose: #f0a0b8;
+  --hue-ochre: #ffa77f;
+  --hue-slate: #b2bdca;
+
+  --ink-shadow-sm: 0 2px 12px rgba(0, 0, 0, 0.28);
+  --ink-shadow-md: 0 12px 32px rgba(0, 0, 0, 0.42);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background-color: var(--ink-paper);
+  color: var(--ink-text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 320ms var(--ink-ease), color 320ms var(--ink-ease);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+a {
+  color: var(--ink-indigo);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+@keyframes ink-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@keyframes ink-note-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ink-note-bar {
+  from {
+    transform: scaleY(0);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}

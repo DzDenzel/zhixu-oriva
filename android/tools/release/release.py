@@ -45,6 +45,25 @@ _ESSENTIAL_GIT_RUNTIME_VARS = frozenset({
 _SSH_RUNTIME_VARS = frozenset({'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'SSH_AUTH_SOCK', 'SSH_AGENT_PID', 'GIT_SSH', 'GIT_SSH_COMMAND'})
 _WIN_CREATE_NEW_PROCESS_GROUP = 0x00000200
 _WIN_CREATE_SUSPENDED = 0x00000004
+ROOT_CACHE_DEBRIS = (
+    'ch',
+    'com',
+    'commons-codec',
+    'commons-io',
+    'io',
+    'jakarta',
+    'javax',
+    'net',
+    'org',
+    'redis',
+    'xmlpull',
+    'HEAD',
+)
+ALLOWED_ROOT_WORK_ENTRIES = frozenset({'releases', 'maven-repo', 'notes.md'})
+_CLEANLINESS_WALK_SKIP_DIRS = frozenset({
+    '.git', '.gradle', '.gradle-home', '.android-home', '.kotlin', '.cxx',
+    'build', 'target', 'dist', 'node_modules', '__pycache__',
+})
 
 
 class ReleaseError(RuntimeError): pass
@@ -591,9 +610,53 @@ def _call_git(root, *args, timeout=None, env=None, anonymous=False):
     return git(root, *args, **kwargs)
 
 
+def check_tree_cleanliness(root):
+    """Block release builds when stray work/, test-evidence/, or root cache debris exist."""
+    root = Path(root).resolve()
+    offenders = []
+    for name in ROOT_CACHE_DEBRIS:
+        if (root / name).exists():
+            offenders.append(name)
+    for rel in ('backend/org', 'backend/tmp', 'backend/test-evidence'):
+        if (root / rel).exists():
+            offenders.append(rel)
+    root_work = root / 'work'
+    if root_work.exists():
+        if root_work.is_dir():
+            children = sorted(p.name for p in root_work.iterdir())
+            if not children:
+                offenders.append('work/')
+            else:
+                for child in children:
+                    if child not in ALLOWED_ROOT_WORK_ENTRIES:
+                        offenders.append(f'work/{child}')
+        else:
+            offenders.append('work')
+    for public_root in ('android', 'backend', 'deploy', 'web'):
+        base = root / public_root
+        if not base.is_dir():
+            continue
+        for dirpath, dirnames, _ in os.walk(base):
+            for forbidden_dir in ('work', 'test-evidence'):
+                if forbidden_dir in dirnames:
+                    rel_path = (Path(dirpath) / forbidden_dir).relative_to(root).as_posix()
+                    if rel_path not in offenders:
+                        offenders.append(rel_path)
+            dirnames[:] = [
+                d for d in dirnames
+                if d not in _CLEANLINESS_WALK_SKIP_DIRS and d not in {'work', 'test-evidence'}
+            ]
+    need(
+        not offenders,
+        'Repository tree contains stray clutter/cache debris (clean before release): '
+        + ', '.join(sorted(set(offenders))),
+    )
+
+
 def require_clean(root):
     need(not git(root, 'status', '--porcelain'), 'Please commit all public changes before building or packaging')
     need(git(root, 'branch', '--show-current') == 'main', 'Release from main')
+    check_tree_cleanliness(root)
 
 
 def _strip_kotlin_comments(text):
@@ -1213,7 +1276,7 @@ def audit_archive(z):
     """Audit public source archive and supported PK-prefixed nested ZIPs (including directory paths)."""
     forbidden = {
         'build', 'dist', 'target', '.gradle', '.gradle-home', '.android-home', '.cxx', '.git',
-        '.secrets', '.plugin-signing', '.m2', 'node_modules', 'work', 'Obsidian', '__pycache__',
+        '.secrets', '.plugin-signing', '.m2', 'node_modules', 'work', 'test-evidence', 'Obsidian', '__pycache__',
     }
     forbidden_lower = {item.lower() for item in forbidden}
     forbidden_suffixes = {'.jks', '.keystore', '.p12', '.pfx', '.key', '.pem', '.pyc', '.log'}

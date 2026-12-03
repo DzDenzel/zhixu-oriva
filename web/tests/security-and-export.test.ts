@@ -428,5 +428,25 @@ describe('static CSP, zero-innerHTML, and release secret-pattern invariants (B8)
       /https?:\/\//i,
     );
     expect(indexHtml).not.toContain('Web 数字站');
+
+    // Verify ink.css acts as a clean @import barrel over the 7 modular CSS stylesheets
+    const inkBarrel = fs.readFileSync(path.join(webRoot, 'src', 'styles', 'ink.css'), 'utf-8');
+    const expectedModules = [
+      'tokens.css',
+      'shell-layout.css',
+      'primitives.css',
+      'charts-dial.css',
+      'today-ledger.css',
+      'calendar-dialogs.css',
+      'plugins-touch.css',
+    ];
+    for (const moduleName of expectedModules) {
+      expect(inkBarrel).toContain(`@import './${moduleName}';`);
+      const moduleContent = fs.readFileSync(
+        path.join(webRoot, 'src', 'styles', moduleName),
+        'utf-8',
+      );
+      expect(moduleContent.trim().length).toBeGreaterThan(0);
+    }
   });
 });

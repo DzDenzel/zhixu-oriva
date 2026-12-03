@@ -1,0 +1,680 @@
+.plans-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.plans-toolbar .segmented {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+}
+
+.plans-search {
+  flex: 0 1 260px;
+  min-width: 180px;
+  width: auto;
+  max-width: 100%;
+}
+
+@media (max-width: 640px) {
+  .plans-toolbar .segmented,
+  .plans-search {
+    flex: 0 0 100%;
+    min-width: 0;
+  }
+
+  .plans-toolbar .segmented {
+    flex-wrap: wrap;
+  }
+}
+
+/* 列表行（P2：纸面行式列表） */
+.ledger-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ledger-item {
+  background: var(--ink-paper-raised);
+  border: 1px solid var(--ink-hairline);
+  border-radius: var(--ink-radius-lg);
+  padding: 14px 16px;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.ledger-item.is-paused {
+  background: var(--ink-surface-container);
+  opacity: 0.78;
+}
+
+.ledger-time {
+  min-width: 96px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ledger-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.ledger-title {
+  font-family: var(--font-serif);
+  font-size: 16px;
+  font-weight: 600;
+  margin: 0;
+  word-break: break-word;
+}
+
+.ledger-meta {
+  font-size: 12px;
+  color: var(--ink-text-soft);
+  margin-top: 4px;
+}
+
+/* ==========================================================================
+ * 今日总览 · 墨序去卡账页版式（P1 有内容才出现 · P2 纸面不画框 · P4/P5/P6）
+ * ========================================================================== */
+
+.today-page {
+  gap: 24px;
+}
+
+.today-masthead {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 16px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--ink-hairline);
+}
+
+.today-masthead-copy {
+  min-width: 0;
+}
+
+.today-greeting {
+  font-family: var(--font-serif);
+  font-weight: 600;
+  font-size: 32px;
+  line-height: 1.2;
+  letter-spacing: 0.6px;
+  margin: 2px 0 0;
+}
+
+.today-refresh-btn {
+  flex-shrink: 0;
+}
+
+.zhixing-strip {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--ink-paper-raised);
+  border-radius: var(--ink-radius-lg);
+  border: 1px solid var(--ink-hairline);
+}
+
+.zhixing-mark-svg {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.zhixing-brief-text {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ink-text);
+  line-height: 1.55;
+}
+
+.today-stage {
+  display: grid;
+  grid-template-columns: minmax(290px, 336px) minmax(0, 1fr);
+  gap: 36px;
+  align-items: start;
+}
+
+.today-dial-column {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+  padding-top: 4px;
+}
+
+.today-readings {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 18px 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--ink-hairline);
+  width: 100%;
+}
+
+.reading-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.reading-label {
+  font-size: 11px;
+  color: var(--ink-text-soft);
+}
+
+.reading-value {
+  font-size: 22px;
+  line-height: 1.2;
+}
+
+.reading-value.is-jade { color: var(--ink-jade); }
+.reading-value.is-vermilion { color: var(--ink-vermilion); }
+.reading-value.is-brass { color: var(--ink-brass); }
+.reading-value.is-crimson { color: var(--ink-crimson); }
+
+.today-ledger-column {
+  min-width: 0;
+}
+
+/* ★ 正在进行条（对齐 UI 规范 §4 NowStrip） */
+.now-strip {
+  background: var(--ink-vermilion-soft);
+  border-radius: var(--ink-radius-lg);
+  border-left: 3px solid var(--ink-vermilion);
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.now-strip-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.now-strip-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-vermilion);
+}
+
+.now-strip-time {
+  color: var(--ink-text-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.now-strip-main {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px 16px;
+}
+
+.now-strip-title {
+  font-family: var(--font-serif);
+  font-size: 20px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.now-strip-meta {
+  font-size: 12px;
+  color: var(--ink-text-soft);
+}
+
+.pulse-dot,
+.pulse-dot-inline {
+  border-radius: 50%;
+  background: var(--ink-vermilion);
+  display: inline-block;
+  flex-shrink: 0;
+  animation: ink-pulse 1.6s var(--ink-ease) infinite;
+}
+
+.pulse-dot {
+  width: 8px;
+  height: 8px;
+}
+
+.pulse-dot-inline {
+  width: 6px;
+  height: 6px;
+}
+
+/* 发丝线纸面账页列（P2：不画卡片外框） */
+.ledger-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ledger-section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--ink-hairline);
+}
+
+.ledger-section-title {
+  font-family: var(--font-serif);
+  font-size: 17px;
+  font-weight: 600;
+  margin: 0;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.ledger-section-count {
+  font-size: 13px;
+  color: var(--ink-text-soft);
+  font-weight: 500;
+}
+
+.text-link-btn {
+  background: transparent;
+  border: none;
+  padding: 4px 2px;
+  font-size: 13px;
+  color: var(--ink-text-soft);
+  cursor: pointer;
+  transition: color var(--ink-t-fast) var(--ink-ease);
+}
+
+.text-link-btn:hover {
+  color: var(--ink-vermilion);
+}
+
+.ledger-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.ledger-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 4px;
+  border-bottom: 1px solid var(--ink-hairline);
+  transition: background-color var(--ink-t-fast) var(--ink-ease);
+}
+
+.ledger-row.is-running {
+  background: var(--ink-vermilion-soft);
+  border-radius: var(--ink-radius-md);
+  border-bottom-color: transparent;
+  padding: 14px 12px;
+  margin: 4px -8px;
+}
+
+.ledger-row.is-ended {
+  opacity: 0.62;
+}
+
+.ledger-row-time {
+  min-width: 122px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.ledger-row-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.ledger-row-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ledger-row-title {
+  font-family: var(--font-serif);
+  font-size: 16px;
+  font-weight: 600;
+  margin: 0;
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.ledger-row-meta {
+  font-size: 12px;
+  color: var(--ink-text-soft);
+  margin-top: 2px;
+}
+
+.ledger-quiet-note {
+  color: var(--ink-text-soft);
+  margin: 14px 0 0;
+}
+
+.ledger-quiet-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 4px;
+}
+
+.ledger-quiet-empty p {
+  margin: 0;
+}
+
+a.today-row-link,
+a.today-row-link:hover,
+a.today-row-link:focus-visible,
+a.now-strip,
+a.now-strip:hover,
+a.now-strip:focus-visible {
+  color: inherit;
+  text-decoration: none;
+}
+
+.today-row-link:hover .ledger-row-title,
+a.now-strip:hover .now-strip-title {
+  text-decoration: underline;
+}
+
+/* ==========================================================================
+ * CHANGE-075 · 匠心精修：今日记录直出区 + Apple 提醒事项 / Things 3 风格无边框轻单
+ * 原则：不画框套框；层级靠留白、字重与一条翠色细线建立；动效克制且尊重 reduced-motion；
+ * 浅色「宣纸」与深色「夜墨」全部走 Token；零内联 style（strict CSP）。
+ * ========================================================================== */
+
+/* —— 今日页下层甲板：宽屏时「今日记录」与扩展轻单左右均衡，窄屏自然堆叠 —— */
+@media (min-width: 1200px) {
+  .today-page.stack-lg {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 40px;
+    row-gap: 24px;
+    align-items: start;
+  }
+
+  .today-page.stack-lg > * {
+    grid-column: 1 / -1;
+  }
+
+  /* 仅在其后确有扩展轻单时左右配对；没有活跃插件时今日记录独占整行 */
+  .today-page.stack-lg > .today-journal-section:has(+ .today-plugins-column:not(:empty)) {
+    grid-column: 1;
+  }
+
+  .today-page.stack-lg > .today-plugins-column {
+    grid-column: 2;
+  }
+
+  .today-page.stack-lg > .today-plugins-column:empty {
+    display: none;
+  }
+}
+
+/* —— 今日记录 —— */
+.today-journal-section {
+  gap: 12px;
+}
+
+.today-journal-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.today-journal-toggle {
+  font-weight: 600;
+  color: var(--ink-jade);
+  border-radius: 999px;
+  padding: 4px 10px;
+  margin-right: -10px;
+  transition: color var(--ink-t-fast) var(--ink-ease), background-color var(--ink-t-fast) var(--ink-ease);
+}
+
+.today-journal-toggle:hover {
+  color: var(--ink-jade);
+  background: var(--ink-jade-soft);
+}
+
+.today-journal-toggle:focus-visible,
+.today-mood-pill:focus-visible,
+.plugin-row-action:focus-visible,
+.plugin-row-delete:focus-visible {
+  outline: 2px solid var(--ink-jade);
+  outline-offset: 2px;
+}
+
+.today-journal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-top: 6px;
+}
+
+/* 左侧翠色细线用伪元素绘制：圆头、上下内收，随多行随记自然贯穿整段 */
+.today-journal-note {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: none;
+  border-radius: var(--ink-radius-sm);
+  padding: 6px 8px 6px 16px;
+  margin-right: -8px;
+  cursor: pointer;
+  transition: background-color var(--ink-t-fast) var(--ink-ease);
+}
+
+.today-journal-note:hover {
+  background: var(--ink-surface-container);
+}
+
+.today-journal-note:focus-visible {
+  outline: 2px solid var(--ink-jade);
+  outline-offset: 2px;
+}
+
+.today-journal-note::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--ink-jade);
+  transform-origin: top center;
+}
+
+.today-journal-note.is-fresh {
+  animation: ink-note-in var(--ink-t-mid) var(--ink-ease) both;
+}
+
+.today-journal-note.is-fresh::before {
+  animation: ink-note-bar 420ms var(--ink-ease) both;
+}
+
+.today-journal-mood {
+  align-self: flex-start;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  color: var(--ink-jade);
+}
+
+.today-journal-content {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.75;
+  color: var(--ink-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 一块柔和纸面即可，不再在里面叠下划线框；聚焦时整块轻轻亮起 */
+.today-journal-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px 12px;
+  border-radius: var(--ink-radius-lg);
+  background: var(--ink-surface-container);
+  box-shadow: inset 0 0 0 1px transparent;
+  transition: background-color var(--ink-t-mid) var(--ink-ease), box-shadow var(--ink-t-mid) var(--ink-ease);
+}
+
+.today-journal-composer.is-append {
+  margin-top: 4px;
+  animation: ink-note-in var(--ink-t-mid) var(--ink-ease) both;
+}
+
+.today-journal-composer:focus-within {
+  background: var(--ink-paper-raised);
+  box-shadow: inset 0 0 0 1px var(--ink-hairline), var(--ink-shadow-sm);
+}
+
+.today-mood-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.today-mood-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  border: 1px solid var(--ink-hairline);
+  background: transparent;
+  color: var(--ink-text-soft);
+  border-radius: 999px;
+  padding: 4px 13px;
+  font-size: 12.5px;
+  line-height: 1.2;
+  cursor: pointer;
+  transition:
+    background-color var(--ink-t-fast) var(--ink-ease),
+    color var(--ink-t-fast) var(--ink-ease),
+    border-color var(--ink-t-fast) var(--ink-ease),
+    transform var(--ink-t-fast) var(--ink-ease);
+}
+
+.today-mood-pill:hover:not(:disabled) {
+  color: var(--ink-text);
+  border-color: var(--ink-text-faint);
+}
+
+.today-mood-pill:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.today-mood-pill.is-selected,
+.today-mood-pill.is-selected:hover:not(:disabled) {
+  background: var(--ink-jade-soft);
+  color: var(--ink-jade);
+  border-color: var(--ink-jade);
+  font-weight: 600;
+}
+
+.today-mood-pill:disabled {
+  cursor: progress;
+}
+
+.today-journal-textarea {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 3.6em;
+  max-height: 16em;
+  border: none;
+  background: transparent;
+  color: var(--ink-text);
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 1.65;
+  padding: 2px 0;
+  resize: vertical;
+  outline: none;
+  field-sizing: content;
+}
+
+.today-journal-textarea::placeholder {
+  color: var(--ink-text-faint);
+}
+
+.today-journal-composer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.today-journal-hint {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--ink-text-faint);
+  opacity: 0;
+  transition: opacity var(--ink-t-mid) var(--ink-ease);
+}
+
+.today-journal-composer:focus-within .today-journal-hint {
+  opacity: 1;
+}
+
+.today-journal-save-btn {
+  flex-shrink: 0;
+  margin-left: auto;
+  min-height: 32px;
+  padding-inline: 16px;
+  border-radius: 999px;
+}
+
+.today-journal-feedback {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: 12.5px;
+  animation: ink-note-in var(--ink-t-mid) var(--ink-ease) both;
+}
+
+.today-journal-feedback::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.today-journal-feedback.is-ok {
+  color: var(--ink-jade);
+}
+
+.today-journal-feedback.is-error {
+  color: var(--ink-crimson);
+}
