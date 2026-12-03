@@ -5,6 +5,7 @@ import com.oriva.app.api.ConnectionConfig
 import com.oriva.app.record.entity.UserPluginEntity
 import com.oriva.plugin.BoundPluginContribution
 import com.oriva.plugin.PluginArtifactIdentity
+import com.oriva.plugin.PluginCapability
 import com.oriva.plugin.PluginCatalogClient
 import com.oriva.plugin.PluginCatalogEntry
 import com.oriva.plugin.PluginContribution
@@ -623,8 +624,10 @@ class PluginSyncBridgeTest {
             healthy = true,
             signerSha256 = officialSigner,
             sha256 = oldSha,
+            requiredCapabilities = setOf(PluginCapability.STORAGE, PluginCapability.QUERY_TODAY),
         )
         var catalogSha = oldSha
+        var catalogCaps = setOf(PluginCapability.STORAGE, PluginCapability.QUERY_TODAY)
         val installCalls = mutableListOf<String>()
 
         val sameDigestFailures = PluginSyncBridge.reconcileWithHandlers(
@@ -637,14 +640,35 @@ class PluginSyncBridgeTest {
                 PluginInstallResult.Installed(candidate.entry.manifest, File("dummy.pljs"), 1024L, candidate.entry.sha256, officialSigner)
             },
             resolveCandidates = {
-                val manifest = PluginManifest("quick-notes", "每日轻单", "0.1.0", 3, "entryPoint", "official", PluginSourceType.OFFICIAL)
+                val manifest = PluginManifest("quick-notes", "每日轻单", "0.1.0", 3, "entryPoint", "official", PluginSourceType.OFFICIAL, requiredCapabilities = catalogCaps)
                 listOf(ResolvedPluginCatalogCandidate(PluginCatalogEntry(manifest, "https://example.org/quick-notes.pljs", catalogSha)))
             },
         )
         assertTrue(sameDigestFailures.isEmpty())
         assertTrue(installCalls.isEmpty())
 
+        // Expanded capabilities must be rejected during silent same-version SHA-256 refresh (P1 guard).
+        catalogSha = "C".repeat(64)
+        catalogCaps = setOf(PluginCapability.STORAGE, PluginCapability.QUERY_TODAY, PluginCapability.QUERY_PLAN)
+        val escalatedFailures = PluginSyncBridge.reconcileWithHandlers(
+            remotePlugins = listOf(remote),
+            installedState = { installed },
+            onApply = { },
+            onUninstall = { error("Unexpected uninstall") },
+            onInstall = { candidate, _, _ ->
+                installCalls += candidate.entry.sha256
+                PluginInstallResult.Installed(candidate.entry.manifest, File("dummy.pljs"), 1024L, candidate.entry.sha256, officialSigner)
+            },
+            resolveCandidates = {
+                val manifest = PluginManifest("quick-notes", "每日轻单", "0.1.0", 3, "entryPoint", "official", PluginSourceType.OFFICIAL, requiredCapabilities = catalogCaps)
+                listOf(ResolvedPluginCatalogCandidate(PluginCatalogEntry(manifest, "https://example.org/quick-notes.pljs", catalogSha)))
+            },
+        )
+        assertTrue(escalatedFailures.isEmpty())
+        assertTrue(installCalls.isEmpty())
+
         catalogSha = newSha
+        catalogCaps = setOf(PluginCapability.STORAGE, PluginCapability.QUERY_TODAY)
         val updatedFailures = PluginSyncBridge.reconcileWithHandlers(
             remotePlugins = listOf(remote),
             installedState = { installed },
@@ -656,7 +680,7 @@ class PluginSyncBridgeTest {
                 PluginInstallResult.Installed(candidate.entry.manifest, File("dummy.pljs"), 1024L, candidate.entry.sha256, officialSigner)
             },
             resolveCandidates = {
-                val manifest = PluginManifest("quick-notes", "每日轻单", "0.1.0", 3, "entryPoint", "official", PluginSourceType.OFFICIAL)
+                val manifest = PluginManifest("quick-notes", "每日轻单", "0.1.0", 3, "entryPoint", "official", PluginSourceType.OFFICIAL, requiredCapabilities = catalogCaps)
                 listOf(ResolvedPluginCatalogCandidate(PluginCatalogEntry(manifest, "https://example.org/quick-notes.pljs", catalogSha)))
             },
         )

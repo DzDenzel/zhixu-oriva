@@ -93,6 +93,27 @@ function PluginContributionSlot({ plugin, slot, planId }: { plugin: ActivePlugin
 
 type Invoke = (event: Partial<PluginEvent> & { actionId: string }, form?: boolean) => Promise<boolean>;
 
+function ChecklistAddRow({ placeholder, disabled, onAdd }: {
+  placeholder: string; disabled: boolean; onAdd: (text: string) => Promise<boolean>;
+}) {
+  const [value, setValue] = useState('');
+  async function submit() {
+    const text = value.trim();
+    if (text && !disabled && await onAdd(text)) setValue(current => current === value ? '' : current);
+  }
+  return <div class="plugin-inline-add">
+    <span class="ink-check-circle is-add" aria-hidden="true" />
+    <input class="plugin-inline-add-input" value={value} aria-label={placeholder} placeholder={placeholder} maxLength={200}
+      onInput={event => setValue(event.currentTarget.value)} onKeyDown={event => {
+        if (event.key !== 'Enter' || event.isComposing) return;
+        event.preventDefault();
+        void submit();
+      }} />
+    <button type="button" class={`btn btn-sm btn-primary plugin-inline-add-btn${value.trim() ? ' is-ready' : ''}`}
+      disabled={disabled || !value.trim()} onClick={() => void submit()}>添加</button>
+  </div>;
+}
+
 function Capture({ label, placeholder, action, disabled, command }: {
   label: string; placeholder?: string; action: (text: string) => Promise<boolean>; disabled: boolean; command?: string;
 }) {
@@ -128,7 +149,7 @@ function Widget({ view, disabled, invoke, config, configJson }: {
     case 'Badge': return <div>{tag(view.text, view.tone)}</div>;
     case 'ActionRow': return <div><button type="button" class="btn btn-sm" disabled={disabled}
       onClick={() => void run(view.actionId)}>{view.label}</button></div>;
-    case 'AssistantTool': return <section class="paper-card stack-sm">
+    case 'AssistantTool': return <section class="plugin-tool stack-sm">
       <h3 class="section-title">{view.label}</h3>
       {view.description && <p class="muted">{view.description}</p>}
       <Capture label="运行工具" placeholder={view.hints[0]} command={view.hints[0] ?? view.label} disabled={disabled}
@@ -144,18 +165,19 @@ function Widget({ view, disabled, invoke, config, configJson }: {
       {view.items.length > 0 ? <ul class="plugin-items">
         {view.items.map(item => <li class={`plugin-check-row${item.checked ? ' is-done' : ''}`} key={item.id}>
           <label class="plugin-check-label">
-            <input type="checkbox" class="ink-check-circle" checked={item.checked} disabled={disabled}
+            <input type="checkbox" class="ink-check-input" checked={item.checked} disabled={disabled}
               onChange={event => {
                 const next = event.currentTarget.checked;
                 event.currentTarget.checked = item.checked;
                 void run(view.toggleEvent, String(next), item.id);
               }} />
+            <span class="ink-check-circle" aria-hidden="true" />
             <span class="plugin-check-text">{item.text}</span>
           </label>
           {(item.actionLabel && view.itemActionEvent || view.deleteEvent) && (
             <div class="plugin-row-actions">
               {item.actionLabel && view.itemActionEvent && (
-                <button type="button" class="text-link-btn" disabled={disabled}
+                <button type="button" class="plugin-row-action" disabled={disabled}
                   onClick={() => void run(view.itemActionEvent, item.actionPayload, item.id, item.actionPayload)}>
                   {item.actionLabel}
                 </button>
@@ -163,7 +185,7 @@ function Widget({ view, disabled, invoke, config, configJson }: {
               {view.deleteEvent && (
                 <button type="button" class="plugin-row-delete" disabled={disabled} aria-label={`删除 ${item.text}`}
                   onClick={() => void run(view.deleteEvent, undefined, item.id)}>
-                  ×
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
                 </button>
               )}
             </div>
@@ -172,10 +194,8 @@ function Widget({ view, disabled, invoke, config, configJson }: {
       </ul> : !view.allowAdd && (
         <p class="muted plugin-empty-hint">暂无条目，可在「扩展」中添加</p>
       )}
-      {view.allowAdd && view.addEvent && <div class="plugin-inline-add">
-        <Capture label="添加" placeholder="新增事项" disabled={disabled}
-          action={value => run(view.addEvent, value)} />
-      </div>}
+      {view.allowAdd && view.addEvent && <ChecklistAddRow placeholder="新增事项" disabled={disabled}
+        onAdd={value => run(view.addEvent, value)} />}
     </section>;
     case 'NoteCards': return <section class="ledger-section">
       {view.title && <div class="ledger-section-head"><h3 class="ledger-section-title">{view.title}</h3></div>}

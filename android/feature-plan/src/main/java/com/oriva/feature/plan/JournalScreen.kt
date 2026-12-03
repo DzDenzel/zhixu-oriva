@@ -15,10 +15,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -1012,19 +1014,20 @@ private val TODAY_QUICK_MOODS = listOf("平静", "专注", "愉悦", "充实")
 @Composable
 internal fun TodayJournalNoteSection(
     journals: List<JournalSnapshotEntity>,
+    activeScope: String,
     selectedDate: String,
     todayKey: String,
     saving: Boolean,
-    onSaveQuickEntry: (mood: String?, content: String) -> Unit,
+    onSaveQuickEntry: (mood: String?, content: String, onSuccess: () -> Unit) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val dayEntries = remember(journals, selectedDate) {
-        journals.filter { it.status == 1 && it.entryDate == selectedDate }
+    val dayEntries = remember(journals, selectedDate, activeScope) {
+        journals.filter { it.status == 1 && it.entryDate == selectedDate && (activeScope.isEmpty() || it.scope == activeScope) }
             .sortedByDescending { it.id }
     }
-    var composerExpanded by rememberSaveable(selectedDate) { mutableStateOf(false) }
-    var draftText by rememberSaveable(selectedDate) { mutableStateOf("") }
-    var selectedMood by rememberSaveable(selectedDate) { mutableStateOf("平静") }
+    var composerExpanded by rememberSaveable(activeScope, selectedDate) { mutableStateOf(false) }
+    var draftText by rememberSaveable(activeScope, selectedDate) { mutableStateOf("") }
+    var selectedMood by rememberSaveable(activeScope, selectedDate) { mutableStateOf("平静") }
     val showComposer = dayEntries.isEmpty() || composerExpanded
     val heading = if (selectedDate == todayKey) "今日记录" else "${selectedDate.takeLast(5).replace('-', '.')} 记录"
 
@@ -1056,22 +1059,22 @@ internal fun TodayJournalNoteSection(
         Box(Modifier.fillMaxWidth().height(0.5.dp).background(InkTone.hairline))
 
         if (dayEntries.isNotEmpty()) {
-            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 dayEntries.forEach { entry ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .height(androidx.compose.foundation.layout.IntrinsicSize.Min)
                             .padding(vertical = 2.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Box(
                             modifier = Modifier
                                 .width(2.5.dp)
-                                .heightIn(min = 24.dp)
+                                .fillMaxHeight()
+                                .padding(vertical = 3.dp)
                                 .clip(RoundedCornerShape(2.dp))
-                                .background(InkTone.jade)
-                                .align(Alignment.Top)
-                                .padding(vertical = 10.dp),
+                                .background(InkTone.jade),
                         )
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             entry.mood?.takeIf { it.isNotBlank() }?.let { mood ->
@@ -1154,9 +1157,10 @@ internal fun TodayJournalNoteSection(
                             .clickable(enabled = canSave, role = Role.Button) {
                                 val text = draftText.trim()
                                 if (text.isNotEmpty()) {
-                                    draftText = ""
-                                    composerExpanded = false
-                                    onSaveQuickEntry(selectedMood, text)
+                                    onSaveQuickEntry(selectedMood, text) {
+                                        draftText = ""
+                                        composerExpanded = false
+                                    }
                                 }
                             }
                             .semantics { role = Role.Button; contentDescription = "保存今日记录" },

@@ -2335,49 +2335,157 @@ a.now-strip:hover .now-strip-title {
   }
 }
 
+
 /* ==========================================================================
- * CHANGE-075：今日记录直出区与 Apple 提醒事项风格无边框轻单样式
+ * CHANGE-075 · 匠心精修：今日记录直出区 + Apple 提醒事项 / Things 3 风格无边框轻单
+ * 原则：不画框套框；层级靠留白、字重与一条翠色细线建立；动效克制且尊重 reduced-motion；
+ * 浅色「宣纸」与深色「夜墨」全部走 Token；零内联 style（strict CSP）。
  * ========================================================================== */
+
+/* —— 今日页下层甲板：宽屏时「今日记录」与扩展轻单左右均衡，窄屏自然堆叠 —— */
+@media (min-width: 1200px) {
+  .today-page.stack-lg {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 40px;
+    row-gap: 24px;
+    align-items: start;
+  }
+
+  .today-page.stack-lg > * {
+    grid-column: 1 / -1;
+  }
+
+  /* 仅在其后确有扩展轻单时才让出右栏；没有插件时今日记录独占整行 */
+  .today-page.stack-lg > .today-journal-section:not(:last-child) {
+    grid-column: 1;
+  }
+
+  .today-page.stack-lg > .today-journal-section ~ .plugin-slot {
+    grid-column: 2;
+  }
+}
+
+/* —— 今日记录 —— */
 .today-journal-section {
-  gap: 10px;
+  gap: 12px;
+}
+
+.today-journal-toggle {
+  font-weight: 600;
+  color: var(--ink-jade);
+  border-radius: 999px;
+  padding: 4px 10px;
+  margin-right: -10px;
+  transition: color var(--ink-t-fast) var(--ink-ease), background-color var(--ink-t-fast) var(--ink-ease);
+}
+
+.today-journal-toggle:hover {
+  color: var(--ink-jade);
+  background: var(--ink-jade-soft);
+}
+
+.today-journal-toggle:focus-visible,
+.today-mood-pill:focus-visible,
+.plugin-row-action:focus-visible,
+.plugin-row-delete:focus-visible {
+  outline: 2px solid var(--ink-jade);
+  outline-offset: 2px;
 }
 
 .today-journal-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 16px;
+  padding-top: 6px;
 }
 
+/* 左侧翠色细线用伪元素绘制：圆头、上下内收，随多行随记自然贯穿整段 */
 .today-journal-note {
-  border-left: 3px solid var(--ink-jade);
-  padding: 6px 0 6px 14px;
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 4px;
+  padding: 2px 0 2px 16px;
+}
+
+.today-journal-note::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 3px;
+  bottom: 3px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--ink-jade);
+  transform-origin: top center;
+}
+
+.today-journal-note.is-fresh {
+  animation: ink-note-in var(--ink-t-mid) var(--ink-ease) both;
+}
+
+.today-journal-note.is-fresh::before {
+  animation: ink-note-bar 420ms var(--ink-ease) both;
+}
+
+@keyframes ink-note-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ink-note-bar {
+  from {
+    transform: scaleY(0);
+  }
+  to {
+    transform: scaleY(1);
+  }
 }
 
 .today-journal-mood {
+  align-self: flex-start;
   font-size: 12px;
   font-weight: 600;
+  letter-spacing: 0.4px;
   color: var(--ink-jade);
 }
 
 .today-journal-content {
   margin: 0;
-  font-size: 14px;
-  line-height: 1.65;
+  font-size: 15px;
+  line-height: 1.75;
   color: var(--ink-text);
   white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
+/* 一块柔和纸面即可，不再在里面叠下划线框；聚焦时整块轻轻亮起 */
 .today-journal-composer {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px 14px;
-  border-radius: var(--ink-radius-md);
+  padding: 14px 16px 12px;
+  border-radius: var(--ink-radius-lg);
   background: var(--ink-surface-container);
+  box-shadow: inset 0 0 0 1px transparent;
+  transition: background-color var(--ink-t-mid) var(--ink-ease), box-shadow var(--ink-t-mid) var(--ink-ease);
+}
+
+.today-journal-composer.is-append {
+  margin-top: 4px;
+  animation: ink-note-in var(--ink-t-mid) var(--ink-ease) both;
+}
+
+.today-journal-composer:focus-within {
+  background: var(--ink-paper-raised);
+  box-shadow: inset 0 0 0 1px var(--ink-hairline), var(--ink-shadow-sm);
 }
 
 .today-mood-pills {
@@ -2387,151 +2495,308 @@ a.now-strip:hover .now-strip-title {
 }
 
 .today-mood-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
   border: 1px solid var(--ink-hairline);
   background: transparent;
   color: var(--ink-text-soft);
   border-radius: 999px;
-  padding: 3px 11px;
-  font-size: 12px;
+  padding: 4px 13px;
+  font-size: 12.5px;
+  line-height: 1.2;
   cursor: pointer;
-  transition: background-color var(--ink-t-fast) var(--ink-ease), color var(--ink-t-fast) var(--ink-ease), border-color var(--ink-t-fast) var(--ink-ease);
+  transition:
+    background-color var(--ink-t-fast) var(--ink-ease),
+    color var(--ink-t-fast) var(--ink-ease),
+    border-color var(--ink-t-fast) var(--ink-ease),
+    transform var(--ink-t-fast) var(--ink-ease);
 }
 
-.today-mood-pill.is-selected {
+.today-mood-pill:hover:not(:disabled) {
+  color: var(--ink-text);
+  border-color: var(--ink-text-faint);
+}
+
+.today-mood-pill:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.today-mood-pill.is-selected,
+.today-mood-pill.is-selected:hover:not(:disabled) {
   background: var(--ink-jade-soft);
   color: var(--ink-jade);
   border-color: var(--ink-jade);
   font-weight: 600;
 }
 
-.today-journal-input-row {
-  display: flex;
-  align-items: flex-end;
-  gap: 10px;
+.today-mood-pill:disabled {
+  cursor: progress;
 }
 
 .today-journal-textarea {
-  flex: 1 1 auto;
+  display: block;
+  width: 100%;
   min-width: 0;
+  min-height: 3.6em;
+  max-height: 16em;
   border: none;
-  border-bottom: 1px solid var(--ink-hairline);
   background: transparent;
   color: var(--ink-text);
   font-family: inherit;
-  font-size: 14px;
-  line-height: 1.55;
-  padding: 6px 2px;
+  font-size: 15px;
+  line-height: 1.65;
+  padding: 2px 0;
   resize: vertical;
   outline: none;
+  field-sizing: content;
 }
 
-.today-journal-textarea:focus {
-  border-bottom-color: var(--ink-jade);
+.today-journal-textarea::placeholder {
+  color: var(--ink-text-faint);
 }
 
-.today-journal-save-btn {
-  flex-shrink: 0;
-}
-
-.today-journal-feedback {
-  margin: 0;
-  font-size: 12px;
-  color: var(--ink-text-soft);
-}
-
-.plugin-checklist {
-  gap: 2px;
-}
-
-.plugin-check-row {
+.today-journal-composer-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 42px;
-  padding: 8px 2px;
-  border-bottom: 1px solid var(--ink-hairline);
-  overflow-wrap: anywhere;
 }
 
-.plugin-check-row:last-child {
-  border-bottom: none;
+.today-journal-hint {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--ink-text-faint);
+  opacity: 0;
+  transition: opacity var(--ink-t-mid) var(--ink-ease);
+}
+
+.today-journal-composer:focus-within .today-journal-hint {
+  opacity: 1;
+}
+
+.today-journal-save-btn {
+  flex-shrink: 0;
+  margin-left: auto;
+  min-height: 32px;
+  padding-inline: 16px;
+  border-radius: 999px;
+}
+
+.today-journal-feedback {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: 12.5px;
+  animation: ink-note-in var(--ink-t-mid) var(--ink-ease) both;
+}
+
+.today-journal-feedback::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.today-journal-feedback.is-ok {
+  color: var(--ink-jade);
+}
+
+.today-journal-feedback.is-error {
+  color: var(--ink-crimson);
+}
+
+/* —— 插件插槽：多个分区之间留足呼吸 —— */
+.plugin-slot > .ledger-section + *,
+.plugin-slot > * + .ledger-section {
+  margin-top: 20px;
+}
+
+/* —— Apple 提醒事项式轻单 —— */
+.plugin-checklist {
+  gap: 0;
+}
+
+.plugin-checklist > .ledger-section-head {
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 4px;
+}
+
+.plugin-check-row {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 8px;
+  row-gap: 2px;
+  min-height: 44px;
+  padding: 6px 8px;
+  margin-inline: -8px;
+  border-radius: var(--ink-radius-sm);
+  transition: background-color var(--ink-t-fast) var(--ink-ease);
+}
+
+/* 缩进分隔线：从文字起点画起，与 iOS 提醒事项一致 */
+.plugin-check-row + .plugin-check-row::before,
+.plugin-items + .plugin-inline-add::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 40px;
+  right: 8px;
+  height: 1px;
+  background: var(--ink-hairline);
+  pointer-events: none;
 }
 
 .plugin-check-label {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 12px;
-  flex: 1 1 auto;
+  flex: 1 1 12em;
   min-width: 0;
+  padding: 3px 0;
   cursor: pointer;
+}
+
+/* 原生复选框保持可聚焦、可读屏，视觉交给 .ink-check-circle */
+.ink-check-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .ink-check-circle {
-  appearance: none;
-  -webkit-appearance: none;
+  position: relative;
+  flex: 0 0 20px;
   width: 20px;
   height: 20px;
-  min-width: 20px;
-  border-radius: 999px;
-  border: 1.5px solid var(--ink-text-soft);
+  margin-top: 1.5px;
+  border-radius: 50%;
+  border: 1.5px solid var(--ink-text-faint);
   background: transparent;
-  cursor: pointer;
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  margin: 0;
-  transition: background-color var(--ink-t-fast) var(--ink-ease), border-color var(--ink-t-fast) var(--ink-ease), transform var(--ink-t-fast) var(--ink-ease);
+  transition:
+    background-color 180ms var(--ink-ease),
+    border-color 180ms var(--ink-ease),
+    transform 180ms var(--ink-ease);
 }
 
-.ink-check-circle:hover:not(:disabled) {
-  border-color: var(--ink-jade);
+/* 对勾：L 形描边旋转 45°，视觉重心上提 12% 才真正居中于圆内 */
+.ink-check-input + .ink-check-circle::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 6px;
+  height: 10px;
+  border: solid var(--ink-paper-raised);
+  border-width: 0 2px 2px 0;
+  border-radius: 0 0 1px 0;
+  opacity: 0;
+  transform: translate(-50%, -62%) rotate(45deg) scale(0.4);
+  transition:
+    transform 280ms cubic-bezier(0.34, 1.56, 0.64, 1),
+    opacity 140ms var(--ink-ease),
+    border-color 140ms var(--ink-ease);
 }
 
-.ink-check-circle:checked {
+.ink-check-input:checked + .ink-check-circle {
   background: var(--ink-jade);
   border-color: var(--ink-jade);
 }
 
-.ink-check-circle:checked::after {
-  content: '';
-  width: 5px;
-  height: 9px;
-  border: solid var(--ink-paper-raised);
-  border-width: 0 2px 2px 0;
-  transform: rotate(45deg) translate(-1px, -1px);
+.ink-check-input:checked + .ink-check-circle::after {
+  opacity: 1;
+  transform: translate(-50%, -62%) rotate(45deg) scale(1);
+}
+
+.ink-check-input:focus-visible + .ink-check-circle {
+  outline: 2px solid var(--ink-jade);
+  outline-offset: 2px;
+}
+
+.plugin-check-label:active .ink-check-input:not(:disabled) + .ink-check-circle {
+  transform: scale(0.88);
+}
+
+.ink-check-input:disabled + .ink-check-circle,
+.ink-check-input:disabled ~ .plugin-check-text {
+  cursor: progress;
 }
 
 .plugin-check-text {
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: 15px;
-  line-height: 1.45;
+  line-height: 1.5;
   color: var(--ink-text);
-  transition: color var(--ink-t-fast) var(--ink-ease), opacity var(--ink-t-fast) var(--ink-ease);
+  overflow-wrap: anywhere;
+  text-decoration-line: line-through;
+  text-decoration-thickness: 1px;
+  text-decoration-color: transparent;
+  transition: color 220ms var(--ink-ease), text-decoration-color 220ms var(--ink-ease);
 }
 
 .plugin-check-row.is-done .plugin-check-text {
-  color: var(--ink-text-soft);
-  opacity: 0.56;
-  text-decoration: line-through;
+  color: var(--ink-text-faint);
+  text-decoration-color: currentColor;
 }
 
 .plugin-row-actions {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 2px;
   flex-shrink: 0;
+  margin-left: auto;
+  transition: opacity var(--ink-t-fast) var(--ink-ease);
+}
+
+.plugin-row-action {
+  border: none;
+  background: transparent;
+  color: var(--ink-jade);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  padding: 6px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--ink-t-fast) var(--ink-ease), color var(--ink-t-fast) var(--ink-ease);
+}
+
+.plugin-row-action:hover:not(:disabled) {
+  background: var(--ink-jade-soft);
 }
 
 .plugin-row-delete {
-  background: transparent;
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
   border: none;
-  color: var(--ink-text-soft);
-  font-size: 16px;
-  line-height: 1;
-  padding: 4px 6px;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-text-faint);
   cursor: pointer;
-  border-radius: 6px;
+  transition: background-color var(--ink-t-fast) var(--ink-ease), color var(--ink-t-fast) var(--ink-ease);
+}
+
+.plugin-row-delete svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
 }
 
 .plugin-row-delete:hover:not(:disabled) {
@@ -2539,25 +2804,182 @@ a.now-strip:hover .now-strip-title {
   background: var(--ink-vermilion-soft);
 }
 
+.plugin-row-action:disabled,
+.plugin-row-delete:disabled {
+  cursor: progress;
+}
+
+@media (hover: hover) {
+  .plugin-check-row:hover {
+    background: var(--ink-paper-sunk);
+  }
+
+  .plugin-check-label:hover .ink-check-input:not(:checked):not(:disabled) + .ink-check-circle {
+    border-color: var(--ink-jade);
+  }
+
+  /* 悬停时浮现一枚淡淡的预告对勾 */
+  .plugin-check-label:hover .ink-check-input:not(:checked):not(:disabled) + .ink-check-circle::after {
+    opacity: 0.4;
+    border-color: var(--ink-jade);
+    transform: translate(-50%, -62%) rotate(45deg) scale(0.82);
+  }
+
+  /* Things 3 式克制：次要操作平时半隐，指向或键盘聚焦该行时才完全浮现 */
+  .plugin-check-row .plugin-row-actions {
+    opacity: 0.45;
+  }
+
+  .plugin-check-row:hover .plugin-row-actions,
+  .plugin-check-row:focus-within .plugin-row-actions {
+    opacity: 1;
+  }
+}
+
 .plugin-empty-hint {
-  margin: 6px 0 0;
+  margin: 12px 0 2px;
   font-size: 13px;
+  color: var(--ink-text-faint);
 }
 
+/* 内联新增行：与轻单同一节奏的「+」圆位 + 无框输入，写下内容才亮起添加按钮 */
 .plugin-inline-add {
-  padding-top: 8px;
-  border-top: 1px solid var(--ink-hairline);
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 6px 8px;
+  margin: 2px -8px 0;
+  border-radius: var(--ink-radius-sm);
+  transition: background-color var(--ink-t-fast) var(--ink-ease);
 }
 
-.plugin-inline-add .input {
+.plugin-inline-add:focus-within {
+  background: var(--ink-paper-sunk);
+}
+
+.ink-check-circle.is-add {
+  margin-top: 0;
+  border-style: dashed;
+  color: var(--ink-text-faint);
+}
+
+.ink-check-circle.is-add::before,
+.ink-check-circle.is-add::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  border-radius: 1px;
+  background: currentColor;
+  transform: translate(-50%, -50%);
+}
+
+.ink-check-circle.is-add::before {
+  width: 8px;
+  height: 1.5px;
+}
+
+.ink-check-circle.is-add::after {
+  width: 1.5px;
+  height: 8px;
+}
+
+.plugin-inline-add:focus-within .ink-check-circle.is-add {
+  border-style: solid;
+  border-color: var(--ink-jade);
+  color: var(--ink-jade);
+}
+
+.plugin-inline-add-input {
+  flex: 1 1 auto;
+  min-width: 0;
   border: none;
-  border-bottom: 1px solid var(--ink-hairline);
-  border-radius: 0;
   background: transparent;
-  padding-inline: 2px;
+  color: var(--ink-text);
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 1.5;
+  padding: 4px 0;
+  outline: none;
 }
 
-.plugin-inline-add .input:focus {
-  border-bottom-color: var(--ink-jade);
-  box-shadow: none;
+.plugin-inline-add-input::placeholder {
+  color: var(--ink-text-faint);
+}
+
+.plugin-inline-add-btn {
+  flex-shrink: 0;
+  border-radius: 999px;
+  padding-inline: 14px;
+  opacity: 0;
+  transform: scale(0.92);
+  pointer-events: none;
+  transition: opacity var(--ink-t-fast) var(--ink-ease), transform var(--ink-t-fast) var(--ink-ease);
+}
+
+.plugin-inline-add-btn.is-ready {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+
+/* 助理工具：外层 details 已是唯一纸面，内部不再套卡片 */
+.plugin-tool {
+  padding-top: 4px;
+}
+
+.plugin-tool .section-title {
+  margin: 0;
+}
+
+/* —— 扩展页：阅读宽度收束，像一本安静的清单册 —— */
+.extension-page {
+  max-width: 820px;
+}
+
+.extension-page .page-header {
+  margin-bottom: 4px;
+}
+
+/* —— 触屏：热区放大到 ≥ 40px，去掉依赖悬停的半隐 —— */
+@media (hover: none), (pointer: coarse) {
+  .today-mood-pill {
+    min-height: 36px;
+    padding: 6px 15px;
+  }
+
+  .today-journal-save-btn {
+    min-height: 40px;
+  }
+
+  .today-journal-hint {
+    display: none;
+  }
+
+  .plugin-check-row,
+  .plugin-inline-add {
+    min-height: 48px;
+  }
+
+  .plugin-row-delete {
+    width: 40px;
+    height: 40px;
+  }
+
+  .plugin-row-action {
+    padding: 9px 12px;
+  }
+}
+
+@media (max-width: 520px) {
+  .today-journal-composer {
+    padding: 12px 14px 10px;
+  }
+
+  .today-journal-content,
+  .plugin-check-text {
+    font-size: 14.5px;
+  }
 }

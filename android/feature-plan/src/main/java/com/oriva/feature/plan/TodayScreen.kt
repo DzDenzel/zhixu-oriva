@@ -332,6 +332,7 @@ fun TodayScreen(
                         grantedCapabilities = grantedCapabilities,
                         pluginActionsEnabled = !pluginBusy,
                         savingQuickJournal = savingQuickJournal,
+                        activeScope = currentLocalKey.scope,
                     ),
                     actions = TodayOverviewActions(
                         onWeatherInfo = { showWeatherInfo = true },
@@ -363,7 +364,7 @@ fun TodayScreen(
                             showScheduleEditor = true
                         },
                         onAsk = onAsk,
-                        onSaveJournalNote = { mood, content ->
+                        onSaveJournalNote = { mood, content, onSaved ->
                             if (!savingQuickJournal) {
                                 val targetDate = selectedKey
                                 val targetScope = currentLocalKey.scope
@@ -385,6 +386,7 @@ fun TodayScreen(
                                         }
                                         syncClient.localChangesCommitted()
                                         localHolder.refresh(currentLocalKey)
+                                        onSaved()
                                         scope.launch { syncClient.syncMutationNow() }
                                         snackbar.showSnackbar("已记下今日记录")
                                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -512,6 +514,7 @@ private data class TodayOverviewModel(
     val grantedCapabilities: Set<PluginCapability> = emptySet(),
     val pluginActionsEnabled: Boolean = true,
     val savingQuickJournal: Boolean = false,
+    val activeScope: String = "",
 )
 
 private data class TodayOverviewActions(
@@ -524,7 +527,7 @@ private data class TodayOverviewActions(
     val onOpenPlan: (Long) -> Unit,
     val onOpenSchedule: (Long) -> Unit,
     val onAsk: () -> Unit = {},
-    val onSaveJournalNote: (mood: String?, content: String) -> Unit = { _, _ -> },
+    val onSaveJournalNote: (mood: String?, content: String, onSuccess: () -> Unit) -> Unit = { _, _, _ -> },
     val onPluginEvent: (BoundPluginContribution, PluginActionEvent) -> Unit = { _, _ -> },
     val onPluginRequest: (BoundPluginContribution, PluginContribution.CapabilityRequest) -> Unit = { _, _ -> },
 ) {
@@ -641,6 +644,7 @@ private fun TodayOverviewContent(
         item(key = "today-journal-entry") {
             TodayJournalNoteSection(
                 journals = model.journals,
+                activeScope = model.activeScope,
                 selectedDate = model.selectedKey,
                 todayKey = model.todayKey,
                 saving = model.savingQuickJournal,

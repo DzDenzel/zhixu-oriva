@@ -42,7 +42,9 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
   const [journalMood, setJournalMood] = useState<string>('平静');
   const [journalSaving, setJournalSaving] = useState(false);
   const [journalComposerOpen, setJournalComposerOpen] = useState(false);
-  const [journalNotice, setJournalNotice] = useState<string | null>(null);
+  const [journalNotice, setJournalNotice] = useState<{ text: string; tone: 'ok' | 'error' } | null>(null);
+  const [freshJournalId, setFreshJournalId] = useState<number | null>(null);
+  const journalTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [clockNow, setClockNow] = useState<Date>(() => fixedNow ?? new Date());
   const loadedDateRef = useRef<string>(todayIsoDate(fixedNow ?? new Date()));
   const loadSeqRef = useRef(0);
@@ -106,12 +108,14 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
       });
       if (!api.isGenerationCurrent(gen)) return;
       setJournals((prev) => [saved, ...prev.filter((item) => item.id !== saved.id)]);
+      setFreshJournalId(saved.id);
       setJournalDraft('');
       setJournalComposerOpen(false);
-      setJournalNotice('已记下今天的小记。');
+      setJournalNotice({ text: '已记下，今天又多了一份心绪。', tone: 'ok' });
     } catch (err) {
       if (err instanceof StaleSessionError || !api.isGenerationCurrent(gen)) return;
-      setJournalNotice(err instanceof ApiError ? err.message : '保存失败，请稍后重试。');
+      // 失败时保留草稿与输入区，绝不吞掉用户刚写下的文字
+      setJournalNotice({ text: err instanceof ApiError ? err.message : '保存失败，请稍后重试。', tone: 'error' });
     } finally {
       if (api.isGenerationCurrent(gen)) {
         setJournalSaving(false);
@@ -122,6 +126,18 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
   useEffect(() => {
     void loadAll();
   }, []);
+
+  // 成功提示轻声出现后自动淡去；错误提示保留到下一次操作，避免用户错过
+  useEffect(() => {
+    if (journalNotice?.tone !== 'ok') return;
+    const timerId = window.setTimeout(() => setJournalNotice(null), 2600);
+    return () => window.clearTimeout(timerId);
+  }, [journalNotice]);
+
+  // 点「记一笔」展开追加输入时直接把光标交给输入框，少一次点按
+  useEffect(() => {
+    if (journalComposerOpen) journalTextareaRef.current?.focus();
+  }, [journalComposerOpen]);
 
   // 每分钟整点对齐滴答：跨入新日历日时自动重拉当日摘要与计划，避免昨日摘要压过本地时钟（Astra BUG-147 P1）
   useEffect(() => {
@@ -378,10 +394,11 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
           {todayJournals.length > 0 && (
             <button
               type="button"
-              class="text-link-btn"
+              class="text-link-btn today-journal-toggle"
+              aria-expanded={journalComposerOpen}
               onClick={() => setJournalComposerOpen((open) => !open)}
             >
-              {journalComposerOpen ? '收起输入' : '记一笔'}
+              {journalComposerOpen ? '收起' : '记一笔'}
             </button>
           )}
         </div>
@@ -389,7 +406,10 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
         {todayJournals.length > 0 && (
           <div class="today-journal-list">
             {todayJournals.map((entry) => (
-              <article key={entry.id} class="today-journal-note">
+              <article
+                key={entry.id}
+                class={`today-journal-note${entry.id === freshJournalId ? ' is-fresh' : ''}`}
+              >
                 {entry.mood && <span class="today-journal-mood">{entry.mood}</span>}
                 <p class="today-journal-content">{entry.content}</p>
               </article>
@@ -398,7 +418,7 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
         )}
 
         {showInlineComposer && (
-          <div class="today-journal-composer">
+          <div class={`today-journal-composer${todayJournals.length > 0 ? ' is-append' : ''}`}>
             <div class="today-mood-pills" role="group" aria-label="今日心情">
               {QUICK_MOODS.map((mood) => (
                 <button
@@ -406,22 +426,33 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
                   type="button"
                   class={`today-mood-pill${journalMood === mood ? ' is-selected' : ''}`}
                   aria-pressed={journalMood === mood}
+                  disabled={journalSaving}
                   onClick={() => setJournalMood(mood)}
                 >
                   {mood}
                 </button>
               ))}
             </div>
-            <div class="today-journal-input-row">
-              <textarea
-                class="today-journal-textarea"
-                rows={2}
-                maxLength={10000}
-                placeholder="写下今天此刻的一件小事、心情或随手想法…"
-                value={journalDraft}
-                disabled={journalSaving}
-                onInput={(e) => setJournalDraft(e.currentTarget.value)}
-              />
+            <textarea
+              ref={journalTextareaRef}
+              class="today-journal-textarea"
+              rows={2}
+              maxLength={10000}
+              aria-label="今日记录内容"
+              placeholder={todayJournals.length > 0
+                ? '再记一笔此刻的心情或想法…'
+                : '写下今天此刻的一件小事、心情或随手想法…'}
+              value={journalDraft}
+              disabled={journalSaving}
+              onInput={(e) => setJournalDraft(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key !== 'Enter' || e.isComposing || !(e.metaKey || e.ctrlKey)) return;
+                e.preventDefault();
+                void handleSaveTodayJournal();
+              }}
+            />
+            <div class="today-journal-composer-foot">
+              <p class="today-journal-hint" aria-hidden="true">Ctrl / ⌘ + Enter 快速记下</p>
               <button
                 type="button"
                 class="btn btn-sm btn-primary today-journal-save-btn"
@@ -431,8 +462,16 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
                 {journalSaving ? '保存中…' : '记下今天'}
               </button>
             </div>
-            {journalNotice && <p class="today-journal-feedback">{journalNotice}</p>}
           </div>
+        )}
+
+        {journalNotice && (
+          <p
+            class={`today-journal-feedback is-${journalNotice.tone}`}
+            role={journalNotice.tone === 'error' ? 'alert' : 'status'}
+          >
+            {journalNotice.text}
+          </p>
         )}
       </section>
 

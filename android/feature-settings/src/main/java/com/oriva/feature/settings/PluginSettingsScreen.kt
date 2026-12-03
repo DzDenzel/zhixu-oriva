@@ -283,12 +283,14 @@ fun PluginSettingsScreen(
         val currentSnapshot = platform.snapshot()
         val refreshTargets = currentSnapshot.installed.mapNotNull { record ->
             if (record.cloudUpdateNeedsApproval) return@mapNotNull null
+            val grantedCaps = record.manifest.requiredCapabilities
             val match = entries.firstOrNull { candidate ->
                 candidate.item.id == record.manifest.id &&
                     candidate.document.sourceId == record.manifest.sourceId &&
                     candidate.item.version == record.manifest.version &&
                     candidate.item.sha256.isNotBlank() &&
-                    !candidate.item.sha256.equals(record.sha256, ignoreCase = true)
+                    !candidate.item.sha256.equals(record.sha256, ignoreCase = true) &&
+                    candidate.item.requiredCapabilities.all { it in grantedCaps }
             } ?: return@mapNotNull null
             record to match
         }

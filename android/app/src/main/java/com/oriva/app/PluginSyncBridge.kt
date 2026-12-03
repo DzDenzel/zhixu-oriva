@@ -10,6 +10,7 @@ import com.oriva.app.sync.AppSync
 import com.oriva.plugin.CustomPluginSource
 import com.oriva.plugin.PluginAccountState
 import com.oriva.plugin.PluginArtifactIdentity
+import com.oriva.plugin.PluginCapability
 import com.oriva.plugin.PluginCatalogClient
 import com.oriva.plugin.PluginCatalogDocument
 import com.oriva.plugin.PluginCatalogEntry
@@ -77,6 +78,7 @@ internal data class ReconciledPluginState(
     val healthy: Boolean = true,
     val signerSha256: String? = null,
     val sha256: String? = null,
+    val requiredCapabilities: Set<PluginCapability>? = null,
 )
 
 internal fun UserPluginEntity.toPluginAccountState() =
@@ -116,6 +118,7 @@ internal object PluginSyncBridge {
                         healthy = platform.isArtifactHealthy(record),
                         signerSha256 = record.signerFingerprint,
                         sha256 = record.sha256,
+                        requiredCapabilities = record.manifest.requiredCapabilities.toSet(),
                     )
                 }
             },
@@ -230,10 +233,12 @@ internal object PluginSyncBridge {
                     onInstallFailed(remote.pluginId, message)
                 }
             } else if (!remote.cloudUpdateNeedsApproval && !current.sha256.isNullOrBlank()) {
+                val allowedCaps = current.requiredCapabilities
                 val candidates = resolveCandidates(remote).filter { candidate ->
                     remote.matches(candidate.entry.manifest) &&
                         candidate.entry.sha256.isNotBlank() &&
-                        !candidate.entry.sha256.equals(current.sha256, ignoreCase = true)
+                        !candidate.entry.sha256.equals(current.sha256, ignoreCase = true) &&
+                        (allowedCaps == null || candidate.entry.manifest.requiredCapabilities.all { it in allowedCaps })
                 }
                 for (candidate in candidates) {
                     if (!fresh()) break
