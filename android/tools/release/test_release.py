@@ -172,6 +172,15 @@ class AuditAndWindowsTests(unittest.TestCase):
   with zipfile.ZipFile(buffer,'w') as z:z.writestr('zhixu-oriva-2.0.0/backend/oriva-app/src/main/resources/application.yml','password: ${ORIVA_DB_PASSWORD:example-only-password}')
   with zipfile.ZipFile(r.io.BytesIO(buffer.getvalue())) as z:
    with self.assertRaises(r.ReleaseError):r.audit_archive(z)
+  valid=r.io.BytesIO()
+  yml=(
+   'spring:\n  datasource:\n    password: ${ORIVA_DB_PASSWORD:${PLANLOCK_DB_PASSWORD}}\n'
+   '  data:\n    redis:\n      password: ${ORIVA_REDIS_PASSWORD:${PLANLOCK_REDIS_PASSWORD}}\n'
+   'oriva:\n  jwt:\n    secret: ${ORIVA_JWT_SECRET:${PLANLOCK_JWT_SECRET}}\n'
+  )
+  with zipfile.ZipFile(valid,'w') as z:z.writestr('zhixu-oriva-2.6.0/backend/oriva-app/src/main/resources/application.yml',yml)
+  with zipfile.ZipFile(r.io.BytesIO(valid.getvalue())) as z:
+   self.assertEqual(r.audit_archive(z),1)
  def test_invalid_api_endpoints_are_rejected_by_cli(self):
   script=Path(r.__file__).resolve()
   for endpoint in ['https:///api/v1/','https://example.invalid:bad/api/v1/','https://bad host/api/v1/']:
@@ -183,5 +192,160 @@ class AuditAndWindowsTests(unittest.TestCase):
   script.write_bytes(b'@echo off\r\necho [%1]\r\necho [%2]\r\n')
   output=r.execute([str(script),'argument with spaces','literal&value'],self.root,r.os.environ.copy())
   self.assertIn('["argument with spaces"]',output);self.assertIn('["literal&value"]',output)
+
+
+class VersionParsingAndBridgeTests(unittest.TestCase):
+ setUp=ReleaseTests.setUp
+ git=ReleaseTests.git
+
+ @staticmethod
+ def _encode_uleb(value):
+  out=bytearray()
+  while True:
+   b=value&0x7F;value>>=7
+   if value:out.append(b|0x80)
+   else:out.append(b);break
+  return bytes(out)
+
+ @classmethod
+ def _build_synthetic_dex(cls,classes):
+  import struct
+  strings=[];types=[];fields=[];class_defs=[]
+  def intern_str(s):
+   if s not in strings:strings.append(s)
+   return strings.index(s)
+  def intern_type(t):
+   si=intern_str(t)
+   if si not in types:types.append(si)
+   return types.index(si)
+  for desc,entries in classes:
+   ct=intern_type(desc)
+   for fname,ftype,_ in entries:
+    fields.append((ct,intern_type(ftype),intern_str(fname)))
+  for _,entries in classes:
+   for _,_,val in entries:
+    if isinstance(val,str):intern_str(val)
+  header=bytearray(0x70)
+  body=bytearray()
+  def align4():
+   while (len(header)+len(body))%4:body.append(0)
+  str_offs=[]
+  for s in strings:
+   str_offs.append(len(header)+len(body))
+   raw=s.encode('utf8');body.extend(cls._encode_uleb(len(raw))+raw+b'\x00')
+  align4();so=len(header)+len(body)
+  for off in str_offs:body.extend(struct.pack('<I',off))
+  to=len(header)+len(body)
+  for si in types:body.extend(struct.pack('<I',si))
+  fo=len(header)+len(body)
+  for ct,ft,fn in fields:body.extend(struct.pack('<HHI',ct,ft,fn))
+  field_cursor=0
+  for desc,entries in classes:
+   ct=types.index(strings.index(desc))
+   cd_off=len(header)+len(body)
+   body.extend(cls._encode_uleb(len(entries))+b'\x00\x00\x00')
+   for i in range(len(entries)):
+    diff=field_cursor if i==0 else 1
+    body.extend(cls._encode_uleb(diff)+cls._encode_uleb(0x8))
+    field_cursor+=1
+   sv_off=len(header)+len(body)
+   body.extend(cls._encode_uleb(len(entries)))
+   for _,_,val in entries:
+    if isinstance(val,bool):body.append(31|((1 if val else 0)<<5))
+    elif val is None:body.append(30)
+    elif isinstance(val,int):
+     raw=val.to_bytes(max(1,(val.bit_length()+7)//8),'little')
+     body.append(4|((len(raw)-1)<<5));body.extend(raw)
+    elif isinstance(val,str):
+     si=strings.index(val);raw=si.to_bytes(max(1,(si.bit_length()+7)//8),'little')
+     body.append(23|((len(raw)-1)<<5));body.extend(raw)
+   class_defs.append((ct,cd_off,sv_off))
+  align4();co=len(header)+len(body)
+  for ct,cd_off,sv_off in class_defs:
+   body.extend(struct.pack('<8I',ct,0,0,0,0,0,cd_off,sv_off))
+  struct.pack_into('<II',header,0x38,len(strings),so)
+  struct.pack_into('<II',header,0x40,len(types),to)
+  struct.pack_into('<II',header,0x50,len(fields),fo)
+  struct.pack_into('<II',header,0x60,len(class_defs),co)
+  return bytes(header+body)
+
+ def test_version_parses_conditional_bridge_expression_and_classic_literals(self):
+  gradle=self.root/'android/app/build.gradle.kts'
+  cases=[
+   (
+    'android {\n    defaultConfig {\n        versionCode = 9\n'
+    '        versionName = if (legacyBridge) "2.6.0-bridge" else "2.6.0"\n    }\n}\n',
+    ('2.6.0',9),
+   ),
+   (
+    '// versionCode = 1\n// versionName = "1.0.0"\n'
+    '/* /* nested */ versionCode = 2\n   versionName = "2.0.0-bridge" */\n'
+    'val note = "versionName = \\"9.9.9\\""\n'
+    'versionCode = 9\n'
+    'versionName = if (legacyBridge || resolvedAppId == "com.planlock.app") {\n'
+    '    "2.6.0-rc1-bridge"\n} else {\n    "2.6.0-rc1"\n}\n'
+    'buildConfigField("boolean", "IS_LEGACY_BRIDGE", "false")\n',
+    ('2.6.0-rc1',9),
+   ),
+   ('versionCode = 8\nversionName = "2.5.0"\n',('2.5.0',8)),
+   ('versionCode = 2\nversionName = "2.0.0"\n',('2.0.0',2)),
+  ]
+  for content,expected in cases:
+   with self.subTest(expected=expected):
+    gradle.write_text(content,encoding='utf8')
+    self.assertEqual(r.version(self.root),expected)
+
+ def test_version_rejects_missing_commented_bridge_and_invalid_values(self):
+  gradle=self.root/'android/app/build.gradle.kts'
+  missing_cases=[
+   'versionCode = 9\n',
+   'versionName = "2.6.0"\n',
+   '// versionCode = 9\n// versionName = "2.6.0"\n',
+   'versionCode = 9\nversionName = if (legacyBridge) "2.6.0-bridge"\n',
+   'versionCode = 9\nversionName = resolvedVersion()\n',
+  ]
+  for content in missing_cases:
+   with self.subTest(missing=content):
+    gradle.write_text(content,encoding='utf8')
+    with self.assertRaisesRegex(r.ReleaseError,'missing'):r.version(self.root)
+  unsafe_cases=[
+   'versionCode = 9\nversionName = "2.6.0-bridge"\n',
+   'versionCode = 9\nversionName = if (legacyBridge) "2.6.0" else "2.6.0-bridge"\n',
+   'versionCode = 9\nversionName = if (legacyBridge) "2.6.0-bridge" else "2.6.0/evil"\n',
+   'versionCode = 9\nversionName = ""\n',
+   'versionCode = 9\nversionName = "v2.6.0"\n',
+  ]
+  for content in unsafe_cases:
+   with self.subTest(unsafe=content):
+    gradle.write_text(content,encoding='utf8')
+    with self.assertRaisesRegex(r.ReleaseError,'Unsafe version name'):r.version(self.root)
+
+ def test_make_plan_uses_prefer_offline_npm_ci_for_sdk_and_web(self):
+  plan=r.make_plan(self.root)
+  self.assertEqual(plan['commands'][3],['npm','ci','--prefer-offline','--no-audit','--no-fund'])
+  self.assertEqual(plan['commands'][5],['npm','ci','--prefer-offline','--no-audit','--no-fund'])
+  self.assertNotIn('--offline',[arg for cmd in plan['commands'] for arg in cmd])
+
+ def test_verify_legacy_bridge_apk_validates_dual_buildconfig(self):
+  dex=self._build_synthetic_dex([
+   ('Lcom/oriva/core/api/BuildConfig;',[('BUILD_TYPE','Ljava/lang/String;','release'),('USE_MOCK','Z',False)]),
+   ('Lcom/oriva/app/BuildConfig;',[('APPLICATION_ID','Ljava/lang/String;','com.planlock.app'),('IS_LEGACY_BRIDGE','Z',True),('VERSION_CODE','I',9),('VERSION_NAME','Ljava/lang/String;','2.6.0-bridge')]),
+  ])
+  apk=self.root/'bridge.apk'
+  with zipfile.ZipFile(apk,'w') as z:z.writestr('classes.dex',dex)
+  badging="package: name='com.planlock.app' versionCode='9' versionName='2.6.0-bridge'"
+  info=r.verify_legacy_bridge_apk(apk,'2.6.0',9,badging=badging)
+  self.assertTrue(info['app']['IS_LEGACY_BRIDGE'])
+  self.assertEqual(info['app']['APPLICATION_ID'],'com.planlock.app')
+  with self.assertRaisesRegex(r.ReleaseError,'badging'):
+   r.verify_legacy_bridge_apk(apk,'2.6.0',9,badging="package: name='com.oriva.app' versionCode='9' versionName='2.6.0'")
+  wrong_dex=self._build_synthetic_dex([
+   ('Lcom/oriva/core/api/BuildConfig;',[('BUILD_TYPE','Ljava/lang/String;','release'),('USE_MOCK','Z',False)]),
+   ('Lcom/oriva/app/BuildConfig;',[('APPLICATION_ID','Ljava/lang/String;','com.oriva.app'),('IS_LEGACY_BRIDGE','Z',False),('VERSION_CODE','I',9),('VERSION_NAME','Ljava/lang/String;','2.6.0')]),
+  ])
+  wrong_apk=self.root/'official.apk'
+  with zipfile.ZipFile(wrong_apk,'w') as z:z.writestr('classes.dex',wrong_dex)
+  with self.assertRaisesRegex(r.ReleaseError,'Legacy bridge'):
+   r.verify_legacy_bridge_apk(wrong_apk,'2.6.0',9)
 
 if __name__=='__main__':unittest.main()
