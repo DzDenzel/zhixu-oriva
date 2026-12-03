@@ -1165,7 +1165,11 @@ def _audit_spring_yaml(data, rel):
         norm_parts = tuple(seg for part in raw_parts for seg in part.split('.') if seg)
         need(bool(norm_parts) and not any(part.startswith('.') or part.endswith('.') or '..' in part for part in raw_parts), label)
         need(
-            all(re.fullmatch(r'[A-Za-z0-9_-]+(?:\[\d+\])?', seg) for seg in norm_parts),
+            all(
+                re.fullmatch(r'[A-Za-z0-9_-]+(?:\[\d+\])?', seg)
+                and re.search(r'[A-Za-z0-9]', re.sub(r'\[[^\]]*\]$', '', seg))
+                for seg in norm_parts
+            ),
             'Unsupported Spring config override: ' + str(rel),
         )
         canon_parts = canonical_parts(norm_parts)

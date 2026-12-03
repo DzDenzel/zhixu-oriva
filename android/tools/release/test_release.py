@@ -236,13 +236,18 @@ class AuditAndWindowsTests(unittest.TestCase):
    z.writestr('zhixu-oriva-2.6.0/backend/oriva-app/src/main/resources/application.properties','spring.datasource.password=plaintext\n')
   with zipfile.ZipFile(r.io.BytesIO(prop_override.getvalue())) as z:
    with self.assertRaisesRegex(r.ReleaseError,'Unsupported Spring config override'):r.audit_archive(z)
-  for key_variant in ('import', 'additionalLocation', 'additional_location', 'IMPORT', 'im+port', 'im port'):
+  for key_variant in ('import', 'additionalLocation', 'additional_location', 'IMPORT', 'im+port', 'im port', '-', '_'):
    config_import=r.io.BytesIO()
    quoted_k = f'"{key_variant}"' if any(c in key_variant for c in '+ ') else key_variant
    import_yml=yml.replace('spring:\n','spring:\n  config:\n    '+quoted_k+': optional:file:./override.properties\n',1)
    with zipfile.ZipFile(config_import,'w') as z:z.writestr('zhixu-oriva-2.6.0/backend/oriva-app/src/main/resources/application.yml',import_yml)
    with zipfile.ZipFile(r.io.BytesIO(config_import.getvalue())) as z:
     with self.assertRaisesRegex(r.ReleaseError,'Unsupported Spring config override'):r.audit_archive(z)
+  sep_segment=r.io.BytesIO()
+  sep_yml=yml.replace('spring:\n','spring:\n  "-":\n    config:\n      import: optional:file:./override.properties\n',1)
+  with zipfile.ZipFile(sep_segment,'w') as z:z.writestr('zhixu-oriva-2.6.0/backend/oriva-app/src/main/resources/application.yml',sep_yml)
+  with zipfile.ZipFile(r.io.BytesIO(sep_segment.getvalue())) as z:
+   with self.assertRaisesRegex(r.ReleaseError,'Unsupported Spring config override'):r.audit_archive(z)
  def test_invalid_api_endpoints_are_rejected_by_cli(self):
   script=Path(r.__file__).resolve()
   for endpoint in ['https:///api/v1/','https://example.invalid:bad/api/v1/','https://bad host/api/v1/']:
