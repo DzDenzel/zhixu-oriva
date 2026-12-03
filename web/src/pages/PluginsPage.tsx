@@ -2,6 +2,12 @@ import { useState } from 'preact/hooks';
 import { StaleSessionError } from '../api/client';
 import { Dialog } from '../components/Dialog';
 import type { PluginSession, StoreEntry } from '../plugins/session';
+import {
+  countPendingPluginUpdates,
+  isInstalledSameSource,
+  pickLatestCatalogEntry,
+  resolveInstalledPluginUpdate,
+} from '../plugins/updates';
 
 const PERMISSIONS: Record<string, string> = {
   QUERY_TODAY: '读取今日安排',
@@ -23,17 +29,37 @@ interface PluginsPageProps {
   onNotify: (text: string, tone?: 'ok' | 'warn' | 'error') => void;
 }
 
+type ConfirmAction = {
+  entry: StoreEntry;
+  mode: 'install' | 'digest-refresh' | 'version';
+  addedCapabilities: string[];
+  currentVersion?: string;
+};
+
 export function PluginsPage({ session, state, onNotify }: PluginsPageProps) {
-  const [confirm, setConfirm] = useState<StoreEntry | null>(null);
+  const [confirm, setConfirm] = useState<ConfirmAction | null>(null);
   const [remove, setRemove] = useState<{ id: string; name: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [filter, setFilter] = useState<'all' | 'official' | 'third-party'>('all');
   const installs = state?.installs ?? [];
   const catalog = state?.catalog ?? [];
-  const offers = catalog.filter(entry => (filter === 'all' || entry.channel === filter) &&
-    !installs.some(install => install.pluginId === entry.id && install.sourceId === entry.sourceId &&
-      install.pluginVersion === entry.version));
-  const permissions = confirm?.requiredCapabilities.flatMap(cap => PERMISSIONS[cap] ? [PERMISSIONS[cap]] : []) ?? [];
+  const active = state?.active ?? [];
+  const unavailableIds = state?.unavailable ?? [];
+  const latestBySourcePlugin = new Map<string, StoreEntry[]>();
+  for (const entry of catalog) {
+    if (filter !== 'all' && entry.channel !== filter) continue;
+    if (isInstalledSameSource(entry, installs)) continue;
+    const key = `${entry.sourceId}\0${entry.id}`;
+    const list = latestBySourcePlugin.get(key) ?? [];
+    list.push(entry);
+    latestBySourcePlugin.set(key, list);
+  }
+  const offers = [...latestBySourcePlugin.values()]
+    .map(pickLatestCatalogEntry)
+    .filter((entry): entry is StoreEntry => entry !== null);
+  const pendingUpdateCount = countPendingPluginUpdates(installs, catalog, unavailableIds);
+  const permissions = confirm?.entry.requiredCapabilities.flatMap(cap => PERMISSIONS[cap] ? [PERMISSIONS[cap]] : []) ?? [];
+  const addedPermissionLabels = confirm?.addedCapabilities.flatMap(cap => PERMISSIONS[cap] ? [PERMISSIONS[cap]] : []) ?? [];
 
   async function perform(work: () => Promise<unknown>, success?: string) {
     if (busy) return;
@@ -83,25 +109,68 @@ export function PluginsPage({ session, state, onNotify }: PluginsPageProps) {
     </header>
 
     {state?.error && <p class="notice notice-brass" role="status">{state.error}</p>}
+    {pendingUpdateCount > 0 && (
+      <p class="notice notice-brass" role="status">
+        发现 {pendingUpdateCount} 个扩展有新版本，确认更新后即可使用最新功能与修复。
+      </p>
+    )}
     <div class="plugin-store">
       <section class="stack-md" aria-labelledby="installed-plugins">
         <h2 class="section-title" id="installed-plugins">已安装</h2>
         {!installs.length && <p class="paper-card muted">{state?.loading ? '正在同步安装记录…' : '还没有安装插件。'}</p>}
         {installs.map(install => {
-          const offer = catalog.find(entry => entry.id === install.pluginId && entry.sourceId === install.sourceId &&
+          const activePlugin = active.find(plugin => plugin.manifest.id === install.pluginId);
+          const update = resolveInstalledPluginUpdate(
+            install,
+            catalog,
+            unavailableIds,
+            activePlugin?.manifest.requiredCapabilities,
+          );
+          const exactOffer = catalog.find(entry => entry.id === install.pluginId && entry.sourceId === install.sourceId &&
             entry.version === install.pluginVersion);
-          const name = offer?.name ?? install.pluginId;
-          const unavailable = state?.unavailable.includes(install.pluginId);
+          const offer = update?.entry ?? exactOffer ?? catalog.find(entry => entry.id === install.pluginId && entry.sourceId === install.sourceId);
+          const name = activePlugin?.manifest.name ?? offer?.name ?? install.pluginId;
+          const badgeClass = update?.kind === 'version' || update?.kind === 'digest-refresh'
+            ? 'tag-brass'
+            : update?.kind === 'unavailable' || !install.enabled
+              ? 'tag-stone'
+              : 'tag-jade';
+          const badgeText = update?.kind === 'version'
+            ? `可升级 v${update.entry!.version}`
+            : update?.kind === 'digest-refresh'
+              ? '待更新'
+              : update?.kind === 'unavailable'
+                ? '暂不可用'
+                : install.enabled
+                  ? '已启用'
+                  : '已停用';
+          const description = activePlugin?.manifest.description ?? offer?.description;
           return <article class="paper-card stack-sm" key={install.pluginId}>
             <div class="row-between"><h3 class="section-title">{name}</h3>
-              <span class={`tag ${install.enabled && !unavailable ? 'tag-jade' : 'tag-stone'}`}>
-                {unavailable ? '暂不可用' : install.enabled ? '已启用' : '已停用'}
+              <span class={`tag ${badgeClass}`}>
+                {badgeText}
               </span></div>
-            {offer?.description && <p class="muted">{offer.description}</p>}
+            {description && <p class="muted">{description}</p>}
+            {update?.kind === 'digest-refresh' && (
+              <p class="muted">检测到扩展包已更新，确认更新后即可恢复启用（已有数据会保留）。</p>
+            )}
+            {update?.kind === 'version' && update.entry && (
+              <p class="muted">当前 v{install.pluginVersion} · 商店已发布 v{update.entry.version}，确认前可继续使用旧版。</p>
+            )}
+            {update?.kind === 'unavailable' && (
+              <p class="muted">扩展包校验暂未就绪，请点击右上角「刷新」同步最新目录。</p>
+            )}
             <div class="row-wrap">
-              {unavailable && offer && (
+              {(update?.kind === 'version' || update?.kind === 'digest-refresh') && update.entry && (
                 <button type="button" class="btn btn-primary btn-sm" disabled={!session || busy}
-                  onClick={() => setConfirm(offer)}>更新版本</button>
+                  onClick={() => setConfirm({
+                    entry: update.entry!,
+                    mode: update.kind === 'version' ? 'version' : 'digest-refresh',
+                    addedCapabilities: update.addedCapabilities,
+                    currentVersion: install.pluginVersion,
+                  })}>
+                  {update.kind === 'version' ? `升级到 v${update.entry.version}` : '立即更新'}
+                </button>
               )}
               <button type="button" class="btn btn-sm" disabled={!session || busy}
                 onClick={() => session && void perform(() => session.setEnabled(install.pluginId, !install.enabled),
@@ -125,7 +194,7 @@ export function PluginsPage({ session, state, onNotify }: PluginsPageProps) {
         {offers.map(entry => <article key={JSON.stringify([entry.sourceId, entry.id, entry.version])} class="paper-card stack-sm">
           <div class="row-between"><h3 class="section-title">{entry.name}</h3>
             <button type="button" class="btn btn-primary btn-sm" disabled={!session || busy}
-              onClick={() => setConfirm(entry)}>安装</button></div>
+              onClick={() => setConfirm({ entry, mode: 'install', addedCapabilities: [] })}>安装</button></div>
           {entry.description && <p class="muted">{entry.description}</p>}
           {entry.author && <small class="muted">作者 {entry.author}</small>}
         </article>)}
@@ -145,15 +214,38 @@ export function PluginsPage({ session, state, onNotify }: PluginsPageProps) {
       </form>
     </details>
 
-    {confirm && <Dialog title={`安装「${confirm.name}」？`} titleId="install-plugin-title" onClose={() => setConfirm(null)}>
-      <p>{permissions.length ? `此插件可以${permissions.join('、')}，确认安装并同步到你的设备？`
-        : '此插件将在你的设备上启用并同步安装状态，确认安装？'}</p>
+    {confirm && <Dialog
+      title={confirm.mode === 'install'
+        ? `安装「${confirm.entry.name}」？`
+        : confirm.mode === 'version'
+          ? `升级「${confirm.entry.name}」至 v${confirm.entry.version}？`
+          : `更新「${confirm.entry.name}」？`}
+      titleId="install-plugin-title"
+      onClose={() => setConfirm(null)}
+    >
+      <p>
+        {confirm.mode === 'install'
+          ? (permissions.length
+            ? `此插件可以${permissions.join('、')}，确认安装并同步到你的设备？`
+            : '此插件将在你的设备上启用并同步安装状态，确认安装？')
+          : addedPermissionLabels.length
+            ? `新版扩展新增授权：${addedPermissionLabels.join('、')}（共需${permissions.join('、')}），确认更新并同步到你的设备？`
+            : permissions.length
+              ? `此扩展已发布新版（v${confirm.entry.version}），将保留已有数据并授权${permissions.join('、')}，确认更新？`
+              : `此扩展已发布新版（v${confirm.entry.version}），确认更新并同步到你的设备？`}
+      </p>
       <div class="row-wrap">
         <button type="button" class="btn" autoFocus onClick={() => setConfirm(null)}>取消</button>
         <button type="button" class="btn btn-primary" disabled={busy || !session} onClick={() => {
+          const { entry, mode } = confirm;
           setConfirm(null);
-          if (session) void perform(() => session.install(confirm), '插件已安装并启用。');
-        }}>确认安装</button>
+          if (session) {
+            void perform(
+              () => session.install(entry),
+              mode === 'install' ? '插件已安装并启用。' : '扩展已更新并启用。',
+            );
+          }
+        }}>{confirm.mode === 'install' ? '确认安装' : '确认更新'}</button>
       </div>
     </Dialog>}
 

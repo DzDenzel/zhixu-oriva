@@ -207,10 +207,10 @@ npm run verify
 
 ```sh
 sha256sum -c SHA256SUMS
-apksigner verify --print-certs zhixu-oriva-2.5.0.apk
+apksigner verify --print-certs zhixu-oriva-2.6.0.apk
 ```
 
-Windows 可用 `Get-FileHash .\zhixu-oriva-2.5.0.apk -Algorithm SHA256`。将 `Signer #1 certificate SHA-256 digest` 与 Release 说明中公布的证书指纹比对，一致即为官方构建。
+Windows 可用 `Get-FileHash .\zhixu-oriva-2.6.0.apk -Algorithm SHA256`。将 `Signer #1 certificate SHA-256 digest` 与 Release 说明中公布的证书指纹比对，一致即为官方构建。
 
 ## 已知限制
 
@@ -230,7 +230,8 @@ Windows 可用 `Get-FileHash .\zhixu-oriva-2.5.0.apk -Algorithm SHA256`。将 `S
 | v2.1.3 | 修复：计划结束后免打扰不自动关闭、计划的免打扰压掉知序自身提醒；长计划不再在约 6 小时处中断 |
 | v2.2.0 | 新增：日常记录（小日记/心情标签/离线同步/Markdown 导出）、插件目录规范与多第三方来源安全隔离、通用容器构建与 ColorOS 监听加固 |
 | v2.5.0 | 新增：Web 个人数字站与开源插件 PR 收录校验、唯一主设备与 `oriva://connect` 随时扫码入网、设备活跃心跳保活与 ISO 时区契约、全端秒级分心可解释性与细节打磨（含下线内置 `force-blocker` 插件） |
-| 之后 | 极简插件内核演进（通用插件存储与无感商店）、iOS |
+| v2.6.0 | 新增：跨端通用插件存储同步（`plugin_records`/`user_plugins`）、Web 沙箱与双向商店、官方「每日轻单」插件、全仓去 `PlanLock` 品牌收口、今日页每日记录内联随记、插件平滑更新过渡与双端 UX 精修 |
+| 之后 | App 版本发布检查与推送、iOS |
 | v3.0 | AI 内核：在你自己的后端上理解你的习惯，生成可迁移的个人档案（暂缓） |
 
 ## 参与贡献

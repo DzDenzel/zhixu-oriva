@@ -4,7 +4,10 @@ import android.Manifest
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -79,6 +83,7 @@ import com.oriva.design.InkHue
 import com.oriva.design.InkSnackbarHost
 import com.oriva.design.InkText
 import com.oriva.design.InkTone
+import com.oriva.design.inkTint
 import com.oriva.design.PageAtmosphere
 import com.oriva.design.PersistentStatus
 import com.oriva.design.PresentationCard
@@ -131,7 +136,9 @@ internal fun mergeStoreCatalogEntries(collected: List<StoreCatalogEntry>): List<
         grouped.getOrPut(entry.item.id) { mutableListOf() }.add(entry)
     }
     return grouped.values.map { list ->
-        val deduped = list.distinctBy { Triple(it.document.sourceId, it.item.version, it.item.downloadUrl) }
+        val deduped = list
+            .distinctBy { Triple(it.document.sourceId, it.item.version, it.item.downloadUrl) }
+            .sortedWith { a, b -> comparePluginVersions(b.item.version, a.item.version) }
         val primary = deduped.first()
         primary.copy(fallbackCandidates = deduped.drop(1))
     }
@@ -192,6 +199,7 @@ fun PluginSettingsScreen(
     var uninstallTarget by remember { mutableStateOf<InstalledPluginRecord?>(null) }
     var previewCatalogEntry by remember { mutableStateOf<StoreCatalogEntry?>(null) }
     var pendingInstallEntry by remember { mutableStateOf<StoreCatalogEntry?>(null) }
+    var pendingUpdateTarget by remember { mutableStateOf<Pair<InstalledPluginRecord, PluginCatalogUpdateMatch<StoreCatalogEntry>>?>(null) }
 
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(sync) {
@@ -295,7 +303,8 @@ fun PluginSettingsScreen(
             record to match
         }
         if (refreshTargets.isNotEmpty()) {
-            withContext(Dispatchers.IO) {
+            val refreshedNames = withContext(Dispatchers.IO) {
+                val names = mutableListOf<String>()
                 refreshTargets.forEach { (record, match) ->
                     val grantedCaps = record.manifest.requiredCapabilities.toSet()
                     val candidates = listOf(match) + match.fallbackCandidates.filter {
@@ -304,7 +313,7 @@ fun PluginSettingsScreen(
                             it.item.requiredCapabilities.all { cap -> cap in grantedCaps }
                     }
                     runCatching {
-                        installWithCatalogFallbacks(candidates, null) { candidate, _ ->
+                        val (result, _) = installWithCatalogFallbacks(candidates, null) { candidate, _ ->
                             platform.install(
                                 entry = candidate.item.toEntry(candidate.document),
                                 customSource = candidate.customSource,
@@ -315,10 +324,17 @@ fun PluginSettingsScreen(
                                 expectedAllowedCapabilities = grantedCaps,
                             )
                         }
+                        if (result is PluginInstallResult.Installed) {
+                            names += result.manifest.name
+                        }
                     }.onFailure { if (it is CancellationException) throw it }
                 }
+                names
             }
             refreshSnapshot()
+            if (refreshedNames.isNotEmpty()) {
+                feedback("已自动更新：${refreshedNames.joinToString("、")}")
+            }
         }
     }
 
@@ -407,9 +423,14 @@ fun PluginSettingsScreen(
         }
     }
 
-    fun executeInstall(entry: StoreCatalogEntry) {
+    fun executeInstall(
+        entry: StoreCatalogEntry,
+        preserveExistingConfig: Boolean = false,
+        isUpdate: Boolean = false,
+    ) {
         if (installingId != null) return
         val identity = sync.captureUserPluginWriteIdentity()
+        val failureLabel = if (isUpdate) "更新失败" else "安装失败"
         scope.launch {
             installingId = entry.item.id
             val msg = try {
@@ -419,13 +440,19 @@ fun PluginSettingsScreen(
                 }
                 val (result, succeededEntry) = withContext(Dispatchers.IO) {
                     installWithCatalogFallbacks(candidates, null) { candidate, _ ->
-                        sync.installAccountPlugin(platform, candidate.item.toEntry(candidate.document), candidate.customSource, identity)
+                        sync.installAccountPlugin(
+                            platform = platform,
+                            entry = candidate.item.toEntry(candidate.document),
+                            customSource = candidate.customSource,
+                            identity = identity,
+                            preserveExistingConfig = preserveExistingConfig,
+                        )
                     }
                 }
                 when (result) {
                     is PluginInstallResult.Installed -> {
                         val publicUrl = succeededEntry?.publicCatalogUrl
-                            ?: entry.fallbackCandidates.firstOrNull { it.publicCatalogUrl != null }?.publicCatalogUrl
+                            ?: candidates.firstOrNull { it.publicCatalogUrl != null }?.publicCatalogUrl
                         if (hasBackend && publicUrl != null) {
                             sync.bestEffortCachePlugin(
                                 sourceId = result.manifest.sourceId,
@@ -436,25 +463,33 @@ fun PluginSettingsScreen(
                         val syncStatus = sync.syncMutationNow()
                         refreshSnapshot()
                         val suffix = formatPluginSyncSuffix(syncStatus)
-                        if (!wasGlobalEnabled && platform.snapshot().globalEnabled) {
-                            "${result.manifest.name} 已安装并启用（已开启扩展总开关$suffix）"
-                        } else if (suffix.isNotEmpty()) {
-                            "${result.manifest.name} 已安装（${suffix.removePrefix(" · ")}）"
+                        val actionSummary = if (isUpdate) {
+                            "已更新至 v${result.manifest.version}"
                         } else {
-                            "${result.manifest.name} 已安装"
+                            "已安装"
+                        }
+                        when {
+                            !wasGlobalEnabled && platform.snapshot().globalEnabled -> {
+                                val enabledAction = if (isUpdate) actionSummary else "${actionSummary}并启用"
+                                "${result.manifest.name} $enabledAction（已开启扩展总开关$suffix）"
+                            }
+                            suffix.isNotEmpty() ->
+                                "${result.manifest.name} $actionSummary（${suffix.removePrefix(" · ")}）"
+                            else ->
+                                "${result.manifest.name} $actionSummary"
                         }
                     }
                     is PluginInstallResult.Failed -> {
                         refreshSnapshot()
-                        "安装失败：${formatPluginInstallError(result.message)}"
+                        "$failureLabel：${formatPluginInstallError(result.message)}"
                     }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: IllegalArgumentException) {
-                "安装失败：${failure.message ?: "来源校验未通过"}"
+                "$failureLabel：${failure.message ?: "来源校验未通过"}"
             } catch (_: Exception) {
-                "安装失败，请检查网络后重试"
+                "$failureLabel，请检查网络后重试"
             } finally {
                 installingId = null
             }
@@ -475,6 +510,32 @@ fun PluginSettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { pendingInstallEntry = null }) { Text("取消") }
+            },
+        )
+    }
+
+    pendingUpdateTarget?.let { (record, update) ->
+        AlertDialog(
+            onDismissRequest = { pendingUpdateTarget = null },
+            title = { Text("确认更新「${update.entry.item.name}」") },
+            text = {
+                Text(
+                    formatPluginUpdateConfirmCopy(
+                        name = update.entry.item.name,
+                        currentVersion = record.manifest.version,
+                        targetVersion = update.version,
+                        addedCapabilities = update.addedCapabilities,
+                    )
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    pendingUpdateTarget = null
+                    executeInstall(update.entry, preserveExistingConfig = true, isUpdate = true)
+                }) { Text("立即更新") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingUpdateTarget = null }) { Text("取消") }
             },
         )
     }
@@ -674,6 +735,13 @@ fun PluginSettingsScreen(
     }
 
     val installedById = snapshot.installed.associateBy { it.manifest.id }
+    val updatesByPluginId = snapshot.installed
+        .asSequence()
+        .filterNot { it.cloudUpdateNeedsApproval }
+        .mapNotNull { record ->
+            resolveInstalledPluginUpdate(record, storeEntries)?.let { record.manifest.id to it }
+        }
+        .toMap()
     val pendingCloudIds = snapshot.pendingCloudApprovals.mapTo(mutableSetOf()) { it.pluginId }
     val matchingInstalled = snapshot.installed.filter { record ->
         query.isBlank() ||
@@ -755,6 +823,23 @@ fun PluginSettingsScreen(
                     onSelect = { selectedTab = it },
                 )
             }
+            if (updatesByPluginId.isNotEmpty() && selectedTab != StoreTab.AVAILABLE) {
+                item {
+                    PresentationCard {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            SettingsGlyph("新", InkHue.amber, size = 36.dp)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("发现 ${updatesByPluginId.size} 个扩展有新版本", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text("在下方已安装卡片中点击即可平滑更新", style = InkText.caption, color = InkTone.soft)
+                            }
+                        }
+                    }
+                }
+            }
             if (!snapshot.globalEnabled && snapshot.installed.isNotEmpty()) {
                 item {
                     PresentationCard {
@@ -784,19 +869,20 @@ fun PluginSettingsScreen(
                             )
                         }
                     } else {
-                        items(matchingInstalled, key = { "inst-${it.manifest.id}" }) { record ->
-                            StoreInstalledCard(
-                                record = record,
-                                snapshot = snapshot,
-                                onOpen = { onOpenPlugin(record.manifest.id) },
-                                onToggle = { togglePlugin(record) },
-                                onConfirmLocal = { confirmLocalApproval(record) },
-                                onUninstall = { uninstallTarget = record },
-                            )
-                        }
-                        items(matchingPendingCloud, key = { "pending-${it.pluginId}" }) { pending ->
-                            PendingCloudApprovalCard(pending) { dismissPendingCloud(pending) }
-                        }
+                        installedPluginItems(
+                            keyPrefix = "",
+                            installed = matchingInstalled,
+                            pendingCloud = matchingPendingCloud,
+                            snapshot = snapshot,
+                            updatesByPluginId = updatesByPluginId,
+                            installingId = installingId,
+                            onOpenPlugin = onOpenPlugin,
+                            onToggle = ::togglePlugin,
+                            onConfirmLocal = ::confirmLocalApproval,
+                            onRequestUpdate = { record, match -> pendingUpdateTarget = record to match },
+                            onUninstall = { uninstallTarget = it },
+                            onDismissPendingCloud = ::dismissPendingCloud,
+                        )
                     }
                 }
 
@@ -829,19 +915,20 @@ fun PluginSettingsScreen(
                 StoreTab.ALL -> {
                     if (matchingInstalled.isNotEmpty() || matchingPendingCloud.isNotEmpty()) {
                         item { Text("已安装 (${matchingInstalled.size})", style = InkText.caption, color = InkTone.soft) }
-                        items(matchingInstalled, key = { "all-inst-${it.manifest.id}" }) { record ->
-                            StoreInstalledCard(
-                                record = record,
-                                snapshot = snapshot,
-                                onOpen = { onOpenPlugin(record.manifest.id) },
-                                onToggle = { togglePlugin(record) },
-                                onConfirmLocal = { confirmLocalApproval(record) },
-                                onUninstall = { uninstallTarget = record },
-                            )
-                        }
-                        items(matchingPendingCloud, key = { "all-pending-${it.pluginId}" }) { pending ->
-                            PendingCloudApprovalCard(pending) { dismissPendingCloud(pending) }
-                        }
+                        installedPluginItems(
+                            keyPrefix = "all-",
+                            installed = matchingInstalled,
+                            pendingCloud = matchingPendingCloud,
+                            snapshot = snapshot,
+                            updatesByPluginId = updatesByPluginId,
+                            installingId = installingId,
+                            onOpenPlugin = onOpenPlugin,
+                            onToggle = ::togglePlugin,
+                            onConfirmLocal = ::confirmLocalApproval,
+                            onRequestUpdate = { record, match -> pendingUpdateTarget = record to match },
+                            onUninstall = { uninstallTarget = it },
+                            onDismissPendingCloud = ::dismissPendingCloud,
+                        )
                     }
                     item { Text("发现扩展", style = InkText.caption, color = InkTone.soft) }
                     when {
@@ -901,13 +988,52 @@ private fun PendingCloudApprovalCard(
     }
 }
 
+private fun LazyListScope.installedPluginItems(
+    keyPrefix: String,
+    installed: List<InstalledPluginRecord>,
+    pendingCloud: List<PendingCloudPluginApproval>,
+    snapshot: PluginPlatformSnapshot,
+    updatesByPluginId: Map<String, PluginCatalogUpdateMatch<StoreCatalogEntry>>,
+    installingId: String?,
+    onOpenPlugin: (String) -> Unit,
+    onToggle: (InstalledPluginRecord) -> Unit,
+    onConfirmLocal: (InstalledPluginRecord) -> Unit,
+    onRequestUpdate: (InstalledPluginRecord, PluginCatalogUpdateMatch<StoreCatalogEntry>) -> Unit,
+    onUninstall: (InstalledPluginRecord) -> Unit,
+    onDismissPendingCloud: (PendingCloudPluginApproval) -> Unit,
+) {
+    items(installed, key = { "${keyPrefix}inst-${it.manifest.id}" }) { record ->
+        val availableUpdate = updatesByPluginId[record.manifest.id]
+        StoreInstalledCard(
+            record = record,
+            snapshot = snapshot,
+            availableUpdate = availableUpdate,
+            updating = installingId == record.manifest.id,
+            actionsEnabled = installingId == null,
+            onOpen = { onOpenPlugin(record.manifest.id) },
+            onToggle = { onToggle(record) },
+            onConfirmLocal = { onConfirmLocal(record) },
+            onUpdate = { availableUpdate?.let { onRequestUpdate(record, it) } },
+            onUninstall = { onUninstall(record) },
+        )
+    }
+    items(pendingCloud, key = { "${keyPrefix}pending-${it.pluginId}" }) { pending ->
+        PendingCloudApprovalCard(pending) { onDismissPendingCloud(pending) }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StoreInstalledCard(
     record: InstalledPluginRecord,
     snapshot: PluginPlatformSnapshot,
+    availableUpdate: PluginCatalogUpdateMatch<StoreCatalogEntry>? = null,
+    updating: Boolean = false,
+    actionsEnabled: Boolean = true,
     onOpen: () -> Unit,
     onToggle: () -> Unit,
     onConfirmLocal: () -> Unit,
+    onUpdate: () -> Unit = {},
     onUninstall: () -> Unit,
 ) {
     val suspendedBySafeMode = snapshot.safeMode &&
@@ -924,9 +1050,42 @@ private fun StoreInstalledCard(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             SettingsGlyph(if (official) "官" else "社", if (official) InkHue.study else InkHue.amber, size = 40.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(record.manifest.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    SettingsStateTag(if (suspendedBySafeMode) "已暂停" else if (active) "已启用" else "未启用", active)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        record.manifest.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.align(Alignment.CenterVertically),
+                    )
+                    Box(Modifier.align(Alignment.CenterVertically)) {
+                        SettingsStateTag(if (suspendedBySafeMode) "已暂停" else if (active) "已启用" else "未启用", active)
+                    }
+                    if (availableUpdate != null) {
+                        val badgeLabel = if (availableUpdate.kind == PluginCatalogUpdateKind.NEW_VERSION) {
+                            "有新版本 v${availableUpdate.version}"
+                        } else {
+                            "待确认更新"
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = InkTone.brass.inkTint(),
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        ) {
+                            Text(
+                                text = badgeLabel,
+                                color = InkTone.brass,
+                                style = InkText.caption.copy(fontWeight = FontWeight.Medium),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
                 Text("v${record.manifest.version} · ${pluginSourceBadgeLabel(record.manifest.sourceId, record.manifest.sourceType)}", style = InkText.caption, color = InkTone.soft)
             }
@@ -949,6 +1108,27 @@ private fun StoreInstalledCard(
             Text("安全模式已暂停此自定义第三方扩展", style = InkText.caption, color = MaterialTheme.colorScheme.error)
         }
         record.lastError?.let { PersistentStatus("加载异常 · 查看原因", it) }
+        if (availableUpdate != null) {
+            val isNewVersion = availableUpdate.kind == PluginCatalogUpdateKind.NEW_VERSION
+            val updateNotice = if (isNewVersion) {
+                "商店已发布 v${availableUpdate.version}，当前版本仍可继续使用"
+            } else {
+                "新版包需要额外权限授权，确认后立即更新"
+            }
+            val actionText = when {
+                updating -> "更新中…"
+                isNewVersion -> "升级到 v${availableUpdate.version}"
+                else -> "确认更新"
+            }
+            Text(updateNotice, style = InkText.caption, color = InkTone.brass)
+            Button(
+                onClick = onUpdate,
+                enabled = actionsEnabled && !updating,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+            ) {
+                Text(actionText)
+            }
+        }
         if (record.cloudUpdateNeedsApproval) {
             if (record.signerAuthorized) {
                 PersistentStatus("云端扩展更新待本机确认", "云端自定义扩展更新缺少签名证明，当前保留本机设置。")

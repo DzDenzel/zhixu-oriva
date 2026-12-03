@@ -1,5 +1,6 @@
 package com.oriva.app
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -11,7 +12,12 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -34,7 +40,6 @@ import com.oriva.design.PageAtmosphere
 import com.oriva.design.Ink
 import com.oriva.design.InkPulseDot
 import com.oriva.design.InkMasthead
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import com.oriva.design.InkHue
 import com.oriva.design.color
 import com.oriva.design.inkTint
@@ -55,9 +60,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import com.oriva.design.V2Tokens
 import com.oriva.design.orivaAtmosphere
+import com.oriva.design.rememberPermissionPresentation
 import com.oriva.feature.plan.*
 import com.oriva.plugin.BoundPluginContribution
 import com.oriva.plugin.PluginActionEvent
@@ -66,6 +73,7 @@ import com.oriva.plugin.PluginContribution
 import com.oriva.plugin.PluginRuntimeRegistry
 import com.oriva.plugin.PluginSlots
 import com.oriva.plugin.projectContributions
+import com.oriva.plugin.visibleContributions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -124,9 +132,12 @@ fun AssistantScreen(
     var pendingAction by remember { mutableStateOf<PendingPlanAction?>(null) }
     val loadedPlugins by PluginRuntimeRegistry.plugins.collectAsState()
     val contributionRevision by PluginRuntimeRegistry.contributionRevision.collectAsState()
-    val assistantTools = remember(loadedPlugins, contributionRevision) {
-        projectContributions(loadedPlugins, PluginSlots.ASSISTANT_TOOL)
-            .mapNotNull { bound -> (bound.contribution as? PluginContribution.AssistantTool)?.let { bound to it } }
+    val permissionPresentation = rememberPermissionPresentation()
+    val assistantTools = remember(loadedPlugins, contributionRevision, permissionPresentation.granted) {
+        visibleContributions(
+            projectContributions(loadedPlugins, PluginSlots.ASSISTANT_TOOL),
+            permissionPresentation.granted,
+        ).mapNotNull { bound -> (bound.contribution as? PluginContribution.AssistantTool)?.let { bound to it } }
     }
 
     PlanActionDialogHost(gate, pendingAction) { pendingAction = null }
@@ -295,8 +306,7 @@ fun AssistantScreen(
         },
         bottomBar = {
             val baseSuggestions = if (thread.isEmpty()) {
-                AssistantCapabilityRegistry.entries.map { it.example } +
-                    assistantTools.flatMap { (_, tool) -> tool.hints.ifEmpty { listOf(tool.label) } }
+                AssistantCapabilityRegistry.entries.drop(3).map { it.example }
             } else emptyList()
             AssistantComposer(
                 value = input, onValueChange = { input = it }, busy = busy,
@@ -319,10 +329,20 @@ fun AssistantScreen(
             )
         },
     ) { padding ->
+        val starterEntries = remember { AssistantCapabilityRegistry.entries.take(3) }
         LazyColumn(
             Modifier.fillMaxSize().padding(padding).padding(horizontal = 20.dp), state = listState,
-            contentPadding = PaddingValues(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            if (thread.isEmpty() && !busy) {
+                item(key = "assistant-welcome") {
+                    AssistantWelcomeState(
+                        starters = starterEntries,
+                        enabled = !saving,
+                        onSelectExample = { input = it },
+                    )
+                }
+            }
             items(thread, key = { it.id }) { turn ->
                 Column(Modifier.fillMaxWidth().inkReveal(0, distance = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (turn.attachments.isNotEmpty()) SentAttachments(turn.attachments)
@@ -488,6 +508,66 @@ private fun AssistantLetter(reply: AssistantReply, enabled: Boolean, onAction: (
 }
 
 @Composable
+private fun AssistantWelcomeState(
+    starters: List<AssistantCapability>,
+    enabled: Boolean,
+    onSelectExample: (String) -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp).inkReveal(0, distance = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = "可以直接问我今日安排、计划进度，或轻点下方常用指令",
+            style = MaterialTheme.typography.bodyMedium,
+            color = InkTone.soft,
+        )
+        Box(Modifier.fillMaxWidth().height(0.5.dp).background(InkTone.hairline))
+        starters.forEach { entry ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(InkTone.raised.copy(alpha = 0.72f))
+                    .border(0.5.dp, InkTone.hairline, RoundedCornerShape(12.dp))
+                    .clickable(enabled = enabled) { onSelectExample(entry.example) }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = entry.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = InkTone.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${entry.example} · ${entry.description}",
+                        style = InkText.caption,
+                        color = InkTone.soft,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = InkTone.soft,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ThinkingRow() {
     Row(verticalAlignment = Alignment.CenterVertically) {
         AssistantMark(markSize = 26.dp, active = true)
@@ -525,18 +605,24 @@ private fun AssistantComposer(
             androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 itemsIndexed(tools) { _, pair ->
                     Surface(
-                        onClick = { if (!busy) onInvokeTool(pair) },
+                        onClick = { onInvokeTool(pair) },
+                        enabled = !busy,
                         shape = RoundedCornerShape(999.dp),
                         color = InkTone.raised,
-                        modifier = Modifier.border(0.5.dp, InkTone.hairline, RoundedCornerShape(999.dp)),
+                        border = BorderStroke(0.5.dp, InkTone.hairline),
+                        modifier = Modifier.heightIn(min = 38.dp),
                     ) {
-                        Text(
-                            pair.second.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = InkTone.text,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            maxLines = 1,
-                        )
+                        Box(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                pair.second.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (!busy) InkTone.text else InkTone.faint,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }
@@ -545,8 +631,18 @@ private fun AssistantComposer(
             androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 itemsIndexed(suggestions) { index, text ->
                     val hue = listOf(InkHue.study, InkHue.work, InkHue.sport, InkHue.sleep, InkHue.rose, InkHue.amber)[index % 6].color()
-                    Surface(onClick = { onSuggestion(text) }, shape = RoundedCornerShape(999.dp), color = hue.inkTint()) {
-                        Text(text, style = MaterialTheme.typography.labelMedium, color = hue, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp), maxLines = 1)
+                    Surface(
+                        onClick = { onSuggestion(text) },
+                        shape = RoundedCornerShape(999.dp),
+                        color = hue.inkTint(),
+                        modifier = Modifier.heightIn(min = 38.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(text, style = MaterialTheme.typography.labelMedium, color = hue, maxLines = 1)
+                        }
                     }
                 }
             }
@@ -564,14 +660,27 @@ private fun AssistantComposer(
                 keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = { onSend() }),
             )
             Surface(
-                onClick = onSend, enabled = canSend,
-                shape = RoundedCornerShape(28.dp),
+                onClick = onSend,
+                enabled = canSend,
+                shape = CircleShape,
                 color = if (canSend) InkTone.vermilion else InkTone.sunk,
-                modifier = Modifier.size(52.dp).semantics { contentDescription = if (busy) "处理中" else "发送" },
+                modifier = Modifier.size(48.dp).semantics { contentDescription = if (busy) "处理中" else "发送" },
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text(if (busy) "…" else "发", fontFamily = InkTone.display, fontWeight = FontWeight.Bold, fontSize = 22.sp,
-                        color = if (canSend) InkTone.onAccent else InkTone.faint)
+                    if (busy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = InkTone.faint,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = null,
+                            tint = if (canSend) InkTone.onAccent else InkTone.faint,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
         }

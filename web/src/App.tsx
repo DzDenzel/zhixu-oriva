@@ -13,6 +13,7 @@ import { SchedulesPage } from './pages/SchedulesPage';
 import { TodayPage } from './pages/TodayPage';
 import { declaresSlot, PluginContext } from './plugins/PluginSlot';
 import { PluginSession } from './plugins/session';
+import { countPendingPluginUpdates } from './plugins/updates';
 import type { MeResponse, ToastMessage } from './types';
 import { navigateTo, resolveRoute, type PortalRoute } from './utils/router';
 import {
@@ -218,6 +219,9 @@ export function App({ apiClient, initialPath }: AppProps) {
   const currentPluginState = pluginState === pluginSession?.state ? pluginState : null;
   const activePlugins = currentPluginState?.active ?? [];
   const showExtension = activePlugins.some(plugin => declaresSlot(plugin, 'nav.extension'));
+  const pluginUpdateCount = currentPluginState
+    ? countPendingPluginUpdates(currentPluginState.installs, currentPluginState.catalog, currentPluginState.unavailable)
+    : 0;
 
   return (
     <PluginContext.Provider value={pluginSession ? {
@@ -230,6 +234,7 @@ export function App({ apiClient, initialPath }: AppProps) {
       toast={toast}
       syncStatus={syncStatus}
       showExtension={showExtension}
+      pluginUpdateCount={pluginUpdateCount}
       onDismissToast={() => setToast(null)}
       onToggleTheme={handleToggleTheme}
       onLogout={handleLogout}

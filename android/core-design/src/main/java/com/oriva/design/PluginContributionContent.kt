@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -72,22 +73,81 @@ fun PluginContributionContent(
     actionsEnabled: Boolean = true,
 ) {
     val visible = visibleContributions(items, granted)
-    if (visible.isEmpty()) return
-    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerLow) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            visible.forEach { bound ->
-                when (val item = bound.contribution) {
-                    // Form sections belong to the dedicated plan editor renderer, never detail slots.
-                    is PluginContribution.FormSection -> Unit
-                    is PluginContribution.StatusLine -> PluginStatusLineRow(item, granted)
-                    is PluginContribution.ActionRow -> Button(onClick = { onAction(bound, item) }, enabled = actionsEnabled) { Text(item.label) }
-                    is PluginContribution.CapabilityRequest -> if (item.capabilityId !in granted) {
-                        Text(item.reason, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Button(onClick = { onRequest(bound, item) }) { Text("要求授权") }
+    val renderable = visible.filterNot {
+        it.contribution is PluginContribution.FormSection || it.contribution is PluginContribution.AssistantTool
+    }
+    if (renderable.isEmpty()) return
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "扩展辅助",
+                style = MaterialTheme.typography.titleSmall,
+                color = InkTone.soft,
+            )
+            Box(Modifier.fillMaxWidth().height(0.5.dp).background(InkTone.hairline))
+        }
+        renderable.forEach { bound ->
+            when (val item = bound.contribution) {
+                is PluginContribution.StatusLine -> PluginStatusLineRow(item, granted)
+                is PluginContribution.ActionRow -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(InkTone.raised.copy(alpha = 0.72f))
+                            .border(0.5.dp, InkTone.hairline, RoundedCornerShape(12.dp))
+                            .clickable(enabled = actionsEnabled, role = Role.Button) { onAction(bound, item) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = item.label,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (actionsEnabled) InkTone.text else InkTone.faint,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "执行",
+                                style = InkText.caption,
+                                color = if (actionsEnabled) InkTone.jade else InkTone.faint,
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = if (actionsEnabled) InkTone.soft else InkTone.faint,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
-                    is PluginContribution.Badge -> PluginBadgePill(item.text, item.tone)
-                    else -> Unit
                 }
+                is PluginContribution.CapabilityRequest -> if (item.capabilityId !in granted) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(InkTone.raised.copy(alpha = 0.72f))
+                            .border(0.5.dp, InkTone.hairline, RoundedCornerShape(12.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(item.reason, color = InkTone.soft, style = MaterialTheme.typography.bodySmall)
+                        Button(onClick = { onRequest(bound, item) }, enabled = actionsEnabled) { Text("要求授权") }
+                    }
+                }
+                is PluginContribution.Badge -> PluginBadgePill(item.text, item.tone)
+                else -> Unit
             }
         }
     }

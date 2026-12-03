@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,8 +25,11 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -263,13 +267,20 @@ internal fun AttachButton(enabled: Boolean, onPickImages: () -> Unit, onPickFile
     var menuOpen by remember { mutableStateOf(false) }
     Box {
         Surface(
-            onClick = { menuOpen = true }, enabled = enabled, shape = RoundedCornerShape(28.dp), color = InkTone.raised,
-            modifier = Modifier.size(52.dp).border(1.dp, InkTone.hairline, RoundedCornerShape(28.dp))
-                .semantics { contentDescription = "添加附件" },
+            onClick = { menuOpen = true },
+            enabled = enabled,
+            shape = CircleShape,
+            color = InkTone.raised,
+            border = BorderStroke(1.dp, InkTone.hairline),
+            modifier = Modifier.size(48.dp).semantics { contentDescription = "添加附件" },
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Text("附", fontFamily = InkTone.display, fontWeight = FontWeight.Bold, fontSize = 22.sp,
-                    color = if (enabled) InkTone.soft else InkTone.faint)
+                Icon(
+                    imageVector = Icons.Outlined.AttachFile,
+                    contentDescription = null,
+                    tint = if (enabled) InkTone.soft else InkTone.faint,
+                    modifier = Modifier.size(20.dp),
+                )
             }
         }
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, shape = RoundedCornerShape(16.dp), containerColor = InkTone.raised) {

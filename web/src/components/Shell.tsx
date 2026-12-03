@@ -29,6 +29,7 @@ export interface ShellProps {
   toast: ToastMessage | null;
   syncStatus?: SyncStatus;
   showExtension?: boolean;
+  pluginUpdateCount?: number;
   onDismissToast: () => void;
   onToggleTheme: () => void;
   onLogout: () => void;
@@ -42,6 +43,7 @@ export function Shell({
   toast,
   syncStatus = 'idle',
   showExtension = false,
+  pluginUpdateCount = 0,
   onDismissToast,
   onToggleTheme,
   onLogout,
@@ -95,6 +97,11 @@ export function Shell({
                   <NavIcon name={item.icon} />
                 </span>
                 <span>{item.label}</span>
+                {item.path === '/plugins' && pluginUpdateCount > 0 && (
+                  <span class="nav-badge" aria-label={`${pluginUpdateCount} 个扩展有新版本`}>
+                    {pluginUpdateCount}
+                  </span>
+                )}
               </a>
             );
           })}

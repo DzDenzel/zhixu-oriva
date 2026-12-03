@@ -171,4 +171,219 @@ class PluginPresentationTest {
         )
         assertEquals("显示于：计划详情 · 计划编辑", formatPluginPlacementSummary(contributions))
     }
+
+    @Test fun `comparePluginVersions handles dotted numeric prerelease build metadata and fallback strings`() {
+        assertTrue(comparePluginVersions("1.2.0", "1.1.9") > 0)
+        assertTrue(comparePluginVersions("v1.10.0", "1.2.0") > 0)
+        assertTrue(comparePluginVersions("1.2.0", "1.2.0-beta.1") > 0)
+        assertTrue(comparePluginVersions("1.2.0+build.9", "1.2.0-rc.1") > 0)
+        assertTrue(comparePluginVersions("1.2.0-alpha.2", "1.2.0-alpha.10") < 0)
+        assertTrue(comparePluginVersions("1.2.0-rc.1", "1.2.0-beta.9") > 0)
+        assertEquals(0, comparePluginVersions("v1.2.0+build.1", "1.2.0+build.2"))
+        assertEquals(0, comparePluginVersions("1.2", "1.2.0"))
+        assertTrue(comparePluginVersions("custom-2", "custom-10") < 0)
+    }
+
+    @Test fun `resolveInstalledPluginUpdate picks highest same-source new version and added capabilities`() {
+        val installed = InstalledPluginRecord(
+            manifest = PluginManifest(
+                id = "quick-notes",
+                name = "轻单",
+                version = "1.0.0",
+                contractVersion = 3,
+                entryPoint = "entry",
+                sourceId = "official",
+                sourceType = PluginSourceType.OFFICIAL,
+                requiredCapabilities = setOf(PluginCapability.STORAGE),
+            ),
+            path = "quick-notes.pljs",
+            sha256 = "sha-100",
+            signerFingerprint = "fp",
+            enabled = true,
+        )
+        val officialDoc = PluginCatalogDocument("official", PluginSourceType.OFFICIAL, emptyList())
+        val otherDoc = PluginCatalogDocument("third-party-fork", PluginSourceType.THIRD_PARTY, emptyList())
+        val entries = listOf(
+            StoreCatalogEntry(
+                PluginCatalogItem("quick-notes", "轻单", "9.9.9", 3, "entry", sha256 = "sha-other"),
+                otherDoc,
+                null,
+            ),
+            StoreCatalogEntry(
+                PluginCatalogItem(
+                    "quick-notes",
+                    "轻单",
+                    "1.1.0",
+                    3,
+                    "entry",
+                    requiredCapabilities = setOf(PluginCapability.STORAGE),
+                    sha256 = "sha-110",
+                ),
+                officialDoc,
+                null,
+            ),
+            StoreCatalogEntry(
+                PluginCatalogItem(
+                    "quick-notes",
+                    "轻单",
+                    "1.2.0",
+                    3,
+                    "entry",
+                    requiredCapabilities = setOf(PluginCapability.STORAGE, PluginCapability.NOTIFICATIONS),
+                    sha256 = "sha-120",
+                ),
+                officialDoc,
+                null,
+            ),
+        )
+
+        val match = resolveInstalledPluginUpdate(installed, entries)
+        assertNotNull(match)
+        assertEquals(PluginCatalogUpdateKind.NEW_VERSION, match!!.kind)
+        assertEquals("1.2.0", match.version)
+        assertEquals("sha-120", match.sha256)
+        assertEquals(setOf(PluginCapability.NOTIFICATIONS), match.addedCapabilities)
+    }
+
+    @Test fun `resolveInstalledPluginUpdate distinguishes capability expansion from same-cap auto-refresh`() {
+        val installed = InstalledPluginRecord(
+            manifest = PluginManifest(
+                id = "quick-notes",
+                name = "轻单",
+                version = "1.0.0",
+                contractVersion = 3,
+                entryPoint = "entry",
+                sourceId = "official",
+                sourceType = PluginSourceType.OFFICIAL,
+                requiredCapabilities = setOf(PluginCapability.STORAGE),
+            ),
+            path = "quick-notes.pljs",
+            sha256 = "sha-100",
+            signerFingerprint = "fp",
+            enabled = true,
+        )
+        val officialDoc = PluginCatalogDocument("official", PluginSourceType.OFFICIAL, emptyList())
+
+        val sameCapRefresh = StoreCatalogEntry(
+            PluginCatalogItem(
+                "quick-notes",
+                "轻单",
+                "1.0.0",
+                3,
+                "entry",
+                requiredCapabilities = setOf(PluginCapability.STORAGE),
+                sha256 = "sha-100-rebuilt",
+            ),
+            officialDoc,
+            null,
+        )
+        assertNull(resolveInstalledPluginUpdate(installed, listOf(sameCapRefresh)))
+
+        val identicalShaUpper = StoreCatalogEntry(
+            PluginCatalogItem(
+                "quick-notes",
+                "轻单",
+                "1.0.0",
+                3,
+                "entry",
+                requiredCapabilities = setOf(PluginCapability.STORAGE, PluginCapability.HAPTIC),
+                sha256 = "SHA-100",
+            ),
+            officialDoc,
+            null,
+        )
+        assertNull(resolveInstalledPluginUpdate(installed, listOf(identicalShaUpper)))
+
+        val blankSha = identicalShaUpper.copy(item = identicalShaUpper.item.copy(sha256 = ""))
+        assertNull(resolveInstalledPluginUpdate(installed, listOf(blankSha)))
+
+        val capExpansion = StoreCatalogEntry(
+            PluginCatalogItem(
+                "quick-notes",
+                "轻单",
+                "1.0.0",
+                3,
+                "entry",
+                requiredCapabilities = setOf(PluginCapability.STORAGE, PluginCapability.HAPTIC),
+                sha256 = "sha-100-expanded",
+            ),
+            officialDoc,
+            null,
+        )
+        val match = resolveInstalledPluginUpdate(installed, listOf(capExpansion))
+        assertNotNull(match)
+        assertEquals(PluginCatalogUpdateKind.CAPABILITY_EXPANSION, match!!.kind)
+        assertEquals("1.0.0", match.version)
+        assertEquals("sha-100-expanded", match.sha256)
+        assertEquals(setOf(PluginCapability.HAPTIC), match.addedCapabilities)
+    }
+
+    @Test fun `formatPluginUpdateConfirmCopy highlights version jump and new capabilities without hashes`() {
+        val jumpWithCaps = formatPluginUpdateConfirmCopy(
+            name = "轻单",
+            currentVersion = "1.0.0",
+            targetVersion = "1.2.0",
+            addedCapabilities = setOf(PluginCapability.NOTIFICATIONS, PluginCapability.STORAGE),
+        )
+        assertTrue(jumpWithCaps.contains("轻单"))
+        assertTrue(jumpWithCaps.contains("1.0.0"))
+        assertTrue(jumpWithCaps.contains("1.2.0"))
+        assertTrue(jumpWithCaps.contains("通知"))
+        assertTrue(jumpWithCaps.contains("插件存储"))
+        assertFalse(jumpWithCaps.contains("NOTIFICATIONS"))
+        assertFalse(jumpWithCaps.contains("SHA", ignoreCase = true))
+
+        val jumpWithoutCaps = formatPluginUpdateConfirmCopy(
+            name = "轻单",
+            currentVersion = "1.0.0",
+            targetVersion = "1.1.0",
+            addedCapabilities = emptySet(),
+        )
+        assertTrue(jumpWithoutCaps.contains("1.0.0"))
+        assertTrue(jumpWithoutCaps.contains("1.1.0"))
+        assertTrue(jumpWithoutCaps.contains("无需新增"))
+
+        val sameVersionCaps = formatPluginUpdateConfirmCopy(
+            name = "轻单",
+            currentVersion = "1.0.0",
+            targetVersion = "1.0.0",
+            addedCapabilities = setOf(PluginCapability.HAPTIC),
+        )
+        assertTrue(sameVersionCaps.contains("1.0.0"))
+        assertTrue(sameVersionCaps.contains("震动"))
+        assertFalse(sameVersionCaps.contains("从"))
+    }
+
+    @Test fun `mergeStoreCatalogEntries prefers higher version first and preserves backend LAN priority within same version`() {
+        val doc = PluginCatalogDocument("official", PluginSourceType.OFFICIAL, emptyList())
+        val lanOld = StoreCatalogEntry(
+            PluginCatalogItem("quick-notes", "轻单", "1.0.0", 3, "entry", downloadUrl = "http://lan/1.0.0.pljs"),
+            doc,
+            null,
+            publicCatalogUrl = null,
+        )
+        val publicNew = StoreCatalogEntry(
+            PluginCatalogItem("quick-notes", "轻单", "1.2.0", 3, "entry", downloadUrl = "https://public/1.2.0.pljs"),
+            doc,
+            null,
+            publicCatalogUrl = "https://public/catalog.json",
+        )
+        val mergedAcrossVersions = mergeStoreCatalogEntries(listOf(lanOld, publicNew)).single()
+        assertEquals("1.2.0", mergedAcrossVersions.item.version)
+        assertEquals("https://public/1.2.0.pljs", mergedAcrossVersions.item.downloadUrl)
+        assertEquals(listOf("1.0.0"), mergedAcrossVersions.fallbackCandidates.map { it.item.version })
+
+        val lanNew = StoreCatalogEntry(
+            PluginCatalogItem("quick-notes", "轻单", "1.2.0", 3, "entry", downloadUrl = "http://lan/1.2.0.pljs"),
+            doc,
+            null,
+            publicCatalogUrl = null,
+        )
+        val mergedSameHighestVersion = mergeStoreCatalogEntries(listOf(lanOld, lanNew, publicNew)).single()
+        assertEquals("http://lan/1.2.0.pljs", mergedSameHighestVersion.item.downloadUrl)
+        assertEquals(
+            listOf("https://public/1.2.0.pljs", "http://lan/1.0.0.pljs"),
+            mergedSameHighestVersion.fallbackCandidates.map { it.item.downloadUrl },
+        )
+    }
 }

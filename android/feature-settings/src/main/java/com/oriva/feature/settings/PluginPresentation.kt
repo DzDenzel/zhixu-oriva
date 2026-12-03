@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import com.oriva.plugin.CustomPluginSource
+import com.oriva.plugin.InstalledPluginRecord
 import com.oriva.plugin.PluginCapability
 import com.oriva.plugin.PluginContribution
 import com.oriva.plugin.PluginMetadataValidator
@@ -169,4 +170,180 @@ internal fun safeOpenExternalUrl(context: Context, url: String): Boolean {
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safe)))
         true
     }.getOrDefault(false)
+}
+
+internal enum class PluginCatalogUpdateKind {
+    NEW_VERSION,
+    CAPABILITY_EXPANSION,
+}
+
+internal data class PluginCatalogUpdateMatch<T>(
+    val entry: T,
+    val kind: PluginCatalogUpdateKind,
+    val version: String,
+    val sha256: String,
+    val addedCapabilities: Set<PluginCapability>,
+)
+
+private data class ParsedPluginVersion(
+    val segments: List<String>,
+    val preRelease: String?,
+)
+
+private fun stripOptionalVersionPrefix(raw: String): String {
+    val trimmed = raw.trim()
+    return if (trimmed.startsWith("v", ignoreCase = true) && trimmed.getOrNull(1)?.isDigit() == true) {
+        trimmed.substring(1)
+    } else {
+        trimmed
+    }
+}
+
+private fun parseDottedPluginVersion(raw: String): ParsedPluginVersion? {
+    val noPrefix = stripOptionalVersionPrefix(raw)
+    if (noPrefix.isEmpty()) return null
+    val withoutBuild = noPrefix.substringBefore('+')
+    val dashIndex = withoutBuild.indexOf('-')
+    val core = if (dashIndex >= 0) withoutBuild.substring(0, dashIndex) else withoutBuild
+    val preRelease = if (dashIndex >= 0) {
+        val rawPre = withoutBuild.substring(dashIndex + 1)
+        if (rawPre.isEmpty()) return null
+        rawPre
+    } else {
+        null
+    }
+    val parts = core.split('.')
+    if (parts.isEmpty() || parts.any { it.isEmpty() || !it.all(Char::isDigit) }) return null
+    return ParsedPluginVersion(parts, preRelease)
+}
+
+private fun compareNumericStrings(left: String, right: String): Int {
+    val l = left.trimStart('0').ifEmpty { "0" }
+    val r = right.trimStart('0').ifEmpty { "0" }
+    if (l.length != r.length) return l.length.compareTo(r.length)
+    return l.compareTo(r)
+}
+
+private fun compareNaturalStrings(left: String, right: String): Int {
+    var i = 0
+    var j = 0
+    while (i < left.length && j < right.length) {
+        val leftDigit = left[i].isDigit()
+        val rightDigit = right[j].isDigit()
+        if (leftDigit && rightDigit) {
+            val lEnd = (i until left.length).firstOrNull { !left[it].isDigit() } ?: left.length
+            val rEnd = (j until right.length).firstOrNull { !right[it].isDigit() } ?: right.length
+            val cmp = compareNumericStrings(left.substring(i, lEnd), right.substring(j, rEnd))
+            if (cmp != 0) return cmp
+            i = lEnd
+            j = rEnd
+        } else {
+            val lEnd = if (leftDigit) i + 1 else (i until left.length).firstOrNull { left[it].isDigit() } ?: left.length
+            val rEnd = if (rightDigit) j + 1 else (j until right.length).firstOrNull { right[it].isDigit() } ?: right.length
+            val cmp = left.substring(i, lEnd).compareTo(right.substring(j, rEnd), ignoreCase = true)
+            if (cmp != 0) return cmp
+            i = lEnd
+            j = rEnd
+        }
+    }
+    return left.length.compareTo(right.length)
+}
+
+private fun comparePreRelease(left: String, right: String): Int {
+    val lParts = left.split('.')
+    val rParts = right.split('.')
+    val count = minOf(lParts.size, rParts.size)
+    for (idx in 0 until count) {
+        val l = lParts[idx]
+        val r = rParts[idx]
+        val lNum = l.isNotEmpty() && l.all(Char::isDigit)
+        val rNum = r.isNotEmpty() && r.all(Char::isDigit)
+        val cmp = when {
+            lNum && rNum -> compareNumericStrings(l, r)
+            lNum != rNum -> if (lNum) -1 else 1
+            else -> compareNaturalStrings(l, r)
+        }
+        if (cmp != 0) return cmp
+    }
+    return lParts.size.compareTo(rParts.size)
+}
+
+internal fun comparePluginVersions(left: String, right: String): Int {
+    val parsedLeft = parseDottedPluginVersion(left)
+    val parsedRight = parseDottedPluginVersion(right)
+    if (parsedLeft == null || parsedRight == null) {
+        return compareNaturalStrings(left.trim(), right.trim())
+    }
+    val maxSegments = maxOf(parsedLeft.segments.size, parsedRight.segments.size)
+    for (idx in 0 until maxSegments) {
+        val cmp = compareNumericStrings(
+            parsedLeft.segments.getOrElse(idx) { "0" },
+            parsedRight.segments.getOrElse(idx) { "0" },
+        )
+        if (cmp != 0) return cmp
+    }
+    return when {
+        parsedLeft.preRelease == null && parsedRight.preRelease == null -> 0
+        parsedLeft.preRelease == null -> 1
+        parsedRight.preRelease == null -> -1
+        else -> comparePreRelease(parsedLeft.preRelease, parsedRight.preRelease)
+    }
+}
+
+internal fun resolveInstalledPluginUpdate(
+    record: InstalledPluginRecord,
+    entries: List<StoreCatalogEntry>,
+): PluginCatalogUpdateMatch<StoreCatalogEntry>? {
+    val sameSource = entries.filter {
+        it.item.id == record.manifest.id && it.document.sourceId == record.manifest.sourceId
+    }
+    val newVersionCandidate = sameSource
+        .filter { comparePluginVersions(it.item.version, record.manifest.version) > 0 }
+        .maxWithOrNull { a, b -> comparePluginVersions(a.item.version, b.item.version) }
+    if (newVersionCandidate != null) {
+        val addedCapabilities = newVersionCandidate.item.requiredCapabilities - record.manifest.requiredCapabilities
+        return PluginCatalogUpdateMatch(
+            entry = newVersionCandidate,
+            kind = PluginCatalogUpdateKind.NEW_VERSION,
+            version = newVersionCandidate.item.version,
+            sha256 = newVersionCandidate.item.sha256,
+            addedCapabilities = addedCapabilities,
+        )
+    }
+    val expansionCandidate = sameSource.firstOrNull { candidate ->
+        candidate.item.version == record.manifest.version &&
+            candidate.item.sha256.isNotBlank() &&
+            !candidate.item.sha256.equals(record.sha256, ignoreCase = true) &&
+            candidate.item.requiredCapabilities.any { it !in record.manifest.requiredCapabilities }
+    } ?: return null
+    val addedCapabilities = expansionCandidate.item.requiredCapabilities - record.manifest.requiredCapabilities
+    return PluginCatalogUpdateMatch(
+        entry = expansionCandidate,
+        kind = PluginCatalogUpdateKind.CAPABILITY_EXPANSION,
+        version = expansionCandidate.item.version,
+        sha256 = expansionCandidate.item.sha256,
+        addedCapabilities = addedCapabilities,
+    )
+}
+
+internal fun formatPluginUpdateConfirmCopy(
+    name: String,
+    currentVersion: String,
+    targetVersion: String,
+    addedCapabilities: Set<PluginCapability>,
+): String {
+    val vCurrent = "v${stripOptionalVersionPrefix(currentVersion)}"
+    val vTarget = "v${stripOptionalVersionPrefix(targetVersion)}"
+    val lead = if (targetVersion != currentVersion) {
+        "将「$name」从 $vCurrent 更新至 $vTarget，并保留现有配置与开关状态。"
+    } else {
+        "更新「$name」（$vTarget），并保留现有配置与开关状态。"
+    }
+    val capabilityClause = if (addedCapabilities.isEmpty()) {
+        "无需新增额外系统权限。"
+    } else {
+        val summary = addedCapabilities.joinToString("、", transform = ::pluginCapabilityLabel)
+        "新版新增权限：$summary。"
+    }
+    return lead + capabilityClause
 }

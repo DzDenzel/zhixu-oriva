@@ -7,6 +7,7 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, type ApiClient } from '../src/api/client';
+import { Shell } from '../src/components/Shell';
 import { ExtensionPage } from '../src/pages/ExtensionPage';
 import { PluginsPage } from '../src/pages/PluginsPage';
 import { parseContributions } from '../src/plugins/contributions';
@@ -14,6 +15,11 @@ import { verifyPluginPackage } from '../src/plugins/package';
 import { PluginContext, PluginSlot } from '../src/plugins/PluginSlot';
 import { PluginSession, storageSnapshot, type StoreEntry } from '../src/plugins/session';
 import { runPlugin } from '../src/plugins/sandbox';
+import {
+  comparePluginVersions,
+  countPendingPluginUpdates,
+  resolveInstalledPluginUpdate,
+} from '../src/plugins/updates';
 import type { PluginRecord, UserPlugin } from '../src/types';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
@@ -399,7 +405,7 @@ describe('Web plugin runtime and sync', () => {
     expect(() => storageSnapshot(many, 'mine')).toThrow('插件存储已满');
   });
 
-  it('offers explicit 更新版本 action for unavailable same-version digest changes in PluginsPage', async () => {
+  it('offers explicit 立即更新 action for unavailable same-version digest changes in PluginsPage', async () => {
     const { entry } = await signedEntry();
     const installFn = vi.fn().mockResolvedValue(undefined);
     const session = { install: installFn } as unknown as PluginSession;
@@ -419,12 +425,193 @@ describe('Web plugin runtime and sync', () => {
       />,
       dom,
     );
-    const btn = [...dom.querySelectorAll('button')].find((b) => b.textContent === '更新版本');
+    const tag = [...dom.querySelectorAll('.tag')].find((el) => el.textContent === '待更新');
+    expect(tag).toBeTruthy();
+    const btn = [...dom.querySelectorAll('button')].find((b) => b.textContent === '立即更新');
     expect(btn).toBeTruthy();
     await act(() => btn!.click());
-    const confirm = [...dom.querySelectorAll('button')].find((b) => b.textContent === '确认安装');
+    expect(dom.querySelector('#install-plugin-title')?.textContent).toBe(`更新「${entry.name}」？`);
+    const confirm = [...dom.querySelectorAll('button')].find((b) => b.textContent === '确认更新');
+    expect(confirm).toBeTruthy();
     await act(() => confirm!.click());
     expect(installFn).toHaveBeenCalledOnce();
+  });
+
+  it('compares semver plugin versions, resolves updates, and counts pending updates', () => {
+    expect(comparePluginVersions('0.1.0', '0.2.0')).toBeLessThan(0);
+    expect(comparePluginVersions('0.2.0', '0.10.0')).toBeLessThan(0);
+    expect(comparePluginVersions('0.10.0', '0.2.0')).toBeGreaterThan(0);
+    expect(comparePluginVersions('1.0.0-rc.1', '1.0.0')).toBeLessThan(0);
+    expect(comparePluginVersions('1.0.0', '1.0.0-rc.1')).toBeGreaterThan(0);
+    expect(comparePluginVersions('1.0.0', '1.0.0')).toBe(0);
+
+    const v010: StoreEntry = { ...officialEntry, version: '0.1.0', requiredCapabilities: ['QUERY_TODAY', 'FEEDBACK'] };
+    const v020: StoreEntry = { ...officialEntry, version: '0.2.0', requiredCapabilities: ['QUERY_TODAY', 'FEEDBACK', 'STORAGE'] };
+    const v0100: StoreEntry = { ...officialEntry, version: '0.10.0', requiredCapabilities: ['QUERY_TODAY', 'FEEDBACK', 'STORAGE'] };
+    const digestEntry: StoreEntry = { ...officialEntry, id: 'daily-quote', version: '1.0.0' };
+    const otherSourceEntry: StoreEntry = { ...officialEntry, id: 'other-plugin', sourceId: 'community', channel: 'third-party', version: '2.0.0' };
+
+    const versionInstall: UserPlugin = {
+      pluginId: 'focus-advice',
+      pluginVersion: '0.1.0',
+      sourceId: 'official',
+      enabled: true,
+      deleted: false,
+      syncVersion: 1,
+      configJson: null,
+    };
+    const digestInstall: UserPlugin = {
+      pluginId: 'daily-quote',
+      pluginVersion: '1.0.0',
+      sourceId: 'official',
+      enabled: true,
+      deleted: false,
+      syncVersion: 1,
+      configJson: null,
+    };
+    const unavailableInstall: UserPlugin = {
+      pluginId: 'missing-pkg',
+      pluginVersion: '1.0.0',
+      sourceId: 'official',
+      enabled: true,
+      deleted: false,
+      syncVersion: 1,
+      configJson: null,
+    };
+    const deletedInstall: UserPlugin = { ...versionInstall, deleted: true };
+    const differentSourceInstall: UserPlugin = {
+      pluginId: 'other-plugin',
+      pluginVersion: '1.0.0',
+      sourceId: 'official',
+      enabled: true,
+      deleted: false,
+      syncVersion: 1,
+      configJson: null,
+    };
+
+    const catalog = [v010, v020, v0100, digestEntry, otherSourceEntry];
+
+    expect(resolveInstalledPluginUpdate(versionInstall, catalog, [])).toEqual({
+      kind: 'version',
+      entry: v0100,
+      addedCapabilities: ['STORAGE'],
+    });
+    expect(resolveInstalledPluginUpdate(digestInstall, catalog, ['daily-quote'])).toEqual({
+      kind: 'digest-refresh',
+      entry: digestEntry,
+      addedCapabilities: [],
+    });
+    expect(resolveInstalledPluginUpdate(unavailableInstall, catalog, ['missing-pkg'])).toEqual({
+      kind: 'unavailable',
+      entry: null,
+      addedCapabilities: [],
+    });
+    expect(resolveInstalledPluginUpdate(digestInstall, catalog, [])).toBeNull();
+    expect(resolveInstalledPluginUpdate(differentSourceInstall, catalog, [])).toBeNull();
+
+    expect(
+      countPendingPluginUpdates(
+        [versionInstall, digestInstall, unavailableInstall, deletedInstall, differentSourceInstall],
+        catalog,
+        ['daily-quote', 'missing-pkg'],
+      ),
+    ).toBe(2);
+  });
+
+  it('offers smooth version upgrade in PluginsPage without duplicating 0.2.0 in 发现插件', async () => {
+    const { entry } = await signedEntry();
+    const v020Entry: StoreEntry = {
+      ...entry,
+      version: '0.2.0',
+      downloadUrl: '/api/v1/plugins/artifacts/official/plugin-focus-advice-0.2.0.pljs',
+    };
+    const installFn = vi.fn().mockResolvedValue(undefined);
+    const session = { install: installFn } as unknown as PluginSession;
+    const notify = vi.fn();
+
+    render(
+      <PluginsPage
+        session={session}
+        state={{
+          catalog: [v020Entry],
+          active: [],
+          installs: [{
+            pluginId: entry.id,
+            pluginVersion: '0.1.0',
+            sourceId: entry.sourceId,
+            enabled: true,
+            deleted: false,
+            syncVersion: 1,
+            configJson: null,
+          }],
+          unavailable: [],
+          loading: false,
+          revision: 1,
+        }}
+        onNotify={notify}
+      />,
+      dom,
+    );
+
+    const installedSection = dom.querySelector('section[aria-labelledby="installed-plugins"]');
+    expect(installedSection?.querySelector('.tag')?.textContent).toBe('可升级 v0.2.0');
+    expect(installedSection?.textContent).toContain('确认前可继续使用旧版');
+    const upgradeBtn = [...(installedSection?.querySelectorAll('button') ?? [])].find((b) => b.textContent === '升级到 v0.2.0');
+    expect(upgradeBtn).toBeTruthy();
+
+    const discoverSection = dom.querySelector('section[aria-labelledby="discover-plugins"]');
+    expect(discoverSection?.querySelectorAll('article')).toHaveLength(0);
+    expect(discoverSection?.textContent).toContain('暂无可安装的插件');
+
+    await act(() => upgradeBtn!.click());
+    expect(dom.querySelector('#install-plugin-title')?.textContent).toBe(`升级「${v020Entry.name}」至 v0.2.0？`);
+    const confirm = [...dom.querySelectorAll('button')].find((b) => b.textContent === '确认更新');
+    expect(confirm).toBeTruthy();
+    await act(() => confirm!.click());
+    expect(installFn).toHaveBeenCalledOnce();
+    expect(installFn).toHaveBeenCalledWith(v020Entry);
+  });
+
+  it('renders nav-badge on /plugins in Shell when pluginUpdateCount > 0 and omits it when 0', () => {
+    render(
+      <Shell
+        currentPath="/today"
+        me={null}
+        theme="light"
+        toast={null}
+        pluginUpdateCount={2}
+        onDismissToast={vi.fn()}
+        onToggleTheme={vi.fn()}
+        onLogout={vi.fn()}
+      >
+        <div>内容</div>
+      </Shell>,
+      dom,
+    );
+
+    const badge = dom.querySelector('a[href="/plugins"] .nav-badge');
+    expect(badge?.textContent).toBe('2');
+    expect(badge?.getAttribute('aria-label')).toBe('2 个扩展有新版本');
+    expect(dom.querySelectorAll('.nav-badge')).toHaveLength(1);
+
+    render(
+      <Shell
+        currentPath="/today"
+        me={null}
+        theme="light"
+        toast={null}
+        pluginUpdateCount={0}
+        onDismissToast={vi.fn()}
+        onToggleTheme={vi.fn()}
+        onLogout={vi.fn()}
+      >
+        <div>内容</div>
+      </Shell>,
+      dom,
+    );
+
+    expect(dom.querySelector('a[href="/plugins"] .nav-badge')).toBeNull();
+    expect(dom.querySelectorAll('.nav-badge')).toHaveLength(0);
   });
 
   it('renders a calm empty state in ExtensionPage when no plugin declares nav.extension or assistant.tool', async () => {

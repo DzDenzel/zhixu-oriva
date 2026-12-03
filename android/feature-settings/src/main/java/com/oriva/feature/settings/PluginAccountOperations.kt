@@ -163,13 +163,14 @@ suspend fun AppSync.installAccountPlugin(
     entry: PluginCatalogEntry,
     customSource: CustomPluginSource?,
     identity: AppSync.UserPluginWriteIdentity,
+    preserveExistingConfig: Boolean = false,
 ): PluginInstallResult {
     val manifest = entry.manifest
     val approval = userPluginInstallAuthorization(manifest.id, identity)
     if (approval != null && approval.sourceId != manifest.sourceId) {
         return PluginInstallResult.Failed("请先卸载已授权的扩展，再从新来源安装")
     }
-    val config = approval?.takeIf { it.version == manifest.version && it.signerSha256 != null }?.configJson
+    val config = approval?.takeIf { (it.version == manifest.version || preserveExistingConfig) && it.signerSha256 != null }?.configJson
     var pendingWrite: kotlinx.coroutines.Deferred<Unit>? = null
     return platform.install(
         entry = entry,
