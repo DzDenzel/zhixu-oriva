@@ -262,6 +262,21 @@ class AuditAndWindowsTests(unittest.TestCase):
     z.writestr('zhixu-oriva-2.6.0/backend/oriva-app/src/main/resources/application-prod.yml',prof_yml)
    with zipfile.ZipFile(r.io.BytesIO(prof_override.getvalue())) as z:
     with self.assertRaisesRegex(r.ReleaseError,err_pat):r.audit_archive(z)
+  for indexed_yml,err_pat in [
+   (
+    'spring:\n  datasource:\n    password[0]: ${ORIVA_DB_PASSWORD}\n  data:\n    redis:\n      password: ${ORIVA_REDIS_PASSWORD}\noriva:\n  jwt:\n    secret: ${ORIVA_JWT_SECRET}\n',
+    'Required backend secret env missing: ORIVA_DB_PASSWORD',
+   ),
+   (
+    'spring:\n  datasource[0]:\n    password: ${ORIVA_DB_PASSWORD}\n  data:\n    redis:\n      password: ${ORIVA_REDIS_PASSWORD}\noriva:\n  jwt:\n    secret: ${ORIVA_JWT_SECRET}\n',
+    'Required backend secret env missing: ORIVA_DB_PASSWORD',
+   ),
+  ]:
+   indexed_zip=r.io.BytesIO()
+   with zipfile.ZipFile(indexed_zip,'w') as z:
+    z.writestr('zhixu-oriva-2.6.0/backend/oriva-app/src/main/resources/application.yml',indexed_yml)
+   with zipfile.ZipFile(r.io.BytesIO(indexed_zip.getvalue())) as z:
+    with self.assertRaisesRegex(r.ReleaseError,err_pat):r.audit_archive(z)
  def test_invalid_api_endpoints_are_rejected_by_cli(self):
   script=Path(r.__file__).resolve()
   for endpoint in ['https:///api/v1/','https://example.invalid:bad/api/v1/','https://bad host/api/v1/']:

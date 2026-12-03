@@ -1202,7 +1202,8 @@ def _audit_spring_yaml(data, rel):
             need(not raw_val.startswith(('!', '{', '[')), label)
             scalar = _unquote_yaml_scalar(raw_val, label)
             register_node(norm_parts, is_leaf=True)
-            scalars[canon_dotted] = scalar
+            scalar_key = '.'.join(re.sub(r'[-_]', '', seg).lower() for seg in norm_parts)
+            scalars[scalar_key] = scalar
             if re.search(r'(?:password|secret|token)$', canon_parts[-1]):
                 _validate_spring_secret_value(canon_dotted, scalar, label)
     return scalars
