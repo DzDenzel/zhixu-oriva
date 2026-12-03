@@ -248,6 +248,20 @@ class AuditAndWindowsTests(unittest.TestCase):
   with zipfile.ZipFile(sep_segment,'w') as z:z.writestr('zhixu-oriva-2.6.0/backend/oriva-app/src/main/resources/application.yml',sep_yml)
   with zipfile.ZipFile(r.io.BytesIO(sep_segment.getvalue())) as z:
    with self.assertRaisesRegex(r.ReleaseError,'Unsupported Spring config override'):r.audit_archive(z)
+  for prof_yml,err_pat in [
+   ('spring:\n  data-source:\n    password: ${OTHER_DB_PASSWORD}\n','Required backend secret env missing: ORIVA_DB_PASSWORD'),
+   ('spring:\n  datasource:\n    pass-word: plaintext\n','Plain credential/config fallback'),
+   ('spring:\n  datasource:\n    pass_word: |\n      plaintext\n','Plain credential/config fallback'),
+   ('spring:\n  data:\n    re-dis:\n      pass_word: ${OTHER_REDIS}\n','Required backend secret env missing: ORIVA_REDIS_PASSWORD'),
+   ('oriva:\n  deployment:\n    setup_token: ${OTHER_SETUP_TOKEN}\n','Plain credential/config fallback'),
+   ('oriva:\n  jwt:\n    sec-ret: ${OTHER_JWT_SECRET}\n','Required backend secret env missing: ORIVA_JWT_SECRET'),
+  ]:
+   prof_override=r.io.BytesIO()
+   with zipfile.ZipFile(prof_override,'w') as z:
+    z.writestr('zhixu-oriva-2.6.0/backend/oriva-app/src/main/resources/application.yml',yml)
+    z.writestr('zhixu-oriva-2.6.0/backend/oriva-app/src/main/resources/application-prod.yml',prof_yml)
+   with zipfile.ZipFile(r.io.BytesIO(prof_override.getvalue())) as z:
+    with self.assertRaisesRegex(r.ReleaseError,err_pat):r.audit_archive(z)
  def test_invalid_api_endpoints_are_rejected_by_cli(self):
   script=Path(r.__file__).resolve()
   for endpoint in ['https:///api/v1/','https://example.invalid:bad/api/v1/','https://bad host/api/v1/']:

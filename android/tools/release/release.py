@@ -1044,8 +1044,8 @@ def _split_yaml_key_value(body, label):
     raise ReleaseError(label)
 
 
-def _validate_spring_secret_value(dotted, value, label):
-    if dotted == 'oriva.deployment.setup-token':
+def _validate_spring_secret_value(canon_dotted, value, label):
+    if canon_dotted == 'oriva.deployment.setuptoken':
         need(
             bool(re.fullmatch(r'\$\{ORIVA_SETUP_TOKEN(?::(?:\$\{PLANLOCK_SETUP_TOKEN:?\}|))?\}', value)),
             label,
@@ -1057,8 +1057,8 @@ def _validate_spring_secret_value(dotted, value, label):
         'spring.data.redis.password': ('ORIVA_REDIS_PASSWORD', 'PLANLOCK_REDIS_PASSWORD'),
         'oriva.jwt.secret': ('ORIVA_JWT_SECRET', 'PLANLOCK_JWT_SECRET'),
     }
-    if dotted in exact_bindings:
-        oriva_var, planlock_var = exact_bindings[dotted]
+    if canon_dotted in exact_bindings:
+        oriva_var, planlock_var = exact_bindings[canon_dotted]
         need(
             bool(re.fullmatch(rf'\$\{{{oriva_var}(?::\$\{{{planlock_var}\}})?\}}', value)),
             'Required backend secret env missing: ' + oriva_var,
@@ -1127,14 +1127,16 @@ def _audit_spring_yaml(data, rel):
                 key, raw_val = _split_yaml_key_value(body, label)
                 need(key not in seq_item_keys, 'Duplicate YAML key: ' + str(rel) + ':' + key)
                 seq_item_keys.add(key)
+                seq_canon_parts = canonical_parts(tuple(seg for seg in key.split('.') if seg))
+                seq_canon = '.'.join(seq_canon_parts)
                 if raw_val.startswith(('|', '>')):
-                    need(not re.search(r'(?i)(?:password|secret|token)$', key), label)
+                    need(not (seq_canon_parts and re.search(r'(?:password|secret|token)$', seq_canon_parts[-1])), label)
                     block_indent = indent
                 elif raw_val:
                     need(not raw_val.startswith(('&', '*', '!', '{', '[')), label)
                     scalar = _unquote_yaml_scalar(raw_val, label)
-                    if re.search(r'(?i)(?:^|[._-])(?:password|secret|token)$', key):
-                        _validate_spring_secret_value(key, scalar, label)
+                    if seq_canon_parts and re.search(r'(?:password|secret|token)$', seq_canon_parts[-1]):
+                        _validate_spring_secret_value(seq_canon, scalar, label)
                 continue
             seq_indent = None
             seq_item_keys = set()
@@ -1149,10 +1151,16 @@ def _audit_spring_yaml(data, rel):
                 if ':' in seq_body:
                     seq_key, seq_val = _split_yaml_key_value(seq_body, label)
                     seq_item_keys.add(seq_key)
-                    if seq_val:
+                    seq_canon_parts = canonical_parts(tuple(seg for seg in seq_key.split('.') if seg))
+                    seq_canon = '.'.join(seq_canon_parts)
+                    if seq_val.startswith(('|', '>')):
+                        need(not (seq_canon_parts and re.search(r'(?:password|secret|token)$', seq_canon_parts[-1])), label)
+                        block_indent = indent
+                    elif seq_val:
+                        need(not seq_val.startswith(('&', '*', '!', '{', '[')), label)
                         val_str = _unquote_yaml_scalar(seq_val, label)
-                        if re.search(r'(?i)(?:^|[._-])(?:password|secret|token)$', seq_key):
-                            _validate_spring_secret_value(seq_key, val_str, label)
+                        if seq_canon_parts and re.search(r'(?:password|secret|token)$', seq_canon_parts[-1]):
+                            _validate_spring_secret_value(seq_canon, val_str, label)
             continue
         need(not stack or indent >= stack[-1][0], label)
         if stack and indent == stack[-1][0]:
@@ -1173,6 +1181,7 @@ def _audit_spring_yaml(data, rel):
             'Unsupported Spring config override: ' + str(rel),
         )
         canon_parts = canonical_parts(norm_parts)
+        canon_dotted = '.'.join(canon_parts)
         need(
             not (len(canon_parts) >= 3 and canon_parts[:2] == ('spring', 'config') and canon_parts[2] in {'import', 'location', 'additionallocation'}),
             'Unsupported Spring config override: ' + str(rel),
@@ -1186,16 +1195,16 @@ def _audit_spring_yaml(data, rel):
             register_node(norm_parts, is_leaf=False)
             stack.append((indent, key, set()))
         elif raw_val[0] in ('|', '>'):
-            need(not re.search(r'(?i)(?:password|secret|token)$', norm_parts[-1]), label)
+            need(not re.search(r'(?:password|secret|token)$', canon_parts[-1]), label)
             register_node(norm_parts, is_leaf=True)
             block_indent = indent
         else:
             need(not raw_val.startswith(('!', '{', '[')), label)
             scalar = _unquote_yaml_scalar(raw_val, label)
-            dotted = register_node(norm_parts, is_leaf=True)
-            scalars[dotted] = scalar
-            if re.search(r'(?i)(?:^|[._-])(?:password|secret|token)$', norm_parts[-1]):
-                _validate_spring_secret_value(dotted, scalar, label)
+            register_node(norm_parts, is_leaf=True)
+            scalars[canon_dotted] = scalar
+            if re.search(r'(?:password|secret|token)$', canon_parts[-1]):
+                _validate_spring_secret_value(canon_dotted, scalar, label)
     return scalars
 
 
