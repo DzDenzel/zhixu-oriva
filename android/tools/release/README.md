@@ -44,13 +44,27 @@ package 检查工作区、构建 commit 和 unsigned APK 摘要，执行 zipalig
 5. 写本版本发布说明，包含功能范围、后端限制与升级说明。获得公开分发授权后执行：
 
 ```powershell
-python android/tools/release/release.py publish --notes work/releases/v2.0.1/notes.md
+python android/tools/release/release.py publish --notes work/releases/v2.6.0/notes.md
 python android/tools/release/release.py verify
 ```
 
-`v2.0.1` 是示例，目录应匹配当前 Android 版本。默认目标 `DzDenzel/zhixu-oriva`，origin 必须与目标完全一致；如用于其他仓库，使用 `--repo owner/repo`。publish 仅推当前 main 和当前版本 tag，从不 force push，不覆盖旧 tag 或已公开资产。既有 main 可正常快进推送。遇到非快进错误，先由开发者解决分支差异。
+`v2.6.0` 是示例，目录应匹配当前 Android 版本。默认目标 `DzDenzel/zhixu-oriva`，origin 必须与目标完全一致；如用于其他仓库，使用 `--repo owner/repo`。publish 仅推当前 main 和当前版本 tag，从不 force push，不覆盖旧 tag 或已公开资产。既有 main 可正常快进推送。遇到非快进错误，先由开发者解决分支差异。
 
 中断后直接重跑同一 publish 命令：优先按保存的 Release ID 恢复；状态丢失时通过授权分页列表发现同 tag 草稿。按远端 tag/Release 实际状态恢复，同摘要已上传资产复用，不同摘要或额外资产停止。全部资产成功才公开草稿。已公开且完全一致时核验后结束；修改或补充已公开 Release 内容需另行处理，不静默替换。
+
+## 旧包名过渡迁移桥（`com.planlock.app`）
+
+自 v2.6.0（`CHANGE-072` / `ADR-026`）起，正式包（`com.oriva.app`、`versionName = "2.6.0"`）继续沿用上方 5 资产发布契约（`zhixu-oriva-<version>.apk`、`zhixu-oriva-<version>-source.zip`、`oriva-release.cer`、`release-manifest.json`、`SHA256SUMS`）；供旧版 `com.planlock.app` 覆盖升级导出数据的过渡迁移桥 APK 单独构建与签名，不得替代正式包进入 5 资产目录：
+
+```powershell
+cd android
+.\gradlew.bat -g .gradle-home --console=plain :app:assembleRelease -PORIVA_USE_MOCK=false -PorivaLegacyBridge=true -PorivaApplicationId=com.planlock.app
+.\gradlew.bat --stop -g .gradle-home
+```
+
+- 过渡迁移桥产物须使用与历史 `com.planlock.app` 发布相同的正式 keystore 进行 `zipalign` 与 `apksigner` 签名，才能覆盖安装保留本地数据；
+- `release.py` 提供 `verify_legacy_bridge_apk(apk, expected_version, expected_code, badging=...)` 辅助校验函数，核对 `IS_LEGACY_BRIDGE == true`、`APPLICATION_ID == "com.planlock.app"`、`VERSION_NAME == "<version>-bridge"` 及 `USE_MOCK == false`；`package` 步骤则强制拒绝将 `IS_LEGACY_BRIDGE == true` 的 APK 打入 `com.oriva.app` 正式发布包。
+- `plugin-sdk` 与 `web` 的 `npm ci` 步骤均使用 `--prefer-offline --no-audit --no-fund`，仅优先复用本地缓存且在无缓存时仍可联网拉取锁版本依赖。
 
 ## 克隆与证据
 

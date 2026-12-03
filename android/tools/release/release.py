@@ -596,13 +596,179 @@ def require_clean(root):
     need(git(root, 'branch', '--show-current') == 'main', 'Release from main')
 
 
+def _strip_kotlin_comments(text):
+    """Strip Kotlin line and nested block comments while keeping strings and line breaks intact."""
+    out = []
+    i = 0
+    n = len(text)
+    block_depth = 0
+    while i < n:
+        if block_depth > 0:
+            if text.startswith('/*', i):
+                block_depth += 1
+                out.append('  ')
+                i += 2
+            elif text.startswith('*/', i):
+                block_depth -= 1
+                out.append('  ')
+                i += 2
+            elif text[i] == '\n':
+                out.append('\n')
+                i += 1
+            else:
+                out.append(' ')
+                i += 1
+            continue
+        if text.startswith('"""', i):
+            end = text.find('"""', i + 3)
+            if end == -1:
+                out.append(text[i:])
+                break
+            out.append(text[i:end + 3])
+            i = end + 3
+            continue
+        if text[i] == '"':
+            j = i + 1
+            while j < n:
+                ch = text[j]
+                if ch == '\\' and j + 1 < n:
+                    j += 2
+                    continue
+                if ch == '"' or ch == '\n':
+                    j += 1
+                    break
+                j += 1
+            out.append(text[i:j])
+            i = j
+            continue
+        if text.startswith('//', i):
+            while i < n and text[i] != '\n':
+                out.append(' ')
+                i += 1
+            continue
+        if text.startswith('/*', i):
+            block_depth = 1
+            out.append('  ')
+            i += 2
+            continue
+        out.append(text[i])
+        i += 1
+    return ''.join(out)
+
+
+def _skip_ws(text, pos):
+    n = len(text)
+    while pos < n and text[pos].isspace():
+        pos += 1
+    return pos
+
+
+def _read_kotlin_string(text, pos):
+    n = len(text)
+    if pos >= n or text[pos] != '"':
+        return None
+    i = pos + 1
+    chars = []
+    while i < n:
+        ch = text[i]
+        if ch in '\r\n':
+            return None
+        if ch == '\\':
+            if i + 1 >= n:
+                return None
+            chars.append(text[i + 1])
+            i += 2
+            continue
+        if ch == '"':
+            return ''.join(chars), i + 1
+        chars.append(ch)
+        i += 1
+    return None
+
+
+def _skip_parens(text, pos):
+    n = len(text)
+    if pos >= n or text[pos] != '(':
+        return None
+    depth = 1
+    i = pos + 1
+    while i < n and depth > 0:
+        ch = text[i]
+        if ch == '"':
+            lit = _read_kotlin_string(text, i)
+            if lit is None:
+                return None
+            _, i = lit
+            continue
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+        i += 1
+    return i if depth == 0 else None
+
+
+def _parse_version_name_rhs(text, pos):
+    """Parse either a string literal or `if (...) "<bridge>" else "<release>"` versionName RHS."""
+    n = len(text)
+    pos = _skip_ws(text, pos)
+    if pos < n and text[pos] == '"':
+        parsed = _read_kotlin_string(text, pos)
+        if parsed is None:
+            return None
+        value, pos = parsed
+    elif text.startswith('if', pos) and pos + 2 < n and (text[pos + 2].isspace() or text[pos + 2] == '('):
+        pos = _skip_ws(text, pos + 2)
+        pos = _skip_parens(text, pos)
+        if pos is None:
+            return None
+        pos = _skip_ws(text, pos)
+        braced_if = pos < n and text[pos] == '{'
+        if braced_if:
+            pos = _skip_ws(text, pos + 1)
+        if_branch = _read_kotlin_string(text, pos)
+        if if_branch is None:
+            return None
+        _, pos = if_branch
+        pos = _skip_ws(text, pos)
+        if braced_if:
+            if pos >= n or text[pos] != '}':
+                return None
+            pos = _skip_ws(text, pos + 1)
+        if not (text.startswith('else', pos) and pos + 4 < n and (text[pos + 4].isspace() or text[pos + 4] in '{"')):
+            return None
+        pos = _skip_ws(text, pos + 4)
+        braced_else = pos < n and text[pos] == '{'
+        if braced_else:
+            pos = _skip_ws(text, pos + 1)
+        else_branch = _read_kotlin_string(text, pos)
+        if else_branch is None:
+            return None
+        value, pos = else_branch
+        if braced_else:
+            pos = _skip_ws(text, pos)
+            if pos >= n or text[pos] != '}':
+                return None
+            pos += 1
+    else:
+        return None
+    while pos < n and text[pos] in ' \t\r':
+        pos += 1
+    if pos < n and text[pos] not in ';\n':
+        return None
+    return value
+
+
 def version(root):
-    text = (root/'android/app/build.gradle.kts').read_text('utf8')
-    name = re.search(r'versionName\s*=\s*"([^"]+)"', text)
-    code = re.search(r'versionCode\s*=\s*(\d+)', text)
-    need(name and code, 'Android version configuration missing')
-    need(re.fullmatch(r'\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?', name[1]), 'Unsafe version name')
-    return name[1], int(code[1])
+    text = _strip_kotlin_comments((root/'android/app/build.gradle.kts').read_text('utf8'))
+    name_matches = list(re.finditer(r'(?:^|[;\n])[ \t]*versionName[ \t]*=', text, re.MULTILINE))
+    code_matches = list(re.finditer(r'(?:^|[;\n])[ \t]*versionCode[ \t]*=[ \t]*(\d+)(?=[ \t]*(?:[;\n]|$))', text, re.MULTILINE))
+    need(len(name_matches) == 1 and len(code_matches) == 1, 'Android version configuration missing')
+    resolved_name = _parse_version_name_rhs(text, name_matches[0].end())
+    need(resolved_name is not None, 'Android version configuration missing')
+    need(re.fullmatch(r'\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?', resolved_name), 'Unsafe version name')
+    need(not re.search(r'(?:^|[.-])bridge(?:$|[.-])', resolved_name, re.IGNORECASE), 'Unsafe version name')
+    return resolved_name, int(code_matches[0].group(1))
 
 
 def make_plan(root, api_base_url=None, maven='mvn', npm='npm', maven_repo=None, maven_settings=None):
@@ -625,7 +791,7 @@ def make_plan(root, api_base_url=None, maven='mvn', npm='npm', maven_repo=None, 
         [wrapper, '-g', home, '--console=plain', 'clean', 'testReleaseUnitTest', 'lintRelease', ':app:assembleRelease', '-PORIVA_USE_MOCK=false'],
         [wrapper, '--stop', '-g', home],
         maven_cmd,
-        [npm, 'ci'],
+        [npm, 'ci', '--prefer-offline', '--no-audit', '--no-fund'],
         [npm, 'run', 'verify'],
         [npm, 'ci', '--prefer-offline', '--no-audit', '--no-fund'],
         [npm, 'test'],
@@ -802,10 +968,11 @@ def audit_archive(z):
             for match in re.finditer(rb'(?im)^\s*(?:password|secret|token)\s*:\s*([^\r\n#]+)', data):
                 value = match[1].strip().strip(b'\"\'')
                 actions_secret = rel.parts[:2] == ('.github','workflows') and re.fullmatch(rb'\$\{\{\s*secrets\.[A-Z][A-Z0-9_]*\s*\}\}', value)
-                need(not value or re.fullmatch(rb'\$\{[A-Z][A-Z0-9_]*\}', value) or actions_secret, 'Plain credential/config fallback: '+str(rel))
+                env_placeholder = re.fullmatch(rb'\$\{[A-Z][A-Z0-9_]*(?::\$\{[A-Z][A-Z0-9_]*\})?\}', value)
+                need(not value or env_placeholder or actions_secret, 'Plain credential/config fallback: '+str(rel))
         if str(rel) == 'backend/oriva-app/src/main/resources/application.yml':
             for key in ['ORIVA_DB_PASSWORD','ORIVA_REDIS_PASSWORD','ORIVA_JWT_SECRET']:
-                need(('${'+key+'}').encode() in data, 'Required backend secret env missing: '+key)
+                need(re.search(rb'\$\{' + key.encode() + rb'(?::\$\{[A-Z][A-Z0-9_]*\})?\}', data), 'Required backend secret env missing: '+key)
     need(count > 0, 'Empty source archive')
     return count
 
@@ -832,7 +999,7 @@ def uleb(data, pos):
         shift += 7
 
 
-def dex_config(data):
+def dex_config(data, descriptor='Lcom/oriva/core/api/BuildConfig;'):
     ns, so = struct.unpack_from('<II', data, 0x38); nt, to = struct.unpack_from('<II', data, 0x40)
     nf, fo = struct.unpack_from('<II', data, 0x50); nc, co = struct.unpack_from('<II', data, 0x60)
     strings = []
@@ -842,7 +1009,7 @@ def dex_config(data):
     types = [strings[struct.unpack_from('<I', data, to+4*i)[0]] for i in range(nt)]
     for i in range(nc):
         row = struct.unpack_from('<8I', data, co+32*i)
-        if types[row[0]] != 'Lcom/oriva/core/api/BuildConfig;': continue
+        if types[row[0]] != descriptor: continue
         pos = row[6]; nstatic, pos = uleb(data, pos)
         for _ in range(3): _, pos = uleb(data, pos)
         fields = []; idx = 0
@@ -863,13 +1030,37 @@ def dex_config(data):
         return {name: vals[i] if i < len(vals) else False if typ == 'Z' else None for i, (name, typ) in enumerate(fields)}
 
 
-def apk_config(apk):
+def apk_config(apk, descriptor='Lcom/oriva/core/api/BuildConfig;'):
     with zipfile.ZipFile(apk) as z:
         for name in z.namelist():
             if re.fullmatch(r'classes\d*\.dex', name):
-                config = dex_config(z.read(name))
+                config = dex_config(z.read(name), descriptor=descriptor)
                 if config is not None: return config
-    raise ReleaseError('APK BuildConfig missing')
+    raise ReleaseError('APK BuildConfig missing' if descriptor == 'Lcom/oriva/core/api/BuildConfig;' else f'APK BuildConfig missing: {descriptor}')
+
+
+def verify_legacy_bridge_apk(apk, expected_version, expected_code, badging=None):
+    """Validate a CHANGE-072/ADR-026 com.planlock.app transition bridge release APK."""
+    expected_bridge_version = f'{expected_version}-bridge'
+    if badging is not None:
+        need(
+            f"versionName='{expected_bridge_version}'" in badging
+            and f"versionCode='{expected_code}'" in badging
+            and "name='com.planlock.app'" in badging
+            and 'application-debuggable' not in badging,
+            'Legacy bridge APK badging mismatch',
+        )
+    core_config = apk_config(apk)
+    need(core_config.get('USE_MOCK') is False and core_config.get('BUILD_TYPE') == 'release', 'Legacy bridge APK must use release real API')
+    app_config = apk_config(apk, 'Lcom/oriva/app/BuildConfig;')
+    need(
+        app_config.get('IS_LEGACY_BRIDGE') is True
+        and app_config.get('APPLICATION_ID') == 'com.planlock.app'
+        and app_config.get('VERSION_NAME') == expected_bridge_version
+        and app_config.get('VERSION_CODE') == expected_code,
+        'Legacy bridge APK BuildConfig mismatch',
+    )
+    return {'core': core_config, 'app': app_config}
 
 
 def verify_checksums(directory):
@@ -1025,6 +1216,8 @@ def package(root, plan, args, env):
     badging = execute([tools/('aapt.exe' if os.name == 'nt' else 'aapt'), 'dump', 'badging', apk], root, env, w/'aapt-badging.log')
     need("versionName='"+plan['version']+"'" in badging and "versionCode='"+str(plan['versionCode'])+"'" in badging and "name='com.oriva.app'" in badging and 'application-debuggable' not in badging, 'APK version/application/release mismatch')
     config = apk_config(apk); need(config.get('USE_MOCK') is False and config.get('BUILD_TYPE') == 'release', 'APK must use release real API')
+    app_config = apk_config(apk, 'Lcom/oriva/app/BuildConfig;')
+    need(app_config.get('IS_LEGACY_BRIDGE') is False and app_config.get('APPLICATION_ID') == 'com.oriva.app', 'Official release APK must not enable legacy bridge')
     if record.get('apiBaseUrl'): need(config['API_BASE_URL'] == record['apiBaseUrl'], 'Built API endpoint differs')
     source = directory/('zhixu-oriva-'+plan['version']+'-source.zip'); count = archive_source(root, commit, plan['version'], source)
     shutil.copy2(certificate, directory/'oriva-release.cer')
