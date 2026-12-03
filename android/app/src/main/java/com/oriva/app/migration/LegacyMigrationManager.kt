@@ -2,19 +2,16 @@ package com.oriva.app.migration
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageInfo
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import com.oriva.app.api.ConnectionConfig
 import com.oriva.app.api.ConnectionStore
 import com.oriva.app.api.TokenStore
 import com.oriva.app.api.orivaPreferences
 import com.oriva.app.record.RecordStore
+import com.oriva.app.sync.AppSync
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -55,13 +52,20 @@ internal object LegacyMigrationManager {
 
     suspend fun inspectLegacyPackage(context: Context): LegacyPackageStatus = withContext(Dispatchers.IO) {
         val pm = context.packageManager
-        val legacyPkg = findPackageInfo(pm, LegacyBridgeContract.LEGACY_PACKAGE) ?: return@withContext LegacyPackageStatus.NotInstalled
-        val ownDigests = signingDigests(pm, context.packageName)
-        val legacyDigests = extractDigests(legacyPkg)
-        val certMatched = ownDigests.isNotEmpty() && ownDigests.any { it in legacyDigests }
+        val legacyPkg = LegacyBridgeContract.findSignedPackageInfo(pm, LegacyBridgeContract.LEGACY_PACKAGE)
+            ?: return@withContext LegacyPackageStatus.NotInstalled
+        val certMatched = LegacyBridgeContract.signingLineageMatches(
+            pm = pm,
+            ownPackage = context.packageName,
+            otherPackage = LegacyBridgeContract.LEGACY_PACKAGE,
+        )
         val versionName = legacyPkg.versionName.orEmpty().ifBlank { "2.x" }
         if (!certMatched) {
             return@withContext LegacyPackageStatus.LegacyWithoutBridge(versionName, certMatched = false)
+        }
+        val provider = pm.resolveContentProvider(LegacyBridgeContract.BRIDGE_AUTHORITY, 0)
+        if (provider == null || provider.packageName != LegacyBridgeContract.LEGACY_PACKAGE || !provider.exported) {
+            return@withContext LegacyPackageStatus.LegacyWithoutBridge(versionName, certMatched = true)
         }
         val snapshot = queryBridgeSnapshot(context)
         if (snapshot != null) {
@@ -88,17 +92,21 @@ internal object LegacyMigrationManager {
     }
 
     suspend fun importFromBridge(context: Context, snapshot: LegacyBridgeSnapshot): Result<Unit> =
-        importFromBridge(context.orivaPreferences, snapshot)
+        importFromBridge(
+            store = context.orivaPreferences,
+            snapshot = snapshot,
+            withSessionChange = { block -> AppSync.get(context).withSessionChange { block() } },
+        )
 
     internal suspend fun importFromBridge(
         store: DataStore<Preferences>,
         snapshot: LegacyBridgeSnapshot,
         nowMs: () -> Long = { System.currentTimeMillis() },
+        withSessionChange: suspend (suspend () -> Unit) -> Unit = { it() },
     ): Result<Unit> = runCatching {
         withContext(Dispatchers.IO) {
             require(snapshot.schemaVersion >= 1) { "不支持的迁移快照版本" }
             require(snapshot.sourcePackage == LegacyBridgeContract.LEGACY_PACKAGE) { "迁移快照来源包名无效" }
-            check(!wasBridgeImported(store)) { "旧版连接迁移已完成，无需重复导入" }
 
             val apiUrl = snapshot.apiBaseUrl?.takeIf { it.isNotBlank() }
             val validatedConfig = if (apiUrl != null) {
@@ -111,14 +119,21 @@ internal object LegacyMigrationManager {
             } else {
                 null
             }
-            // Never import reusable bearer tokens across IPC; only import connection config and require fresh login.
-            TokenStore.changeConnection(store, validatedConfig)
-            store.edit { it[bridgeMigratedAtKey] = nowMs().coerceAtLeast(1L) }
+            withSessionChange {
+                // Never import reusable bearer tokens across IPC; atomically allocate a fresh
+                // local namespace, commit connection change, and record consumption in one transaction.
+                TokenStore.importLegacyBridgeConnection(
+                    store = store,
+                    next = validatedConfig,
+                    bridgeMigratedAtKey = bridgeMigratedAtKey,
+                    nowMs = nowMs().coerceAtLeast(1L),
+                )
+            }
         }
     }
 
     fun isPackageInstalled(context: Context, packageName: String): Boolean =
-        findPackageInfo(context.packageManager, packageName) != null
+        LegacyBridgeContract.findSignedPackageInfo(context.packageManager, packageName) != null
 
     fun launchPackage(context: Context, packageName: String): Boolean {
         val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
@@ -146,28 +161,4 @@ internal object LegacyMigrationManager {
             LegacyBridgeSnapshot.decodeOrNull(cursor.getString(idx))
         }
     }.getOrNull()
-
-    private fun findPackageInfo(pm: PackageManager, packageName: String): PackageInfo? = runCatching {
-        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else @Suppress("DEPRECATION") PackageManager.GET_SIGNATURES
-        if (Build.VERSION.SDK_INT >= 33) {
-            pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
-        } else {
-            @Suppress("DEPRECATION")
-            pm.getPackageInfo(packageName, flags)
-        }
-    }.getOrNull()
-
-    private fun signingDigests(pm: PackageManager, packageName: String): Set<String> =
-        findPackageInfo(pm, packageName)?.let(::extractDigests) ?: emptySet()
-
-    private fun extractDigests(info: PackageInfo): Set<String> {
-        val signatures = if (Build.VERSION.SDK_INT >= 28) {
-            val signing = info.signingInfo ?: return emptySet()
-            if (signing.hasMultipleSigners()) signing.apkContentsSigners else signing.signingCertificateHistory
-        } else {
-            @Suppress("DEPRECATION")
-            info.signatures
-        } ?: return emptySet()
-        return signatures.map { LegacyBridgeContract.sha256Hex(it.toByteArray()) }.toSet()
-    }
 }

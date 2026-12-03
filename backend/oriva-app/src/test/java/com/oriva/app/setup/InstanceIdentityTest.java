@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -155,6 +156,35 @@ class InstanceIdentityTest {
                 1, issued.payload().instanceId(), "https://evil.example.com",
                 issued.payload().nonce(), issued.payload().issuedAt(), issued.payload().expiresAt());
         assertThat(service.verifyRelocationProof(issued.proof(), tampered, fixedNow.plusSeconds(60)).valid()).isFalse();
+    }
+
+    @Test
+    void corruptedPartialOrMismatchedDbKeyPairFailsClosedWithoutOverwriting() throws Exception {
+        // 1. Half-populated DB row (public present, private missing) must fail closed (never overwrite)
+        row.put("relocation_public_key", "not-empty-but-partial");
+        row.remove("relocation_private_key");
+        assertThatThrownBy(() -> service.ensureIdentity())
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThat(row.get("relocation_public_key")).isEqualTo("not-empty-but-partial");
+
+        // 2. Non-P256 curve (secp384r1) stored in DB must fail closed
+        var gen384 = java.security.KeyPairGenerator.getInstance("EC");
+        gen384.initialize(new java.security.spec.ECGenParameterSpec("secp384r1"));
+        var pair384 = gen384.generateKeyPair();
+        row.put("relocation_public_key", Base64.getEncoder().encodeToString(pair384.getPublic().getEncoded()));
+        row.put("relocation_private_key", Base64.getEncoder().encodeToString(pair384.getPrivate().getEncoded()));
+        assertThatThrownBy(() -> service.ensureIdentity())
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+
+        // 3. Mismatched P-256 public/private keypair must fail closed
+        var gen256 = java.security.KeyPairGenerator.getInstance("EC");
+        gen256.initialize(new java.security.spec.ECGenParameterSpec("secp256r1"));
+        var kpA = gen256.generateKeyPair();
+        var kpB = gen256.generateKeyPair();
+        row.put("relocation_public_key", Base64.getEncoder().encodeToString(kpA.getPublic().getEncoded()));
+        row.put("relocation_private_key", Base64.getEncoder().encodeToString(kpB.getPrivate().getEncoded()));
+        assertThatThrownBy(() -> service.ensureIdentity())
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
     }
 
     @Test

@@ -2,7 +2,6 @@ package com.oriva.app.migration
 
 import android.content.ContentProvider
 import android.content.ContentValues
-import android.content.pm.PackageManager
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
@@ -79,8 +78,7 @@ class LegacyBridgeContentProvider : ContentProvider() {
             callingPackage = callingPackage,
             callerPackages = callerPackages,
             signatureMatches = { pkg ->
-                @Suppress("DEPRECATION")
-                pm.checkSignatures(ctx.packageName, pkg) == PackageManager.SIGNATURE_MATCH
+                LegacyBridgeContract.signingLineageMatches(pm, ctx.packageName, pkg)
             },
         )
     }
@@ -92,8 +90,8 @@ class LegacyBridgeContentProvider : ContentProvider() {
 }
 
 /**
- * Enforces BOTH exact package identity (`com.oriva.app`) AND signing certificate match,
- * rejecting arbitrary shared-UID callers.
+ * Enforces non-null exact package identity (`com.oriva.app`), exclusive single-package UID ownership
+ * (rejecting shared-UID ambiguity and unattributed same-UID callers), and signing lineage match.
  */
 internal fun verifyBridgeCaller(
     callingUid: Int,
@@ -102,14 +100,14 @@ internal fun verifyBridgeCaller(
     callerPackages: Array<out String>?,
     signatureMatches: (String) -> Boolean,
 ) {
-    if (callingUid == myUid) return
-    if (callingPackage != null && callingPackage != LegacyBridgeContract.NEW_PACKAGE) {
-        throw SecurityException("Caller package $callingPackage is not authorized")
+    if (callingPackage != LegacyBridgeContract.NEW_PACKAGE) {
+        throw SecurityException("Caller package $callingPackage is not authorized (uid=$callingUid, myUid=$myUid)")
     }
     val packages = callerPackages.orEmpty()
-    val exactPackage = packages.firstOrNull { it == LegacyBridgeContract.NEW_PACKAGE }
-        ?: throw SecurityException("Caller UID $callingUid does not own ${LegacyBridgeContract.NEW_PACKAGE}")
-    if (!signatureMatches(exactPackage)) {
-        throw SecurityException("Caller $exactPackage signature does not match bridge provider")
+    if (packages.size != 1 || packages[0] != LegacyBridgeContract.NEW_PACKAGE) {
+        throw SecurityException("Caller UID $callingUid does not exclusively own ${LegacyBridgeContract.NEW_PACKAGE}")
+    }
+    if (!signatureMatches(LegacyBridgeContract.NEW_PACKAGE)) {
+        throw SecurityException("Caller ${LegacyBridgeContract.NEW_PACKAGE} signature does not match bridge provider")
     }
 }

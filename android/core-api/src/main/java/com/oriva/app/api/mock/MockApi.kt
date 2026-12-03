@@ -41,6 +41,9 @@ import com.oriva.app.api.dto.UnlockRecordRequest
 import com.oriva.app.api.dto.ViolationRecordRequest
 import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.ByteString.Companion.toByteString
+import java.security.KeyPairGenerator
+import java.security.spec.ECGenParameterSpec
 
 /**
  * 开发期 mock 实现：契约一致，返回固定数据，供 UI 并行开发。
@@ -48,6 +51,13 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 class MockApi : OrivaApi {
 
     private val token = AuthResponse(token = "mock-token", userId = 1L, deviceId = 1L, guestUserId = null)
+
+    private val mockInstanceId = "00000000-0000-4000-8000-000000000001"
+    private val mockPublicKeyBase64: String by lazy {
+        val generator = KeyPairGenerator.getInstance("EC")
+        generator.initialize(ECGenParameterSpec("secp256r1"))
+        generator.generateKeyPair().public.encoded.toByteString().base64()
+    }
 
     private var nextPlanId = 1000L
     private var nextScheduleId = 2000L
@@ -364,7 +374,14 @@ class MockApi : OrivaApi {
         )
 
     override suspend fun instanceIdentity(): ApiResponse<InstanceIdentityResponse> =
-        ApiResponse(0, "ok", InstanceIdentityResponse())
+        ApiResponse(
+            0,
+            "ok",
+            InstanceIdentityResponse(
+                instanceId = mockInstanceId,
+                relocationPublicKey = mockPublicKeyBase64,
+            ),
+        )
 
     override suspend fun issueRelocationProof(req: RelocationProofRequest): ApiResponse<RelocationProofResponse> =
         ApiResponse(1001, "未初始化或模拟环境不支持签发迁移证明")

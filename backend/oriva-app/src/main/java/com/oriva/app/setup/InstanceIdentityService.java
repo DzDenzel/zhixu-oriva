@@ -5,6 +5,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.math.BigInteger;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
@@ -14,8 +15,12 @@ import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.Signature;
+import java.security.interfaces.ECPrivateKey;
 import java.security.interfaces.ECPublicKey;
+import java.security.spec.ECFieldFp;
 import java.security.spec.ECGenParameterSpec;
+import java.security.spec.ECParameterSpec;
+import java.security.spec.ECPoint;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.time.Duration;
@@ -36,6 +41,12 @@ public class InstanceIdentityService {
     public static final int PROTOCOL_VERSION = 1;
     private static final Duration PROOF_TTL = Duration.ofMinutes(15);
     private static final Duration CLOCK_SKEW_TOLERANCE = Duration.ofSeconds(60);
+    private static final BigInteger P256_P = new BigInteger("FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF", 16);
+    private static final BigInteger P256_A = new BigInteger("FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFC", 16);
+    private static final BigInteger P256_B = new BigInteger("5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B", 16);
+    private static final BigInteger P256_GX = new BigInteger("6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296", 16);
+    private static final BigInteger P256_GY = new BigInteger("4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5", 16);
+    private static final BigInteger P256_N = new BigInteger("FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551", 16);
 
     private final JdbcTemplate jdbc;
     private final SecureRandom secureRandom = new SecureRandom();
@@ -82,24 +93,31 @@ public class InstanceIdentityService {
         if (instanceId == null) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "实例标识不可用");
         }
-        String publicKey = asNonBlankString(row.get("relocation_public_key"));
-        String privateKey = asNonBlankString(row.get("relocation_private_key"));
-        if (!isValidKeyPair(publicKey, privateKey)) {
+        String rawPublicKey = asNonBlankString(row.get("relocation_public_key"));
+        String rawPrivateKey = asNonBlankString(row.get("relocation_private_key"));
+        String publicKey;
+        if (rawPublicKey == null && rawPrivateKey == null) {
             KeyPair pair = generateP256KeyPair();
-            publicKey = Base64.getEncoder().encodeToString(pair.getPublic().getEncoded());
-            privateKey = Base64.getEncoder().encodeToString(pair.getPrivate().getEncoded());
+            String generatedPub = Base64.getEncoder().encodeToString(pair.getPublic().getEncoded());
+            String generatedPriv = Base64.getEncoder().encodeToString(pair.getPrivate().getEncoded());
             jdbc.update(
                     "UPDATE deployment_instance SET relocation_public_key = ?, relocation_private_key = ? "
-                            + "WHERE id = 1 AND (relocation_public_key IS NULL OR relocation_private_key IS NULL "
-                            + "OR relocation_public_key = '' OR relocation_private_key = '')",
-                    publicKey, privateKey);
+                            + "WHERE id = 1 AND (relocation_public_key IS NULL OR relocation_public_key = '') "
+                            + "AND (relocation_private_key IS NULL OR relocation_private_key = '')",
+                    generatedPub, generatedPriv);
             Map<String, Object> refreshed = jdbc.queryForMap(
                     "SELECT relocation_public_key, relocation_private_key FROM deployment_instance WHERE id = 1");
             String persistedPub = asNonBlankString(refreshed.get("relocation_public_key"));
             String persistedPriv = asNonBlankString(refreshed.get("relocation_private_key"));
-            if (isValidKeyPair(persistedPub, persistedPriv)) {
-                publicKey = persistedPub;
+            if (!isValidKeyPair(persistedPub, persistedPriv)) {
+                throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "实例迁移密钥对持久化失败或状态异常");
             }
+            publicKey = persistedPub;
+        } else {
+            if (!isValidKeyPair(rawPublicKey, rawPrivateKey)) {
+                throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "实例迁移密钥对已损坏或不匹配");
+            }
+            publicKey = rawPublicKey;
         }
         boolean initialized = toBoolean(row.get("initialized"));
         String label = initialized ? asNonBlankString(row.get("instance_label")) : null;
@@ -263,24 +281,64 @@ public class InstanceIdentityService {
         }
     }
 
-    private static boolean isValidKeyPair(String publicKeyB64, String privateKeyB64) {
+    private boolean isValidKeyPair(String publicKeyB64, String privateKeyB64) {
         if (publicKeyB64 == null || privateKeyB64 == null) {
             return false;
         }
         try {
-            decodePublicKey(publicKeyB64);
-            decodePrivateKey(privateKeyB64);
-            return true;
+            PublicKey pub = decodePublicKey(publicKeyB64);
+            PrivateKey priv = decodePrivateKey(privateKeyB64);
+            if (!(priv instanceof ECPrivateKey ecPriv) || !isSecp256r1Params(ecPriv.getParams())) {
+                return false;
+            }
+            byte[] challenge = new byte[32];
+            secureRandom.nextBytes(challenge);
+            Signature signer = Signature.getInstance("SHA256withECDSA");
+            signer.initSign(priv, secureRandom);
+            signer.update(challenge);
+            byte[] sig = signer.sign();
+
+            Signature verifier = Signature.getInstance("SHA256withECDSA");
+            verifier.initVerify(pub);
+            verifier.update(challenge);
+            return verifier.verify(sig);
         } catch (Exception ignored) {
             return false;
         }
     }
 
+    private static boolean isSecp256r1Params(ECParameterSpec params) {
+        if (params == null || !(params.getCurve().getField() instanceof ECFieldFp field)) {
+            return false;
+        }
+        return field.getP().equals(P256_P)
+                && params.getCurve().getA().equals(P256_A)
+                && params.getCurve().getB().equals(P256_B)
+                && params.getGenerator().getAffineX().equals(P256_GX)
+                && params.getGenerator().getAffineY().equals(P256_GY)
+                && params.getOrder().equals(P256_N)
+                && params.getCofactor() == 1;
+    }
+
     private static PublicKey decodePublicKey(String b64) throws Exception {
         byte[] bytes = Base64.getDecoder().decode(b64);
         PublicKey key = KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(bytes));
-        if (!(key instanceof ECPublicKey ecKey) || ecKey.getParams().getOrder().bitLength() != 256) {
-            throw new IllegalArgumentException("Expected EC P-256 public key");
+        if (!(key instanceof ECPublicKey ecKey) || !isSecp256r1Params(ecKey.getParams())) {
+            throw new IllegalArgumentException("Expected EC secp256r1 (P-256) public key");
+        }
+        ECPoint point = ecKey.getW();
+        if (ECPoint.POINT_INFINITY.equals(point)) {
+            throw new IllegalArgumentException("Invalid infinity EC point");
+        }
+        BigInteger x = point.getAffineX();
+        BigInteger y = point.getAffineY();
+        if (x.signum() < 0 || x.compareTo(P256_P) >= 0 || y.signum() < 0 || y.compareTo(P256_P) >= 0) {
+            throw new IllegalArgumentException("EC point out of range");
+        }
+        BigInteger lhs = y.modPow(BigInteger.TWO, P256_P);
+        BigInteger rhs = x.modPow(BigInteger.valueOf(3), P256_P).add(P256_A.multiply(x)).add(P256_B).mod(P256_P);
+        if (!lhs.equals(rhs)) {
+            throw new IllegalArgumentException("EC point not on secp256r1 curve");
         }
         return key;
     }

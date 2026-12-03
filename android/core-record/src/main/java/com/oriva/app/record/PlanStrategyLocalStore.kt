@@ -30,8 +30,10 @@ internal class PlanStrategyLocalStore(private val runner: RecordScopeRunner) {
     private val typeDao get() = runner.typeDao
 
     /** Catalogs are always read in the same data scope as their plans. */
-    suspend fun planTypes(): List<PlanTypeDefinition> = typeDao.all(runner.dataScope()).filterNot { it.deleted }.map {
-        PlanTypeDefinition(it.typeKey, it.name, it.color)
+    suspend fun planTypes(): List<PlanTypeDefinition> = runner.scopedTransaction {
+        typeDao.all(runner.dataScope()).filterNot { it.deleted }.map {
+            PlanTypeDefinition(it.typeKey, it.name, it.color)
+        }
     }
 
     suspend fun planTypeLabel(value: String?): String = PlanTypes.label(value, planTypes())
@@ -113,9 +115,13 @@ internal class PlanStrategyLocalStore(private val runner: RecordScopeRunner) {
 
     suspend fun plans(): List<PlanSnapshotEntity> = planDao.all()
 
-    suspend fun plan(id: Long): PlanSnapshotEntity? = planDao.byId(runner.resolvePlanId(id))
+    suspend fun plan(id: Long): PlanSnapshotEntity? = runner.scopedTransaction {
+        planDao.byId(runner.resolvePlanId(id))
+    }
 
-    suspend fun strategy(planId: Long): StrategySnapshotEntity? = strategyDao.byPlanId(runner.resolvePlanId(planId))
+    suspend fun strategy(planId: Long): StrategySnapshotEntity? = runner.scopedTransaction {
+        strategyDao.byPlanId(runner.resolvePlanId(planId))
+    }
 
     /** Commit the visible snapshot and immutable transmission intent in one Room transaction. */
     suspend fun updateLocalPlan(

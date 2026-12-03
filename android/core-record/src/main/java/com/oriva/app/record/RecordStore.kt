@@ -208,12 +208,14 @@ class RecordStore(
         consumedNonce: String? = null,
         instanceId: String? = null,
         nowMs: Long = System.currentTimeMillis(),
+        allowIdempotentNonce: Boolean = false,
     ) = database.migrateScopeAtomically(
         sourceScope = sourceScope,
         destinationScope = destinationScope,
         consumedNonce = consumedNonce,
         instanceId = instanceId,
         nowMs = nowMs,
+        allowIdempotentNonce = allowIdempotentNonce,
     )
 
     // ---- Plugins (v2.6 Room v13+) ----

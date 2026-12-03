@@ -3,11 +3,14 @@ package com.oriva.app.api
 import kotlinx.serialization.Serializable
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.math.BigInteger
 import java.net.URI
 import java.security.KeyFactory
 import java.security.PublicKey
 import java.security.Signature
 import java.security.interfaces.ECPublicKey
+import java.security.spec.ECFieldFp
+import java.security.spec.ECPoint
 import java.security.spec.X509EncodedKeySpec
 import java.util.Calendar
 import java.util.GregorianCalendar
@@ -142,11 +145,36 @@ class RelocationVerifier {
             return runCatching { decodeP256PublicKey(publicKeyBase64) }.isSuccess
         }
 
+        private val P256_P = BigInteger("FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF", 16)
+        private val P256_A = BigInteger("FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFC", 16)
+        private val P256_B = BigInteger("5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B", 16)
+        private val P256_GX = BigInteger("6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296", 16)
+        private val P256_GY = BigInteger("4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5", 16)
+        private val P256_N = BigInteger("FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551", 16)
+
         internal fun decodeP256PublicKey(publicKeyBase64: String): PublicKey {
             val bytes = decodeBase64(publicKeyBase64)
             val key = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(bytes))
             val ecKey = key as? ECPublicKey ?: throw IllegalArgumentException("Not an EC public key")
-            require(ecKey.params.order.bitLength() == 256) { "Expected P-256 EC key" }
+            val params = ecKey.params ?: throw IllegalArgumentException("Missing EC parameters")
+            val field = params.curve.field as? ECFieldFp ?: throw IllegalArgumentException("Expected prime field")
+            require(
+                field.p == P256_P &&
+                    params.curve.a == P256_A &&
+                    params.curve.b == P256_B &&
+                    params.generator.affineX == P256_GX &&
+                    params.generator.affineY == P256_GY &&
+                    params.order == P256_N &&
+                    params.cofactor == 1
+            ) { "Expected EC secp256r1 (P-256) public key" }
+            val point = ecKey.w
+            require(point != ECPoint.POINT_INFINITY) { "Invalid infinity EC point" }
+            val x = point.affineX
+            val y = point.affineY
+            require(x >= BigInteger.ZERO && x < P256_P && y >= BigInteger.ZERO && y < P256_P) { "EC point out of range" }
+            val lhs = y.modPow(BigInteger.valueOf(2), P256_P)
+            val rhs = x.modPow(BigInteger.valueOf(3), P256_P).add(P256_A.multiply(x)).add(P256_B).mod(P256_P)
+            require(lhs == rhs) { "EC point not on secp256r1 curve" }
             return ecKey
         }
 

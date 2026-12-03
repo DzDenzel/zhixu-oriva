@@ -121,13 +121,15 @@ internal class ExecutionHistoryStore(
         }
     }
 
-    suspend fun guestContentCount(scopes: List<String>): Int = scopes.distinct().sumOf { source ->
-        database.planSnapshotDao().all(source).size +
-            database.scheduleSnapshotDao().all(source).size +
-            typeDao.all(source).count { !it.deleted } +
-            database.journalSnapshotDao().active(source).size +
-            database.userPluginDao().active(source).size +
-            database.pluginRecordDao().all(source).count { !it.deleted }
+    suspend fun guestContentCount(scopes: List<String>): Int = runner.scopedTransaction {
+        scopes.distinct().sumOf { source ->
+            database.planSnapshotDao().all(source).size +
+                database.scheduleSnapshotDao().all(source).size +
+                typeDao.all(source).count { !it.deleted } +
+                database.journalSnapshotDao().active(source).size +
+                database.userPluginDao().active(source).size +
+                database.pluginRecordDao().all(source).count { !it.deleted }
+        }
     }
 
     /** Session owner invokes this only after a successful server merge (including local-only guests). */
@@ -453,17 +455,17 @@ internal class ExecutionHistoryStore(
         )
     }
 
-    suspend fun pending(): List<PendingRecordEntity> {
+    suspend fun pending(): List<PendingRecordEntity> = runner.scopedTransaction {
         val rows = pendingDao.all()
         val blocked = rows.filter { it.type == "sync_conflict" }.map { Json.decodeFromString<SyncConfirmation>(it.payload.orEmpty()).key }.toSet()
-        return rows.filterNot { it.type in METADATA_TYPES || it.syncEntityKey() in blocked }
+        rows.filterNot { it.type in METADATA_TYPES || it.syncEntityKey() in blocked }
     }
 
-    suspend fun pendingById(id: Long): PendingRecordEntity? {
-        val row = pendingDao.byId(id) ?: return null
-        if (row.type in METADATA_TYPES) return null
+    suspend fun pendingById(id: Long): PendingRecordEntity? = runner.scopedTransaction {
+        val row = pendingDao.byId(id) ?: return@scopedTransaction null
+        if (row.type in METADATA_TYPES) return@scopedTransaction null
         val key = row.syncEntityKey()
-        return row.takeUnless { key != null && pendingDao.byClientId("conflict:$key") != null }
+        row.takeUnless { key != null && pendingDao.byClientId("conflict:$key") != null }
     }
 
     suspend fun moveRestoredPlanRecords(oldId: Long, newId: Long) {

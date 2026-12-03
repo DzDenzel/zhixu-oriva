@@ -102,6 +102,26 @@ test('default official signing rejects mismatched keystore certificate before cr
   assert.match(firstMessage, /Default official signing certificate fingerprint mismatch/);
   const { access } = await import('node:fs/promises');
   await assert.rejects(access(destination));
+
+  // Default third-party signing must ALSO reject mismatched keystore certificate before creating destination
+  const thirdPartyKeystore = join(files.signing, 'oriva-thirdparty-dev.p12');
+  const thirdPartyDest = join(distDir, 'sample-thirdparty.pljs');
+  const genTp = spawnSync(keytool, [
+    '-genkeypair', '-storetype', 'PKCS12', '-keystore', thirdPartyKeystore,
+    '-storepass', password, '-keypass', password, '-alias', 'oriva-thirdparty-dev',
+    '-keyalg', 'RSA', '-dname', 'CN=Untrusted Third-Party Fixture', '-validity', '1',
+  ], { encoding: 'utf8', timeout: 15000 });
+  if (genTp.error) throw genTp.error;
+  assert.equal(genTp.status, 0);
+  const runTp = spawnSync('powershell.exe', [
+    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', files.script,
+    '-Package', unsigned, '-Destination', thirdPartyDest, '-Alias', 'oriva-thirdparty-dev',
+  ], { env: { ...process.env, ORIVA_PLUGIN_STOREPASS: password }, encoding: 'utf8', timeout: 20000 });
+  assert.ifError(runTp.error);
+  assert.equal(runTp.status, 1);
+  const tpMessage = runTp.stderr.split(/\r?\nAt\s/)[0].replace(/\r?\n/g, '');
+  assert.match(tpMessage, /Default third-party signing certificate fingerprint mismatch/);
+  await assert.rejects(access(thirdPartyDest));
 });
 
 test('official signing replaces an existing destination atomically and preserves it on failure', windowsOnly, async t => {

@@ -37,7 +37,9 @@ internal class JournalLocalStore(
             }
     }
 
-    suspend fun journal(id: Long): JournalSnapshotEntity? = journalDao.byId(runner.resolveJournalId(id))
+    suspend fun journal(id: Long): JournalSnapshotEntity? = runner.scopedTransaction {
+        journalDao.byId(runner.resolveJournalId(id))
+    }
 
     suspend fun saveJournalChange(
         entryDate: String,
@@ -288,7 +290,7 @@ internal class JournalLocalStore(
         }
     }
 
-    suspend fun exportJournalsMarkdown(mood: String? = null, query: String? = null): String {
+    suspend fun exportJournalsMarkdown(mood: String? = null, query: String? = null): String = runner.scopedTransaction {
         val items = journals(mood, query).map {
             JournalExportItem(
                 id = it.id,
@@ -299,6 +301,6 @@ internal class JournalLocalStore(
             )
         }
         val scopeLabel = if (runner.dataScope() == "local\nlocal") "本地游客模式" else "个人空间"
-        return JournalRules.exportMarkdown(items, scopeLabel = scopeLabel)
+        JournalRules.exportMarkdown(items, scopeLabel = scopeLabel)
     }
 }

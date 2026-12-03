@@ -18,7 +18,9 @@ internal class ScheduleLocalStore(private val runner: RecordScopeRunner) {
 
     suspend fun schedules(): List<ScheduleSnapshotEntity> = scheduleDao.all()
 
-    suspend fun schedule(id: Long): ScheduleSnapshotEntity? = scheduleDao.byId(runner.resolveScheduleId(id))
+    suspend fun schedule(id: Long): ScheduleSnapshotEntity? = runner.scopedTransaction {
+        scheduleDao.byId(runner.resolveScheduleId(id))
+    }
 
     suspend fun saveLocalSchedule(item: ScheduleSnapshotEntity) = scheduleDao.upsertAll(listOf(item))
 

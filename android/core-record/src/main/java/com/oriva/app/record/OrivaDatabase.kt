@@ -14,6 +14,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.oriva.app.api.dto.RhythmBehavior
+import com.oriva.app.api.dto.SyncPlanItem
+import com.oriva.app.api.dto.SyncStrategyItem
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import com.oriva.app.record.dao.PendingRecordDao
 import com.oriva.app.record.dao.BehaviorAggregateDao
 import com.oriva.app.record.dao.PlanSnapshotDao
@@ -89,9 +95,12 @@ abstract class OrivaDatabase : RoomDatabase() {
     abstract fun relocationNonceDao(): com.oriva.app.record.dao.RelocationNonceDao
 
     /**
-     * Atomically migrates legacy URL-keyed Room rows (`${oldUrl}\n${userId}`) to
-     * instance-keyed rows (`instance:${instanceUuid}\n${userId}`) and records the consumed
-     * relocation nonce inside a single SQLite `BEGIN IMMEDIATE` transaction.
+     * Atomically migrates Room rows from [sourceScope] to [destinationScope] and records the
+     * consumed relocation nonce inside a single SQLite `BEGIN IMMEDIATE` transaction.
+     *
+     * Colliding negative local IDs (`id < 0`) are deterministically remapped to fresh negative
+     * IDs across all dependent tables/payloads before moving scope. Strict `UPDATE` without
+     * `OR IGNORE` is used so any unexpected positive/key conflict aborts and rolls back cleanly.
      */
     fun migrateScopeAtomically(
         sourceScope: String?,
@@ -99,37 +108,293 @@ abstract class OrivaDatabase : RoomDatabase() {
         consumedNonce: String? = null,
         instanceId: String? = null,
         nowMs: Long = System.currentTimeMillis(),
+        allowIdempotentNonce: Boolean = false,
     ) {
         val hasScopeMove = !sourceScope.isNullOrBlank() && !destinationScope.isNullOrBlank() && sourceScope != destinationScope
         val hasNonce = !consumedNonce.isNullOrBlank() && !instanceId.isNullOrBlank()
         if (!hasScopeMove && !hasNonce) return
 
         val db = openHelper.writableDatabase
-        db.beginTransactionNonExclusive()
-        try {
-            if (hasNonce) {
-                db.query("SELECT 1 FROM consumed_relocation_nonces WHERE nonce = ?", arrayOf(consumedNonce)).use { cursor ->
-                    check(!cursor.moveToFirst()) { "迁移证明随机数已被消费" }
-                }
-                db.execSQL(
-                    "INSERT INTO consumed_relocation_nonces (nonce, instanceId, consumedAtMs) VALUES (?, ?, ?)",
-                    arrayOf(consumedNonce, instanceId, nowMs),
-                )
-            }
-            if (hasScopeMove) {
-                for (table in SCOPED_TABLES) {
-                    db.execSQL("UPDATE OR IGNORE $table SET scope = ? WHERE scope = ?", arrayOf(destinationScope, sourceScope))
-                    db.execSQL("DELETE FROM $table WHERE scope = ?", arrayOf(sourceScope))
-                }
-            }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
+        migrateScopeOnDatabase(
+            db = db,
+            sourceScope = sourceScope,
+            destinationScope = destinationScope,
+            consumedNonce = consumedNonce,
+            instanceId = instanceId,
+            nowMs = nowMs,
+            allowIdempotentNonce = allowIdempotentNonce,
+        )
         invalidationTracker.refreshVersionsAsync()
     }
 
     companion object {
+        internal fun migrateScopeOnDatabase(
+            db: SupportSQLiteDatabase,
+            sourceScope: String?,
+            destinationScope: String?,
+            consumedNonce: String? = null,
+            instanceId: String? = null,
+            nowMs: Long = System.currentTimeMillis(),
+            allowIdempotentNonce: Boolean = false,
+        ) {
+            val hasScopeMove = !sourceScope.isNullOrBlank() && !destinationScope.isNullOrBlank() && sourceScope != destinationScope
+            val hasNonce = !consumedNonce.isNullOrBlank() && !instanceId.isNullOrBlank()
+            if (!hasScopeMove && !hasNonce) return
+
+            db.beginTransactionNonExclusive()
+            try {
+                if (hasNonce) {
+                    db.query("SELECT instanceId FROM consumed_relocation_nonces WHERE nonce = ?", arrayOf(consumedNonce)).use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val existingInstance = cursor.getString(0)
+                            check(allowIdempotentNonce && existingInstance == instanceId) { "迁移证明随机数已被消费" }
+                        } else {
+                            db.execSQL(
+                                "INSERT INTO consumed_relocation_nonces (nonce, instanceId, consumedAtMs) VALUES (?, ?, ?)",
+                                arrayOf(consumedNonce, instanceId, nowMs),
+                            )
+                        }
+                    }
+                }
+                if (hasScopeMove) {
+                    val src = sourceScope!!
+                    val dst = destinationScope!!
+                    remapCollidingNegativeIds(db, src, dst)
+                    updateSyncConflictScopes(db, src, dst)
+                    for (table in SCOPED_TABLES) {
+                        db.execSQL("UPDATE $table SET scope = ? WHERE scope = ?", arrayOf(dst, src))
+                    }
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
+
+        private fun remapCollidingNegativeIds(
+            db: SupportSQLiteDatabase,
+            sourceScope: String,
+            destinationScope: String,
+        ) {
+            var nextNegId = minNegativeIdAcrossDatabase(db) - 1L
+            fun alloc(): Long = nextNegId--
+
+            val planMap = collidingNegativeIds(db, "plan_snapshot", sourceScope, destinationScope).associateWith { alloc() }
+            val strategyMap = collidingNegativeIds(db, "strategy_snapshot", sourceScope, destinationScope).associateWith { alloc() }
+            val scheduleMap = collidingNegativeIds(db, "schedule_snapshot", sourceScope, destinationScope).associateWith { alloc() }
+            val journalMap = collidingNegativeIds(db, "journal_snapshot", sourceScope, destinationScope).associateWith { alloc() }
+
+            if (planMap.isEmpty() && strategyMap.isEmpty() && scheduleMap.isEmpty() && journalMap.isEmpty()) return
+
+            planMap.forEach { (oldId, newId) ->
+                db.execSQL("UPDATE plan_snapshot SET id = ? WHERE scope = ? AND id = ?", arrayOf(newId, sourceScope, oldId))
+                db.execSQL("UPDATE strategy_snapshot SET planId = ? WHERE scope = ? AND planId = ?", arrayOf(newId, sourceScope, oldId))
+                db.execSQL("UPDATE schedule_snapshot SET linkedPlanId = ? WHERE scope = ? AND linkedPlanId = ?", arrayOf(newId, sourceScope, oldId))
+                db.execSQL("UPDATE behavior_aggregate SET planId = ? WHERE scope = ? AND planId = ?", arrayOf(newId, sourceScope, oldId))
+                db.execSQL("UPDATE execution_history SET planId = ? WHERE scope = ? AND planId = ?", arrayOf(newId, sourceScope, oldId))
+            }
+            strategyMap.forEach { (oldId, newId) ->
+                db.execSQL("UPDATE strategy_snapshot SET id = ? WHERE scope = ? AND id = ?", arrayOf(newId, sourceScope, oldId))
+            }
+            scheduleMap.forEach { (oldId, newId) ->
+                db.execSQL("UPDATE schedule_snapshot SET id = ? WHERE scope = ? AND id = ?", arrayOf(newId, sourceScope, oldId))
+            }
+            journalMap.forEach { (oldId, newId) ->
+                db.execSQL("UPDATE journal_snapshot SET id = ? WHERE scope = ? AND id = ?", arrayOf(newId, sourceScope, oldId))
+            }
+
+            if (planMap.isNotEmpty()) {
+                db.query(
+                    "SELECT key, planId, payload FROM behavior_history WHERE scope = ? AND planId < 0",
+                    arrayOf(sourceScope),
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val key = cursor.getString(0)
+                        val oldPlanId = cursor.getLong(1)
+                        val newPlanId = planMap[oldPlanId] ?: continue
+                        val rawPayload = cursor.getString(2)
+                        val updatedPayload = runCatching {
+                            Json.encodeToString(Json.decodeFromString<RhythmBehavior>(rawPayload).copy(planId = newPlanId))
+                        }.getOrDefault(rawPayload)
+                        db.execSQL(
+                            "UPDATE behavior_history SET planId = ?, payload = ? WHERE scope = ? AND key = ?",
+                            arrayOf(newPlanId, updatedPayload, sourceScope, key),
+                        )
+                    }
+                }
+            }
+
+            db.query(
+                "SELECT id, type, planId, clientId, payload FROM pending_record WHERE scope = ?",
+                arrayOf(sourceScope),
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val rowId = cursor.getLong(0)
+                    val type = cursor.getString(1)
+                    val planId = if (cursor.isNull(2)) null else cursor.getLong(2)
+                    val clientId = cursor.getString(3)
+                    val payload = if (cursor.isNull(4)) null else cursor.getString(4)
+
+                    var nextPlanId = planId
+                    var nextClientId = clientId
+                    var nextPayload = payload
+
+                    when (type) {
+                        "plan_upsert" -> {
+                            planId?.let { planMap[it] }?.let { nextPlanId = it }
+                            payload?.let {
+                                val parsed = Json.decodeFromString<SyncPlanItem>(it)
+                                val remapped = planMap[parsed.id]
+                                if (remapped != null) nextPayload = Json.encodeToString(parsed.copy(id = remapped))
+                            }
+                        }
+                        "strategy_upsert" -> {
+                            planId?.let { planMap[it] }?.let { nextPlanId = it }
+                            payload?.let {
+                                val parsed = Json.decodeFromString<SyncStrategyItem>(it)
+                                val remapped = planMap[parsed.planId]
+                                if (remapped != null) nextPayload = Json.encodeToString(parsed.copy(planId = remapped))
+                            }
+                        }
+                        "plan_delete", SnapshotProtection.LOCAL_PLAN_CHANGE, "execution", "violation", "unlock", "plan_restoration", "plan_identity" -> {
+                            planId?.let { planMap[it] }?.let { nextPlanId = it }
+                        }
+                        "schedule_restoration", "schedule_identity" -> {
+                            planId?.let { scheduleMap[it] }?.let { nextPlanId = it }
+                        }
+                        "journal_identity" -> {
+                            planId?.let { journalMap[it] }?.let { nextPlanId = it }
+                        }
+                        "schedule_upsert" -> payload?.let {
+                            val parsed = Json.decodeFromString<SchedulePendingUpsert>(it)
+                            val newLocal = scheduleMap[parsed.localId] ?: parsed.localId
+                            val newLinked = parsed.request.linkedPlanId?.let { lp -> planMap[lp] ?: lp }
+                            if (newLocal != parsed.localId || newLinked != parsed.request.linkedPlanId) {
+                                nextPayload = Json.encodeToString(
+                                    parsed.copy(localId = newLocal, request = parsed.request.copy(linkedPlanId = newLinked))
+                                )
+                            }
+                        }
+                        "schedule_delete" -> payload?.toLongOrNull()?.let { scheduleMap[it] }?.let { nextPayload = it.toString() }
+                        "journal_upsert" -> payload?.let {
+                            val parsed = Json.decodeFromString<JournalPendingUpsert>(it)
+                            val newLocal = journalMap[parsed.localId] ?: parsed.localId
+                            if (newLocal != parsed.localId) {
+                                nextPayload = Json.encodeToString(parsed.copy(localId = newLocal))
+                            }
+                        }
+                        "local_confirmation" -> payload?.let {
+                            val kind = Json.decodeFromString<LocalConfirmation>(it).kind
+                            val mappedId = when (kind) {
+                                "plan", "strategy" -> planId?.let { old -> planMap[old] }
+                                "schedule" -> planId?.let { old -> scheduleMap[old] }
+                                "journal" -> planId?.let { old -> journalMap[old] }
+                                else -> null
+                            }
+                            if (mappedId != null) {
+                                nextPlanId = mappedId
+                                nextClientId = "local-confirmation:$kind:$mappedId"
+                            }
+                        }
+                        "sync_conflict" -> payload?.let {
+                            val c = Json.decodeFromString<SyncConfirmation>(it)
+                            val newConflictId = when (c.kind) {
+                                "plan", "strategy" -> planMap[c.id] ?: c.id
+                                "schedule" -> scheduleMap[c.id] ?: c.id
+                                "journal" -> journalMap[c.id] ?: c.id
+                                else -> c.id
+                            }
+                            val updatedLocalPlan = c.localPlan?.let { lp -> planMap[lp.id]?.let { nid -> lp.copy(id = nid) } ?: lp }
+                            val updatedLocalStrategy = c.localStrategy?.let { ls ->
+                                ls.copy(
+                                    id = strategyMap[ls.id] ?: ls.id,
+                                    planId = planMap[ls.planId] ?: ls.planId,
+                                )
+                            }
+                            val updatedLocalSchedule = c.localSchedule?.let { lsc ->
+                                lsc.copy(
+                                    id = scheduleMap[lsc.id] ?: lsc.id,
+                                    linkedPlanId = lsc.linkedPlanId?.let { lp -> planMap[lp] ?: lp },
+                                )
+                            }
+                            val updatedLocalJournal = c.localJournal?.let { lj -> journalMap[lj.id]?.let { nid -> lj.copy(id = nid) } ?: lj }
+                            val updated = c.copy(
+                                id = newConflictId,
+                                localPlan = updatedLocalPlan,
+                                localStrategy = updatedLocalStrategy,
+                                localSchedule = updatedLocalSchedule,
+                                localJournal = updatedLocalJournal,
+                            )
+                            if (updated != c) {
+                                nextPayload = Json.encodeToString(updated)
+                                nextClientId = "conflict:${c.kind}:$newConflictId"
+                            }
+                        }
+                    }
+
+                    if (nextPlanId != planId || nextClientId != clientId || nextPayload != payload) {
+                        db.execSQL(
+                            "UPDATE pending_record SET planId = ?, clientId = ?, payload = ? WHERE id = ?",
+                            arrayOf(nextPlanId, nextClientId, nextPayload, rowId),
+                        )
+                    }
+                }
+            }
+        }
+
+        private fun updateSyncConflictScopes(
+            db: SupportSQLiteDatabase,
+            sourceScope: String,
+            destinationScope: String,
+        ) {
+            db.query(
+                "SELECT id, payload FROM pending_record WHERE scope = ? AND type = 'sync_conflict'",
+                arrayOf(sourceScope),
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val rowId = cursor.getLong(0)
+                    val payload = if (cursor.isNull(1)) continue else cursor.getString(1)
+                    val parsed = runCatching { Json.decodeFromString<SyncConfirmation>(payload) }.getOrNull() ?: continue
+                    val updated = parsed.copy(scope = destinationScope)
+                    db.execSQL(
+                        "UPDATE pending_record SET payload = ? WHERE id = ?",
+                        arrayOf(Json.encodeToString(updated), rowId),
+                    )
+                }
+            }
+        }
+
+        private fun collidingNegativeIds(
+            db: SupportSQLiteDatabase,
+            table: String,
+            sourceScope: String,
+            destinationScope: String,
+        ): List<Long> = buildList {
+            db.query(
+                "SELECT s.id FROM $table s INNER JOIN $table d ON d.id = s.id WHERE s.scope = ? AND d.scope = ? AND s.id < 0",
+                arrayOf(sourceScope, destinationScope),
+            ).use { cursor ->
+                while (cursor.moveToNext()) add(cursor.getLong(0))
+            }
+        }
+
+        private fun minNegativeIdAcrossDatabase(db: SupportSQLiteDatabase): Long {
+            db.query(
+                """
+                SELECT MIN(v) FROM (
+                    SELECT id AS v FROM plan_snapshot WHERE id < 0
+                    UNION ALL SELECT id AS v FROM strategy_snapshot WHERE id < 0
+                    UNION ALL SELECT id AS v FROM schedule_snapshot WHERE id < 0
+                    UNION ALL SELECT id AS v FROM journal_snapshot WHERE id < 0
+                    UNION ALL SELECT planId AS v FROM pending_record WHERE planId < 0
+                )
+                """.trimIndent()
+            ).use { cursor ->
+                if (!cursor.moveToFirst() || cursor.isNull(0)) return 0L
+                return cursor.getLong(0).coerceAtMost(0L)
+            }
+        }
+
         private val SCOPED_TABLES = listOf(
             "plan_snapshot",
             "strategy_snapshot",

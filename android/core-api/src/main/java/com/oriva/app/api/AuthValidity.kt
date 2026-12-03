@@ -16,7 +16,10 @@ data class AuthState(
     val instanceId: String? = null,
     val dataOwnerInstance: String? = null,
     val hasSignedInBefore: Boolean = false,
+    val namespaceId: String? = null,
     val boundInstanceId: String? = null,
+    val identityVerified: Boolean = false,
+    val provisional: Boolean = false,
 ) {
     val expired get() = validity == AuthValidity.EXPIRED_LOCAL || validity == AuthValidity.REJECTED
     // Retained owner fields only support legacy migration; active data follows this session.
@@ -24,7 +27,8 @@ data class AuthState(
     val localDataUserId get() = session.userId.takeUnless { signedOut }
     val dataScope get() = when {
         localDataUserId == null -> "local\nlocal"
-        !boundInstanceId.isNullOrBlank() -> "instance:$boundInstanceId\n$localDataUserId"
+        provisional -> "quarantine:${namespaceId ?: "pending"}\n$localDataUserId"
+        identityVerified && !namespaceId.isNullOrBlank() -> "$namespaceId\n$localDataUserId"
         else -> "${instanceId ?: "local"}\n$localDataUserId"
     }
 }

@@ -78,6 +78,36 @@ class LegacyBridgeSecurityTest {
             callerPackages = arrayOf("com.oriva.app"),
             signatureMatches = { it == "com.oriva.app" },
         )
+
+        // Same UID with null callingPackage or wrong package MUST NOT bypass caller verification.
+        rejected = false
+        try {
+            verifyBridgeCaller(
+                callingUid = 10001,
+                myUid = 10001,
+                callingPackage = null,
+                callerPackages = arrayOf("com.oriva.app"),
+                signatureMatches = { true },
+            )
+        } catch (_: SecurityException) {
+            rejected = true
+        }
+        assertTrue(rejected)
+
+        // Multi-package shared-UID caller is rejected even if callingPackage claims com.oriva.app.
+        rejected = false
+        try {
+            verifyBridgeCaller(
+                callingUid = 10042,
+                myUid = 10001,
+                callingPackage = "com.oriva.app",
+                callerPackages = arrayOf("com.oriva.app", "com.evil.cohabitant"),
+                signatureMatches = { true },
+            )
+        } catch (_: SecurityException) {
+            rejected = true
+        }
+        assertTrue(rejected)
     }
 
     @Test
