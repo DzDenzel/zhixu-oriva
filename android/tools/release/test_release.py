@@ -178,6 +178,7 @@ class AuditAndWindowsTests(unittest.TestCase):
    '  data:\n    redis:\n      password: ${ORIVA_REDIS_PASSWORD:${PLANLOCK_REDIS_PASSWORD}}\n'
    'oriva:\n  deployment:\n    setup-token: ${ORIVA_SETUP_TOKEN:${PLANLOCK_SETUP_TOKEN:}}\n'
    '  jwt:\n    secret: ${ORIVA_JWT_SECRET:${PLANLOCK_JWT_SECRET}}\n'
+   'logging:\n  level:\n    com.oriva: debug\n    com.oriva.sync.mapper: info\n'
   )
   with zipfile.ZipFile(valid,'w') as z:z.writestr('zhixu-oriva-2.6.0/backend/oriva-app/src/main/resources/application.yml',yml)
   with zipfile.ZipFile(r.io.BytesIO(valid.getvalue())) as z:

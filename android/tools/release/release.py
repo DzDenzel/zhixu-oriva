@@ -1044,7 +1044,14 @@ def _split_yaml_key_value(body, label):
     raise ReleaseError(label)
 
 
-def _is_safe_spring_secret_value(dotted, value):
+def _validate_spring_secret_value(dotted, value, label):
+    if dotted == 'oriva.deployment.setup-token':
+        need(
+            bool(re.fullmatch(r'\$\{ORIVA_SETUP_TOKEN(?::(?:\$\{PLANLOCK_SETUP_TOKEN:?\}|))?\}', value)),
+            label,
+        )
+        return
+    need(not value or bool(re.fullmatch(r'\$\{[A-Z][A-Z0-9_]*(?::\$\{[A-Z][A-Z0-9_]*\})?\}', value)), label)
     exact_bindings = {
         'spring.datasource.password': ('ORIVA_DB_PASSWORD', 'PLANLOCK_DB_PASSWORD'),
         'spring.data.redis.password': ('ORIVA_REDIS_PASSWORD', 'PLANLOCK_REDIS_PASSWORD'),
@@ -1052,10 +1059,10 @@ def _is_safe_spring_secret_value(dotted, value):
     }
     if dotted in exact_bindings:
         oriva_var, planlock_var = exact_bindings[dotted]
-        return bool(re.fullmatch(rf'\$\{{{oriva_var}(?::\$\{{{planlock_var}\}})?\}}', value))
-    if dotted == 'oriva.deployment.setup-token':
-        return bool(re.fullmatch(r'\$\{ORIVA_SETUP_TOKEN(?::(?:\$\{PLANLOCK_SETUP_TOKEN:?\}|))?\}', value))
-    return not value or bool(re.fullmatch(r'\$\{[A-Z][A-Z0-9_]*(?::\$\{[A-Z][A-Z0-9_]*\})?\}', value))
+        need(
+            bool(re.fullmatch(rf'\$\{{{oriva_var}(?::\$\{{{planlock_var}\}})?\}}', value)),
+            'Required backend secret env missing: ' + oriva_var,
+        )
 
 
 def _audit_spring_yaml(data, rel):
@@ -1075,11 +1082,12 @@ def _audit_spring_yaml(data, rel):
     seq_item_keys = set()
 
     def register_node(norm_parts, is_leaf):
-        for prefix_len in range(1, len(norm_parts)):
-            prefix = '.'.join(norm_parts[:prefix_len])
-            need(prefix not in defined_leaves, 'Duplicate YAML property: ' + str(rel) + ':' + prefix)
-            defined_parents.add(prefix)
         full = '.'.join(norm_parts)
+        if not (len(norm_parts) > 2 and norm_parts[:2] == ('logging', 'level')):
+            for prefix_len in range(1, len(norm_parts)):
+                prefix = '.'.join(norm_parts[:prefix_len])
+                need(prefix not in defined_leaves, 'Duplicate YAML property: ' + str(rel) + ':' + prefix)
+                defined_parents.add(prefix)
         if is_leaf:
             need(full not in defined_leaves and full not in defined_parents, 'Duplicate YAML property: ' + str(rel) + ':' + full)
             defined_leaves.add(full)
@@ -1120,7 +1128,7 @@ def _audit_spring_yaml(data, rel):
                     need(not raw_val.startswith(('&', '*', '!', '{', '[')), label)
                     scalar = _unquote_yaml_scalar(raw_val, label)
                     if re.search(r'(?i)(?:^|[._-])(?:password|secret|token)$', key):
-                        need(_is_safe_spring_secret_value(key, scalar), label)
+                        _validate_spring_secret_value(key, scalar, label)
                 continue
             seq_indent = None
             seq_item_keys = set()
@@ -1138,7 +1146,7 @@ def _audit_spring_yaml(data, rel):
                     if seq_val:
                         val_str = _unquote_yaml_scalar(seq_val, label)
                         if re.search(r'(?i)(?:^|[._-])(?:password|secret|token)$', seq_key):
-                            need(_is_safe_spring_secret_value(seq_key, val_str), label)
+                            _validate_spring_secret_value(seq_key, val_str, label)
             continue
         need(not stack or indent >= stack[-1][0], label)
         if stack and indent == stack[-1][0]:
@@ -1164,7 +1172,7 @@ def _audit_spring_yaml(data, rel):
             dotted = register_node(norm_parts, is_leaf=True)
             scalars[dotted] = scalar
             if re.search(r'(?i)(?:^|[._-])(?:password|secret|token)$', norm_parts[-1]):
-                need(_is_safe_spring_secret_value(dotted, scalar), label)
+                _validate_spring_secret_value(dotted, scalar, label)
     return scalars
 
 
