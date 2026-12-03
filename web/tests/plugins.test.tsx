@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ApiClient } from '../src/api/client';
+import { ApiError, type ApiClient } from '../src/api/client';
 import { PluginsPage } from '../src/pages/PluginsPage';
 import { parseContributions } from '../src/plugins/contributions';
 import { verifyPluginPackage } from '../src/plugins/package';
@@ -216,6 +216,33 @@ describe('Web plugin runtime and sync', () => {
     expect(push).toHaveBeenNthCalledWith(2, { userPlugins: [expect.objectContaining({ baseVersion: 1, enabled: false })] });
     expect(session.state.active).toHaveLength(0);
     expect(session.state.installs).toEqual([install(2, false)]);
+  });
+
+  it('falls back to the verified same-origin catalog artifact when offline cache sync returns 1002, and rejects tampering', async () => {
+    const { entry, bytes } = await signedEntry();
+    vi.stubGlobal('Blob', (await import('node:buffer')).Blob);
+    const metadata = vi.fn().mockResolvedValueOnce({ userPlugins: [] })
+      .mockResolvedValueOnce({ userPlugins: [{ pluginId: entry.id, pluginVersion: entry.version,
+        sourceId: entry.sourceId, enabled: true, syncVersion: 1, configJson: null, deleted: false }], pluginRecords: [] });
+    const push = vi.fn().mockResolvedValueOnce({ results: [{ key: 'userPlugin:' + entry.id, ok: true, code: 0, version: 1 }] });
+    const cachePlugin = vi.fn()
+      .mockRejectedValueOnce(new ApiError(1002, '插件缓存失败，请检查目录、包大小和签名'))
+      .mockResolvedValueOnce({ sourceId: 'official', pluginId: entry.id, version: entry.version,
+        cached: true, downloadUrl: entry.downloadUrl, sha256: 'b'.repeat(64) });
+    const api = {
+      getSessionGeneration: () => 1, isGenerationCurrent: () => true, pullSyncMetadata: metadata, pushPlugins: push,
+      getPluginCatalog: (source: string) => Promise.resolve({ sourceId: source, plugins: source === 'official' ? [entry] : [] }),
+      cachePlugin,
+      getPluginArtifact: vi.fn().mockResolvedValue(bytes),
+    } as unknown as ApiClient;
+    const session = new PluginSession(api, vi.fn());
+    await session.refresh();
+    await session.install(entry);
+    expect(cachePlugin).toHaveBeenCalledTimes(1);
+    expect(api.getPluginArtifact).toHaveBeenCalledWith(entry.downloadUrl);
+    expect(session.state.active).toHaveLength(1);
+
+    await expect(session.install(entry)).rejects.toThrow('缺少有效的插件校验信息');
   });
 
   it('binds record deltas to the current plugin and uses the latest server record after a 1409', async () => {

@@ -1164,6 +1164,10 @@ def _audit_spring_yaml(data, rel):
         raw_parts = [item[1] for item in stack] + [key]
         norm_parts = tuple(seg for part in raw_parts for seg in part.split('.') if seg)
         need(bool(norm_parts) and not any(part.startswith('.') or part.endswith('.') or '..' in part for part in raw_parts), label)
+        need(
+            all(re.fullmatch(r'[A-Za-z0-9_-]+(?:\[\d+\])?', seg) for seg in norm_parts),
+            'Unsupported Spring config override: ' + str(rel),
+        )
         canon_parts = canonical_parts(norm_parts)
         need(
             not (len(canon_parts) >= 3 and canon_parts[:2] == ('spring', 'config') and canon_parts[2] in {'import', 'location', 'additionallocation'}),

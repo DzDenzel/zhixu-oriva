@@ -332,9 +332,21 @@ export class PluginSession {
       const entryPolicy = policyOf(entry);
       if (!entryPolicy) throw new Error('缺少有效的插件校验信息');
       const hadGrant = this.grants.has(grantKey(entry.sourceId, entry.id, entry.version));
-      const { policy } = await this.resolveCached({ sourceId: entry.sourceId, pluginId: entry.id },
-        entry.version, entryPolicy);
-      if (!samePolicy(policy, entryPolicy)) {
+      let policy = entryPolicy;
+      let cacheResolved = false;
+      try {
+        ({ policy } = await this.resolveCached({ sourceId: entry.sourceId, pluginId: entry.id },
+          entry.version, entryPolicy));
+        cacheResolved = true;
+      } catch (error) {
+        if (error instanceof StaleSessionError) throw error;
+        const sameOriginPrefix = '/api/v1/plugins/artifacts/' + entry.channel + '/';
+        if (!(error instanceof ApiError) || error.isUnauthorized || !entry.downloadUrl?.startsWith(sameOriginPrefix)) {
+          throw error;
+        }
+        await this.bundle(entryPolicy, entry.downloadUrl);
+      }
+      if (cacheResolved && !samePolicy(policy, entryPolicy)) {
         throw new Error('插件已更新，请刷新商店后确认安装。');
       }
       this.recordGrant(policy);
