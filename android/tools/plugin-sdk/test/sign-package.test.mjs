@@ -132,4 +132,27 @@ test('official signing replaces an existing destination atomically and preserves
   assert.ifError(failRun.error);
   assert.equal(failRun.status, 1);
   assert.deepEqual(await read(destination), signedBytes);
+
+  // Partial failure simulation (e.g. Win32 ReplaceFile 1177 after target moved to backup):
+  // destination disappears before move completes -> helper must restore original from backup.
+  const partialScript = [
+    `. '${files.script.replace(/'/g, "''")}' -LoadHelpersOnly`,
+    `$s = '${unsigned.replace(/'/g, "''")}'`,
+    `$d = '${destination.replace(/'/g, "''")}'`,
+    `try {`,
+    `  Move-SignedPackageArtifact -StagedPath $s -DestinationPath $d -ReplaceOperation {`,
+    `    param($src, $dst, $bak)`,
+    `    [System.IO.File]::Move($dst, $bak)`,
+    `    throw [System.IO.IOException]::new('Simulated Win32 1177 partial failure')`,
+    `  }`,
+    `} catch { [Console]::Error.WriteLine($_.Exception.Message) }`,
+  ].join('\n');
+  await chmod(destination, 0o666);
+  await writeFile(destination, 'original-v1');
+  const partialRun = spawnSync('powershell.exe', [
+    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', partialScript,
+  ], { encoding: 'utf8', timeout: 15000 });
+  assert.ifError(partialRun.error);
+  assert.match(partialRun.stderr, /Simulated Win32 1177 partial failure/);
+  assert.equal(await read(destination, 'utf8'), 'original-v1');
 });

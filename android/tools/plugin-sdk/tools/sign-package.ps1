@@ -3,9 +3,53 @@ param(
     [string]$Destination = (Join-Path $PSScriptRoot '..\dist\plugin-focus-advice-0.1.0.pljs'),
     [string]$Keystore,
     [string]$Alias = 'oriva-plugin-dev',
-    [string]$JavaRoot = 'C:\Program Files\Java\jdk-21'
+    [string]$JavaRoot = 'C:\Program Files\Java\jdk-21',
+    [switch]$LoadHelpersOnly
 )
 $ErrorActionPreference = 'Stop'
+
+function Move-SignedPackageArtifact {
+    param(
+        [Parameter(Mandatory = $true)][string]$StagedPath,
+        [Parameter(Mandatory = $true)][string]$DestinationPath,
+        [scriptblock]$ReplaceOperation = {
+            param([string]$src, [string]$dst, [string]$bak)
+            [System.IO.File]::Replace($src, $dst, $bak, $true)
+        }
+    )
+    $resolvedDest = [System.IO.Path]::GetFullPath($DestinationPath)
+    $resolvedStaged = [System.IO.Path]::GetFullPath($StagedPath)
+    $destDir = Split-Path -Parent $resolvedDest
+    if ([System.IO.File]::Exists($resolvedDest)) {
+        $backup = Join-Path $destDir ('.bak-' + [guid]::NewGuid().ToString('N') + '.pljs')
+        $replaced = $false
+        try {
+            & $ReplaceOperation $resolvedStaged $resolvedDest $backup
+            $replaced = $true
+        } finally {
+            if ($replaced) {
+                if ([System.IO.File]::Exists($backup)) {
+                    [System.IO.File]::Delete($backup)
+                }
+            } elseif ([System.IO.File]::Exists($backup)) {
+                if (-not [System.IO.File]::Exists($resolvedDest)) {
+                    try {
+                        [System.IO.File]::Move($backup, $resolvedDest)
+                    } catch {
+                        [Console]::Error.WriteLine("Replacement failed; backup preserved at: $backup")
+                    }
+                } else {
+                    [Console]::Error.WriteLine("Replacement failed; backup preserved at: $backup")
+                }
+            }
+        }
+    } else {
+        [System.IO.File]::Move($resolvedStaged, $resolvedDest)
+    }
+}
+
+if ($LoadHelpersOnly) { return }
+
 $officialCertSha256 = 'C5:9E:81:65:8F:31:08:29:B4:23:BE:24:2D:C3:28:B3:76:CB:CE:1B:C6:1C:1F:F2:31:31:61:12:41:2B:8C:44'
 if ([string]::IsNullOrEmpty($env:ORIVA_PLUGIN_STOREPASS)) { throw 'Set ORIVA_PLUGIN_STOREPASS to the authorized signing password; it is never printed.' }
 $usingDefaultOfficial = -not $PSBoundParameters.ContainsKey('Keystore')
@@ -47,20 +91,7 @@ try {
             throw "Default official signing certificate fingerprint mismatch; expected $officialCertSha256"
         }
     }
-    $resolvedDest = [System.IO.Path]::GetFullPath($Destination)
-    $resolvedStaged = [System.IO.Path]::GetFullPath($staged)
-    if ([System.IO.File]::Exists($resolvedDest)) {
-        $backup = Join-Path $destDir ('.bak-' + [guid]::NewGuid().ToString('N') + '.pljs')
-        try {
-            [System.IO.File]::Replace($resolvedStaged, $resolvedDest, $backup, $true)
-        } finally {
-            if ([System.IO.File]::Exists($backup)) {
-                [System.IO.File]::Delete($backup)
-            }
-        }
-    } else {
-        [System.IO.File]::Move($resolvedStaged, $resolvedDest)
-    }
+    Move-SignedPackageArtifact -StagedPath $staged -DestinationPath $Destination
 } finally {
     if (Test-Path -LiteralPath $staged) {
         Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue

@@ -230,6 +230,17 @@ class AuditAndWindowsTests(unittest.TestCase):
   with zipfile.ZipFile(wrong_empty,'w') as z:z.writestr('zhixu-oriva-2.6.0/backend/oriva-app/src/main/resources/application.yml',wrong_empty_yml)
   with zipfile.ZipFile(r.io.BytesIO(wrong_empty.getvalue())) as z:
    with self.assertRaisesRegex(r.ReleaseError,'Plain credential/config fallback'):r.audit_archive(z)
+  prop_override=r.io.BytesIO()
+  with zipfile.ZipFile(prop_override,'w') as z:
+   z.writestr('zhixu-oriva-2.6.0/backend/oriva-app/src/main/resources/application.yml',yml)
+   z.writestr('zhixu-oriva-2.6.0/backend/oriva-app/src/main/resources/application.properties','spring.datasource.password=plaintext\n')
+  with zipfile.ZipFile(r.io.BytesIO(prop_override.getvalue())) as z:
+   with self.assertRaisesRegex(r.ReleaseError,'Unsupported Spring config override'):r.audit_archive(z)
+  config_import=r.io.BytesIO()
+  import_yml=yml+'spring:\n  config:\n    import: optional:file:./override.properties\n'
+  with zipfile.ZipFile(config_import,'w') as z:z.writestr('zhixu-oriva-2.6.0/backend/oriva-app/src/main/resources/application.yml',import_yml)
+  with zipfile.ZipFile(r.io.BytesIO(config_import.getvalue())) as z:
+   with self.assertRaises(r.ReleaseError):r.audit_archive(z)
  def test_invalid_api_endpoints_are_rejected_by_cli(self):
   script=Path(r.__file__).resolve()
   for endpoint in ['https:///api/v1/','https://example.invalid:bad/api/v1/','https://bad host/api/v1/']:

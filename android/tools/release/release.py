@@ -1158,6 +1158,7 @@ def _audit_spring_yaml(data, rel):
         raw_parts = [item[1] for item in stack] + [key]
         norm_parts = tuple(seg for part in raw_parts for seg in part.split('.') if seg)
         need(bool(norm_parts) and not any(part.startswith('.') or part.endswith('.') or '..' in part for part in raw_parts), label)
+        need(not (len(norm_parts) >= 3 and norm_parts[:2] == ('spring', 'config') and norm_parts[2] in {'import', 'location', 'additional-location'}), 'Unsupported Spring config override: ' + str(rel))
         if raw_val == '' or raw_val.startswith(('&', '*')):
             need(not raw_val.startswith(('&', '*')), label)
             register_node(norm_parts, is_leaf=False)
@@ -1262,13 +1263,18 @@ def audit_archive(z):
         count += 1
         need(rel.as_posix() in {'README.md', 'LICENSE', '.gitignore', '.dockerignore'} | readme_screenshots or rel.parts[0] in {'android', 'backend', 'deploy', 'web'} or rel.parts[:2] == ('.github', 'workflows'), 'Outside public boundary: '+str(rel))
         data = z.read(item); scan(data, str(rel))
+        if rel.suffix.lower() == '.properties' and rel.parts[:1] == ('backend',):
+            need(False, 'Unsupported Spring config override: ' + str(rel))
         if rel.suffix.lower() in {'.yml','.yaml'}:
             for match in re.finditer(rb'(?im)^\s*(?:["\']?)(?:password|secret|token)(?:["\']?)\s*:\s*([^\r\n#]+)', data):
                 value = match[1].strip().strip(b'\"\'')
                 actions_secret = rel.parts[:2] == ('.github','workflows') and re.fullmatch(rb'\$\{\{\s*secrets\.[A-Z][A-Z0-9_]*\s*\}\}', value)
                 env_placeholder = re.fullmatch(rb'\$\{[A-Z][A-Z0-9_]*(?::\$\{[A-Z][A-Z0-9_]*\})?\}', value)
                 need(not value or env_placeholder or actions_secret, 'Plain credential/config fallback: '+str(rel))
-            if rel.parts[:1] == ('backend',) and rel.name.startswith('application'):
+            is_spring_yaml = rel.parts[:1] == ('backend',) and (
+                rel.name.startswith(('application', 'bootstrap')) or 'config' in rel.parts
+            )
+            if is_spring_yaml:
                 _audit_spring_yaml(data, rel)
         if str(rel) == 'backend/oriva-app/src/main/resources/application.yml':
             props = _audit_spring_yaml(data, rel)
