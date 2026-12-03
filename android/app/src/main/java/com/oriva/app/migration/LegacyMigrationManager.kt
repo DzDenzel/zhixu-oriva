@@ -6,15 +6,15 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
-import com.oriva.app.api.AuthSession
 import com.oriva.app.api.ConnectionConfig
 import com.oriva.app.api.ConnectionStore
 import com.oriva.app.api.TokenStore
 import com.oriva.app.api.orivaPreferences
 import com.oriva.app.record.RecordStore
-import com.oriva.app.sync.AppSync
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -47,8 +47,11 @@ internal object LegacyMigrationManager {
     private val bridgeMigratedAtKey = longPreferencesKey("legacy_bridge_migrated_at")
 
     suspend fun wasBridgeImported(context: Context): Boolean = withContext(Dispatchers.IO) {
-        (context.orivaPreferences.data.first()[bridgeMigratedAtKey] ?: 0L) > 0L
+        wasBridgeImported(context.orivaPreferences)
     }
+
+    internal suspend fun wasBridgeImported(store: DataStore<Preferences>): Boolean =
+        (store.data.first()[bridgeMigratedAtKey] ?: 0L) > 0L
 
     suspend fun inspectLegacyPackage(context: Context): LegacyPackageStatus = withContext(Dispatchers.IO) {
         val pm = context.packageManager
@@ -84,40 +87,33 @@ internal object LegacyMigrationManager {
         )
     }
 
-    suspend fun importFromBridge(context: Context, snapshot: LegacyBridgeSnapshot): Result<Unit> = runCatching {
+    suspend fun importFromBridge(context: Context, snapshot: LegacyBridgeSnapshot): Result<Unit> =
+        importFromBridge(context.orivaPreferences, snapshot)
+
+    internal suspend fun importFromBridge(
+        store: DataStore<Preferences>,
+        snapshot: LegacyBridgeSnapshot,
+        nowMs: () -> Long = { System.currentTimeMillis() },
+    ): Result<Unit> = runCatching {
         withContext(Dispatchers.IO) {
-            val store = context.orivaPreferences
+            require(snapshot.schemaVersion >= 1) { "不支持的迁移快照版本" }
+            require(snapshot.sourcePackage == LegacyBridgeContract.LEGACY_PACKAGE) { "迁移快照来源包名无效" }
+            check(!wasBridgeImported(store)) { "旧版连接迁移已完成，无需重复导入" }
+
             val apiUrl = snapshot.apiBaseUrl?.takeIf { it.isNotBlank() }
-            if (apiUrl != null) {
-                val config = ConnectionConfig(
+            val validatedConfig = if (apiUrl != null) {
+                ConnectionConfig(
                     instanceLabel = snapshot.instanceLabel?.takeIf { it.isNotBlank() } ?: "我的知序",
                     apiBaseUrl = apiUrl,
                     pluginsCatalogUrl = snapshot.pluginsCatalogUrl?.takeIf { it.isNotBlank() } ?: "${apiUrl}plugins/catalog/",
                     lanAllowed = snapshot.lanAllowed,
                 ).validated()
-                TokenStore.changeConnection(store, config)
-                val token = snapshot.token
-                val userId = snapshot.userId
-                val deviceId = snapshot.deviceId
-                if (snapshot.signedIn && !token.isNullOrBlank() && userId != null && deviceId != null) {
-                    TokenStore.save(
-                        store,
-                        AuthSession(
-                            token = token,
-                            userId = userId,
-                            deviceId = deviceId,
-                            guestUserId = snapshot.guestUserId,
-                            signedIn = true,
-                        ),
-                    )
-                }
             } else {
-                TokenStore.changeConnection(store, null)
+                null
             }
-            store.edit { it[bridgeMigratedAtKey] = System.currentTimeMillis() }
-        }
-        if (TokenStore.canSync) {
-            AppSync.get(context).coordinator.refresh(userInitiated = true).join()
+            // Never import reusable bearer tokens across IPC; only import connection config and require fresh login.
+            TokenStore.changeConnection(store, validatedConfig)
+            store.edit { it[bridgeMigratedAtKey] = nowMs().coerceAtLeast(1L) }
         }
     }
 

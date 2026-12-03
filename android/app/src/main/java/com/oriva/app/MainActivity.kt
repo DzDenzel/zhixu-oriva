@@ -244,6 +244,7 @@ private fun AppRoot(showColdSplash: Boolean, systemSplashGone: Boolean, onThemeC
                     scope = TokenStore.state.value.dataScope,
                     dateKey = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(java.util.Date()),
                 )
+                openAccountAfterOnboarding = !TokenStore.signedIn && com.oriva.app.api.ConnectionStore.state.value.config != null
                 needsConnectionChoice = false
             })
         } else todayKey?.let { key ->

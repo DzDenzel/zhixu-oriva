@@ -1,6 +1,7 @@
 package com.oriva.app.api
 
 import com.oriva.core.api.BuildConfig
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
@@ -15,6 +16,8 @@ data class ConnectionConfig(
     val apiBaseUrl: String,
     val pluginsCatalogUrl: String,
     val lanAllowed: Boolean = false,
+    val boundInstanceId: String? = null,
+    val relocationPublicKey: String? = null,
 ) {
     val instanceId: String get() = apiBaseUrl
     fun catalogUrl(source: String): String {
@@ -25,7 +28,8 @@ data class ConnectionConfig(
     fun validated(): ConnectionConfig = decode(encode())
 
     companion object {
-        private val codec = Json { encodeDefaults = true }
+        @OptIn(ExperimentalSerializationApi::class)
+        private val codec = Json { encodeDefaults = true; explicitNulls = false }
         val default: ConnectionConfig get() = ConnectionConfig(
             instanceLabel = "本机开发后端",
             apiBaseUrl = BuildConfig.API_BASE_URL.ifBlank { "https://unconnected.invalid/api/v1/" },
@@ -39,6 +43,7 @@ data class ConnectionConfig(
         fun legacyDefault(): ConnectionConfig = ConnectionConfig(instanceLabel = "原本机开发后端",
             apiBaseUrl = legacyInstanceId, pluginsCatalogUrl = legacyInstanceId + "plugins/catalog/", lanAllowed = true)
         private val fields = setOf("version", "instanceLabel", "apiBaseUrl", "pluginsCatalogUrl", "lanAllowed")
+        private val optionalFields = setOf("boundInstanceId", "relocationPublicKey")
         private const val DEFAULT_INSTANCE_LABEL = "我的知序"
 
         fun decode(raw: String): ConnectionConfig = parseUserInput(raw)
@@ -68,12 +73,21 @@ data class ConnectionConfig(
 
         private fun decodeJson(raw: String): ConnectionConfig {
             val doc = Json.parseToJsonElement(raw).jsonObject
-            require(doc.keys == fields)
+            require(doc.keys.containsAll(fields) && doc.keys.all { it in fields || it in optionalFields })
             val v = doc.getValue("version").jsonPrimitive
             val lan = doc.getValue("lanAllowed").jsonPrimitive
             require(!v.isString && v.content == "1" && !lan.isString)
             val lanAllowed = requireNotNull(lan.booleanOrNull)
             fun string(key: String): String = doc.getValue(key).jsonPrimitive.also { require(it.isString) }.content
+            fun optionalString(key: String, maxLength: Int): String? {
+                val elem = doc[key] ?: return null
+                if (elem is JsonNull) return null
+                val prim = elem.jsonPrimitive
+                require(prim.isString)
+                val value = prim.content.trim()
+                require(value.length in 1..maxLength && value.none { it.isISOControl() })
+                return value
+            }
             val label = string("instanceLabel").trim()
             require(label.length in 1..80 && label.none { it.isISOControl() })
             fun endpoint(key: String): String {
@@ -89,7 +103,15 @@ data class ConnectionConfig(
                     if (!url.encodedPath.endsWith('/')) addPathSegment("")
                 }.build().toString()
             }
-            return ConnectionConfig(1, label, endpoint("apiBaseUrl"), endpoint("pluginsCatalogUrl"), lanAllowed)
+            return ConnectionConfig(
+                version = 1,
+                instanceLabel = label,
+                apiBaseUrl = endpoint("apiBaseUrl"),
+                pluginsCatalogUrl = endpoint("pluginsCatalogUrl"),
+                lanAllowed = lanAllowed,
+                boundInstanceId = optionalString("boundInstanceId", 128),
+                relocationPublicKey = optionalString("relocationPublicKey", 512),
+            )
         }
 
         private fun decodeDeepLink(raw: String): ConnectionConfig {

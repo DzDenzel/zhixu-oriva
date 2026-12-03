@@ -1,0 +1,304 @@
+package com.oriva.app.setup;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyFactory;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.PrivateKey;
+import java.security.PublicKey;
+import java.security.SecureRandom;
+import java.security.Signature;
+import java.security.interfaces.ECPublicKey;
+import java.security.spec.ECGenParameterSpec;
+import java.security.spec.PKCS8EncodedKeySpec;
+import java.security.spec.X509EncodedKeySpec;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.Base64;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * 单例部署实例的密码学身份与安全迁移证明服务（ECDSA P-256 / SHA256withECDSA）。
+ * <p>
+ * 仅依赖 {@link JdbcTemplate}，绝不引用 {@code AuthService}，保持 Spring Bean 依赖图单向无环。
+ */
+@Service
+public class InstanceIdentityService {
+
+    public static final int PROTOCOL_VERSION = 1;
+    private static final Duration PROOF_TTL = Duration.ofMinutes(15);
+    private static final Duration CLOCK_SKEW_TOLERANCE = Duration.ofSeconds(60);
+
+    private final JdbcTemplate jdbc;
+    private final SecureRandom secureRandom = new SecureRandom();
+
+    public InstanceIdentityService(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    public record InstanceIdentity(
+            String instanceId,
+            String relocationPublicKey,
+            boolean initialized,
+            String instanceLabel,
+            Long ownerUserId
+    ) {}
+
+    public record RelocationProofPayload(
+            int protocolVersion,
+            String instanceId,
+            String canonicalOrigin,
+            String nonce,
+            String issuedAt,
+            String expiresAt
+    ) {}
+
+    public record RelocationProofResult(
+            String proof,
+            RelocationProofPayload payload
+    ) {}
+
+    public record VerificationResult(
+            boolean valid,
+            String reason
+    ) {}
+
+    /**
+     * 读取并在缺失时惰性生成 ECDSA P-256 密钥对，兼容从旧版本升级而来的数据库。
+     */
+    public synchronized InstanceIdentity ensureIdentity() {
+        Map<String, Object> row = jdbc.queryForMap(
+                "SELECT instance_id, initialized, instance_label, owner_user_id, relocation_public_key, relocation_private_key "
+                        + "FROM deployment_instance WHERE id = 1");
+        String instanceId = asNonBlankString(row.get("instance_id"));
+        if (instanceId == null) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "实例标识不可用");
+        }
+        String publicKey = asNonBlankString(row.get("relocation_public_key"));
+        String privateKey = asNonBlankString(row.get("relocation_private_key"));
+        if (!isValidKeyPair(publicKey, privateKey)) {
+            KeyPair pair = generateP256KeyPair();
+            publicKey = Base64.getEncoder().encodeToString(pair.getPublic().getEncoded());
+            privateKey = Base64.getEncoder().encodeToString(pair.getPrivate().getEncoded());
+            jdbc.update(
+                    "UPDATE deployment_instance SET relocation_public_key = ?, relocation_private_key = ? "
+                            + "WHERE id = 1 AND (relocation_public_key IS NULL OR relocation_private_key IS NULL "
+                            + "OR relocation_public_key = '' OR relocation_private_key = '')",
+                    publicKey, privateKey);
+            Map<String, Object> refreshed = jdbc.queryForMap(
+                    "SELECT relocation_public_key, relocation_private_key FROM deployment_instance WHERE id = 1");
+            String persistedPub = asNonBlankString(refreshed.get("relocation_public_key"));
+            String persistedPriv = asNonBlankString(refreshed.get("relocation_private_key"));
+            if (isValidKeyPair(persistedPub, persistedPriv)) {
+                publicKey = persistedPub;
+            }
+        }
+        boolean initialized = toBoolean(row.get("initialized"));
+        String label = initialized ? asNonBlankString(row.get("instance_label")) : null;
+        Long ownerUserId = row.get("owner_user_id") instanceof Number number ? number.longValue() : null;
+        return new InstanceIdentity(instanceId, publicKey, initialized, label, ownerUserId);
+    }
+
+    /**
+     * 仅实例所有者可为经过严格规范化与 TLS/LAN 校验的目标 origin 签发短期迁移证明。
+     */
+    public RelocationProofResult issueRelocationProof(Long callerUserId, String rawTargetOrigin) {
+        return issueRelocationProof(callerUserId, rawTargetOrigin, Instant.now());
+    }
+
+    RelocationProofResult issueRelocationProof(Long callerUserId, String rawTargetOrigin, Instant now) {
+        if (callerUserId == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "未认证");
+        }
+        InstanceIdentity identity = ensureIdentity();
+        if (!identity.initialized() || identity.ownerUserId() == null || !identity.ownerUserId().equals(callerUserId)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "仅实例所有者可签发迁移证明");
+        }
+        String canonicalOrigin = parseCanonicalOrigin(rawTargetOrigin);
+        Map<String, Object> keyRow = jdbc.queryForMap(
+                "SELECT relocation_private_key FROM deployment_instance WHERE id = 1");
+        String privateKeyB64 = asNonBlankString(keyRow.get("relocation_private_key"));
+        PrivateKey privateKey = decodePrivateKey(privateKeyB64);
+
+        byte[] nonceBytes = new byte[16];
+        secureRandom.nextBytes(nonceBytes);
+        String nonce = Base64.getUrlEncoder().withoutPadding().encodeToString(nonceBytes);
+        Instant issued = now.truncatedTo(ChronoUnit.SECONDS);
+        Instant expires = issued.plus(PROOF_TTL);
+
+        RelocationProofPayload payload = new RelocationProofPayload(
+                PROTOCOL_VERSION,
+                identity.instanceId(),
+                canonicalOrigin,
+                nonce,
+                issued.toString(),
+                expires.toString()
+        );
+        String proof = signCanonicalPayload(privateKey, payload);
+        return new RelocationProofResult(proof, payload);
+    }
+
+    public VerificationResult verifyRelocationProof(String proofBase64, RelocationProofPayload payload) {
+        return verifyRelocationProof(proofBase64, payload, Instant.now());
+    }
+
+    VerificationResult verifyRelocationProof(String proofBase64, RelocationProofPayload payload, Instant now) {
+        if (proofBase64 == null || proofBase64.isBlank() || payload == null) {
+            return new VerificationResult(false, "迁移证明缺少必要字段");
+        }
+        if (payload.protocolVersion() != PROTOCOL_VERSION) {
+            return new VerificationResult(false, "不支持的迁移协议版本");
+        }
+        InstanceIdentity identity = ensureIdentity();
+        if (!identity.instanceId().equals(payload.instanceId())) {
+            return new VerificationResult(false, "实例标识不匹配");
+        }
+        if (payload.nonce() == null || payload.nonce().isBlank() || payload.nonce().contains("\n") || payload.nonce().contains("\r")) {
+            return new VerificationResult(false, "无效的迁移随机数");
+        }
+        String parsedOrigin;
+        try {
+            parsedOrigin = parseCanonicalOrigin(payload.canonicalOrigin());
+        } catch (ResponseStatusException e) {
+            return new VerificationResult(false, "目标地址不符合安全策略");
+        }
+        if (!parsedOrigin.equals(payload.canonicalOrigin())) {
+            return new VerificationResult(false, "目标地址未规范化");
+        }
+        Instant issuedAt;
+        Instant expiresAt;
+        try {
+            issuedAt = Instant.parse(payload.issuedAt());
+            expiresAt = Instant.parse(payload.expiresAt());
+        } catch (Exception e) {
+            return new VerificationResult(false, "迁移证明时间戳无效");
+        }
+        if (!expiresAt.isAfter(issuedAt) || now.isAfter(expiresAt) || issuedAt.isAfter(now.plus(CLOCK_SKEW_TOLERANCE))) {
+            return new VerificationResult(false, "迁移证明已过期或时间无效");
+        }
+        try {
+            PublicKey publicKey = decodePublicKey(identity.relocationPublicKey());
+            Signature sig = Signature.getInstance("SHA256withECDSA");
+            sig.initVerify(publicKey);
+            sig.update(canonicalSigningMessage(payload));
+            byte[] signatureBytes = Base64.getDecoder().decode(proofBase64);
+            boolean ok = sig.verify(signatureBytes);
+            return new VerificationResult(ok, ok ? "ok" : "签名校验失败");
+        } catch (Exception e) {
+            return new VerificationResult(false, "签名校验失败");
+        }
+    }
+
+    /**
+     * 按 {@link SetupService} 同等级边界校验并规范化目标 origin；绝不读取 HTTP {@code Host} 头。
+     */
+    public static String parseCanonicalOrigin(String raw) {
+        try {
+            if (raw == null || raw.isBlank() || raw.length() > 2048
+                    || raw.chars().anyMatch(c -> Character.isWhitespace(c) || Character.isISOControl(c) || c == '\\')) {
+                throw new IllegalArgumentException();
+            }
+            URI uri = new URI(raw);
+            if (uri.getScheme() == null || uri.getHost() == null || uri.getHost().contains("%")
+                    || uri.getRawUserInfo() != null || uri.getRawQuery() != null || uri.getRawFragment() != null
+                    || uri.getPort() == 0 || uri.getPort() > 65535) {
+                throw new IllegalArgumentException();
+            }
+            String rawPath = uri.getRawPath();
+            if (rawPath != null && !rawPath.isEmpty() && !"/".equals(rawPath)) {
+                throw new IllegalArgumentException();
+            }
+            String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
+            String host = uri.getHost().toLowerCase(Locale.ROOT);
+            if (!"https".equals(scheme) && !("http".equals(scheme) && SetupService.isLanHost(host))) {
+                throw new IllegalArgumentException();
+            }
+            int port = uri.getPort();
+            if (("https".equals(scheme) && port == 443) || ("http".equals(scheme) && port == 80)) {
+                port = -1;
+            }
+            return scheme + "://" + host + (port == -1 ? "" : ":" + port);
+        } catch (Exception e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "目标地址无效：公网需 HTTPS，私网可使用 HTTP；不能包含凭据、路径、查询或片段");
+        }
+    }
+
+    public static byte[] canonicalSigningMessage(RelocationProofPayload payload) {
+        String canonical = "oriva-relocation-v1\n"
+                + payload.protocolVersion() + "\n"
+                + payload.instanceId() + "\n"
+                + payload.canonicalOrigin() + "\n"
+                + payload.nonce() + "\n"
+                + payload.issuedAt() + "\n"
+                + payload.expiresAt() + "\n";
+        return canonical.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static String signCanonicalPayload(PrivateKey privateKey, RelocationProofPayload payload) {
+        try {
+            Signature signature = Signature.getInstance("SHA256withECDSA");
+            signature.initSign(privateKey);
+            signature.update(canonicalSigningMessage(payload));
+            return Base64.getEncoder().encodeToString(signature.sign());
+        } catch (Exception e) {
+            throw new IllegalStateException("无法签发迁移证明", e);
+        }
+    }
+
+    private KeyPair generateP256KeyPair() {
+        try {
+            KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
+            generator.initialize(new ECGenParameterSpec("secp256r1"), secureRandom);
+            return generator.generateKeyPair();
+        } catch (Exception e) {
+            throw new IllegalStateException("无法生成 ECDSA P-256 密钥对", e);
+        }
+    }
+
+    private static boolean isValidKeyPair(String publicKeyB64, String privateKeyB64) {
+        if (publicKeyB64 == null || privateKeyB64 == null) {
+            return false;
+        }
+        try {
+            decodePublicKey(publicKeyB64);
+            decodePrivateKey(privateKeyB64);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static PublicKey decodePublicKey(String b64) throws Exception {
+        byte[] bytes = Base64.getDecoder().decode(b64);
+        PublicKey key = KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(bytes));
+        if (!(key instanceof ECPublicKey ecKey) || ecKey.getParams().getOrder().bitLength() != 256) {
+            throw new IllegalArgumentException("Expected EC P-256 public key");
+        }
+        return key;
+    }
+
+    private static PrivateKey decodePrivateKey(String b64) {
+        try {
+            byte[] bytes = Base64.getDecoder().decode(b64);
+            return KeyFactory.getInstance("EC").generatePrivate(new PKCS8EncodedKeySpec(bytes));
+        } catch (Exception e) {
+            throw new IllegalStateException("实例迁移私钥不可用", e);
+        }
+    }
+
+    private static String asNonBlankString(Object value) {
+        return value instanceof String text && !text.isBlank() ? text : null;
+    }
+
+    private static boolean toBoolean(Object value) {
+        return Boolean.TRUE.equals(value) || (value instanceof Number number && number.intValue() != 0);
+    }
+}

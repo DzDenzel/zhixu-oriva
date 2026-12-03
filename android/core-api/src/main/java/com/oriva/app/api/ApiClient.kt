@@ -31,6 +31,18 @@ object ApiClient {
     }
     private val json get() = wireJson
     @Volatile private var cached: Pair<ConnectionState, OrivaApi>? = null
+    private val activeClients = java.util.Collections.synchronizedSet(
+        java.util.Collections.newSetFromMap(java.util.WeakHashMap<OkHttpClient, Boolean>())
+    )
+
+    fun cancelAllRequests() {
+        val snapshot = synchronized(activeClients) { activeClients.toList() }
+        snapshot.forEach { client ->
+            runCatching { client.dispatcher.cancelAll() }
+            runCatching { client.connectionPool.evictAll() }
+        }
+        synchronized(this) { cached = null }
+    }
 
     private fun bound(config: ConnectionConfig, snapshot: ConnectionState): OrivaApi = synchronized(this) {
         cached?.takeIf { it.first == snapshot }?.second ?: createBound(config, snapshot).also { cached = snapshot to it }
@@ -73,6 +85,7 @@ object ApiClient {
             .addInterceptor(logging)
             .apply { transport.interceptors.forEach { addInterceptor(it) } }
             .build()
+        activeClients += client
 
         return Retrofit.Builder()
             .baseUrl(config.apiBaseUrl)

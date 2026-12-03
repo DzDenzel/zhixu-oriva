@@ -43,9 +43,19 @@ import com.oriva.app.record.entity.ScheduleSnapshotEntity
         com.oriva.app.record.entity.JournalSnapshotEntity::class,
         com.oriva.app.record.entity.UserPluginEntity::class,
         com.oriva.app.record.entity.PluginRecordEntity::class,
+        com.oriva.app.record.entity.ConsumedRelocationNonceEntity::class,
     ],
-    version = 15,
-    autoMigrations = [AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4), AutoMigration(from = 4, to = 5), AutoMigration(from = 5, to = 6), AutoMigration(from = 6, to = 7), AutoMigration(from = 13, to = 14, spec = PluginSignerMigration::class), AutoMigration(from = 14, to = 15, spec = PluginCloudApprovalMigration::class)],
+    version = 16,
+    autoMigrations = [
+        AutoMigration(from = 2, to = 3),
+        AutoMigration(from = 3, to = 4),
+        AutoMigration(from = 4, to = 5),
+        AutoMigration(from = 5, to = 6),
+        AutoMigration(from = 6, to = 7),
+        AutoMigration(from = 13, to = 14, spec = PluginSignerMigration::class),
+        AutoMigration(from = 14, to = 15, spec = PluginCloudApprovalMigration::class),
+        AutoMigration(from = 15, to = 16),
+    ],
     exportSchema = true
 )
 abstract class OrivaDatabase : RoomDatabase() {
@@ -76,8 +86,64 @@ abstract class OrivaDatabase : RoomDatabase() {
     abstract fun journalSnapshotDao(): com.oriva.app.record.dao.JournalSnapshotDao
     abstract fun userPluginDao(): com.oriva.app.record.dao.UserPluginDao
     abstract fun pluginRecordDao(): com.oriva.app.record.dao.PluginRecordDao
+    abstract fun relocationNonceDao(): com.oriva.app.record.dao.RelocationNonceDao
+
+    /**
+     * Atomically migrates legacy URL-keyed Room rows (`${oldUrl}\n${userId}`) to
+     * instance-keyed rows (`instance:${instanceUuid}\n${userId}`) and records the consumed
+     * relocation nonce inside a single SQLite `BEGIN IMMEDIATE` transaction.
+     */
+    fun migrateScopeAtomically(
+        sourceScope: String?,
+        destinationScope: String?,
+        consumedNonce: String? = null,
+        instanceId: String? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val hasScopeMove = !sourceScope.isNullOrBlank() && !destinationScope.isNullOrBlank() && sourceScope != destinationScope
+        val hasNonce = !consumedNonce.isNullOrBlank() && !instanceId.isNullOrBlank()
+        if (!hasScopeMove && !hasNonce) return
+
+        val db = openHelper.writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            if (hasNonce) {
+                db.query("SELECT 1 FROM consumed_relocation_nonces WHERE nonce = ?", arrayOf(consumedNonce)).use { cursor ->
+                    check(!cursor.moveToFirst()) { "迁移证明随机数已被消费" }
+                }
+                db.execSQL(
+                    "INSERT INTO consumed_relocation_nonces (nonce, instanceId, consumedAtMs) VALUES (?, ?, ?)",
+                    arrayOf(consumedNonce, instanceId, nowMs),
+                )
+            }
+            if (hasScopeMove) {
+                for (table in SCOPED_TABLES) {
+                    db.execSQL("UPDATE OR IGNORE $table SET scope = ? WHERE scope = ?", arrayOf(destinationScope, sourceScope))
+                    db.execSQL("DELETE FROM $table WHERE scope = ?", arrayOf(sourceScope))
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        invalidationTracker.refreshVersionsAsync()
+    }
 
     companion object {
+        private val SCOPED_TABLES = listOf(
+            "plan_snapshot",
+            "strategy_snapshot",
+            "pending_record",
+            "schedule_snapshot",
+            "behavior_aggregate",
+            "execution_history",
+            "record_history_cursor",
+            "plan_type_snapshot",
+            "behavior_history",
+            "journal_snapshot",
+            "user_plugins",
+            "plugin_records",
+        )
         // 保留既有计划、策略和待上传记录，仅追加可空的本地列。
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {

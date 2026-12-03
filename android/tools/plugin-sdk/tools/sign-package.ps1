@@ -52,16 +52,29 @@ if ($LoadHelpersOnly) { return }
 
 $officialCertSha256 = 'C5:9E:81:65:8F:31:08:29:B4:23:BE:24:2D:C3:28:B3:76:CB:CE:1B:C6:1C:1F:F2:31:31:61:12:41:2B:8C:44'
 if ([string]::IsNullOrEmpty($env:ORIVA_PLUGIN_STOREPASS)) { throw 'Set ORIVA_PLUGIN_STOREPASS to the authorized signing password; it is never printed.' }
-$usingDefaultOfficial = -not $PSBoundParameters.ContainsKey('Keystore')
-if ($usingDefaultOfficial) {
+$usingDefaultKeystore = -not $PSBoundParameters.ContainsKey('Keystore')
+$usingDefaultOfficial = $usingDefaultKeystore -and ($Alias -notin @('oriva-thirdparty-dev', 'planlock-thirdparty-dev'))
+if ($usingDefaultKeystore) {
     $signingDirectory = Join-Path $PSScriptRoot '..\..\..\.plugin-signing'
-    $Keystore = Join-Path $signingDirectory 'oriva-plugin-dev.p12'
-    $planlockKeystore = Join-Path $signingDirectory 'planlock-plugin-dev.p12'
-    if ((-not (Test-Path -LiteralPath $Keystore -PathType Leaf)) -and
-        (Test-Path -LiteralPath $planlockKeystore -PathType Leaf)) {
-        $Keystore = $planlockKeystore
-        if (-not $PSBoundParameters.ContainsKey('Alias')) {
-            $Alias = 'planlock-plugin-dev'
+    if ($Alias -in @('oriva-thirdparty-dev', 'planlock-thirdparty-dev')) {
+        $Keystore = Join-Path $signingDirectory 'oriva-thirdparty-dev.p12'
+        $legacyThirdparty = Join-Path $signingDirectory 'planlock-thirdparty-dev.p12'
+        if ((-not (Test-Path -LiteralPath $Keystore -PathType Leaf)) -and
+            (Test-Path -LiteralPath $legacyThirdparty -PathType Leaf)) {
+            $Keystore = $legacyThirdparty
+            if ($Alias -eq 'oriva-thirdparty-dev') {
+                $Alias = 'planlock-thirdparty-dev'
+            }
+        }
+    } else {
+        $Keystore = Join-Path $signingDirectory 'oriva-plugin-dev.p12'
+        $planlockKeystore = Join-Path $signingDirectory 'planlock-plugin-dev.p12'
+        if ((-not (Test-Path -LiteralPath $Keystore -PathType Leaf)) -and
+            (Test-Path -LiteralPath $planlockKeystore -PathType Leaf)) {
+            $Keystore = $planlockKeystore
+            if (-not $PSBoundParameters.ContainsKey('Alias')) {
+                $Alias = 'planlock-plugin-dev'
+            }
         }
     }
 }

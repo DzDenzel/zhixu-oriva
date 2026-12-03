@@ -48,6 +48,21 @@ test('signing finds the existing PlanLock keystore when the ORIVA default is abs
   expectSigningError(files, true, /Output must differ from unsigned input/);
 });
 
+test('signing prefers oriva-plugin-dev and oriva-thirdparty-dev over legacy planlock keystores', windowsOnly, async t => {
+  const files = await fixture(t);
+  await writeFile(join(files.signing, 'oriva-plugin-dev.p12'), '');
+  await writeFile(join(files.signing, 'planlock-plugin-dev.p12'), '');
+  expectSigningError(files, true, /Output must differ from unsigned input/);
+
+  await writeFile(join(files.signing, 'oriva-thirdparty-dev.p12'), '');
+  await writeFile(join(files.signing, 'planlock-thirdparty-dev.p12'), '');
+  expectSigningError(files, true, /Output must differ from unsigned input/, '-Alias', 'oriva-thirdparty-dev');
+
+  // Falls back to planlock-thirdparty-dev.p12 when oriva-thirdparty-dev.p12 is absent
+  await rm(join(files.signing, 'oriva-thirdparty-dev.p12'));
+  expectSigningError(files, true, /Output must differ from unsigned input/, '-Alias', 'oriva-thirdparty-dev');
+});
+
 test('signing checks an explicit keystore path without falling back', windowsOnly, async t => {
   const files = await fixture(t);
   await writeFile(join(files.signing, 'planlock-plugin-dev.p12'), '');

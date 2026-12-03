@@ -412,7 +412,7 @@ class DatabaseMigrationTest {
         assertThat(schema.query("SELECT COLUMN_NAME,DATA_TYPE,IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='{0}' AND TABLE_NAME='plans' AND COLUMN_NAME IN ('ended_occurrence_date','status_log') ORDER BY COLUMN_NAME".replace("{0}", schema.name)))
                 .containsExactly("ended_occurrence_date|date|YES", "status_log|json|YES");
         assertThat(schema.query("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='" + schema.name + "' AND TABLE_NAME='deployment_instance' ORDER BY ORDINAL_POSITION"))
-                .containsExactly("id","instance_id","initialized","instance_label","owner_user_id","initialized_at");
+                .containsExactly("id","instance_id","initialized","instance_label","owner_user_id","initialized_at","relocation_public_key","relocation_private_key");
         assertThat(schema.query("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='" + schema.name + "' AND TABLE_NAME='violation_records' AND COLUMN_NAME IN ('started_at','ended_at','duration_ms','source_level') ORDER BY COLUMN_NAME"))
                 .containsExactly("duration_ms", "ended_at", "source_level", "started_at");
         assertThat(schema.query("SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='" + schema.name + "' AND TABLE_NAME='devices' AND COLUMN_NAME='device_name'"))

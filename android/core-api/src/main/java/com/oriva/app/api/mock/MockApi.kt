@@ -10,6 +10,7 @@ import com.oriva.app.api.dto.BackupPasswordSetRequest
 import com.oriva.app.api.dto.DeviceDto
 import com.oriva.app.api.dto.DeviceRegisterRequest
 import com.oriva.app.api.dto.ExecutionRecordRequest
+import com.oriva.app.api.dto.InstanceIdentityResponse
 import com.oriva.app.api.dto.JournalDto
 import com.oriva.app.api.dto.JournalUpsertRequest
 import com.oriva.app.api.dto.LoginRequest
@@ -19,6 +20,8 @@ import com.oriva.app.api.dto.PlanDto
 import com.oriva.app.api.dto.PlanUpsertRequest
 import com.oriva.app.api.dto.PluginCacheSyncRequest
 import com.oriva.app.api.dto.PluginCacheSyncResponse
+import com.oriva.app.api.dto.RelocationProofRequest
+import com.oriva.app.api.dto.RelocationProofResponse
 import com.oriva.app.api.dto.ScheduleDto
 import com.oriva.app.api.dto.ScheduleUpsertRequest
 import com.oriva.app.api.dto.RegisterRequest
@@ -359,4 +362,10 @@ class MockApi : OrivaApi {
                 downloadUrl = "/api/v1/plugins/artifacts/${req.sourceId}/${req.pluginId}.pljs",
             ),
         )
+
+    override suspend fun instanceIdentity(): ApiResponse<InstanceIdentityResponse> =
+        ApiResponse(0, "ok", InstanceIdentityResponse())
+
+    override suspend fun issueRelocationProof(req: RelocationProofRequest): ApiResponse<RelocationProofResponse> =
+        ApiResponse(1001, "未初始化或模拟环境不支持签发迁移证明")
 }

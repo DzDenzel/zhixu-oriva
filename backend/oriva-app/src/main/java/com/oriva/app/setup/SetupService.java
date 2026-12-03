@@ -6,6 +6,7 @@ import com.google.zxing.EncodeHintType;
 import com.google.zxing.qrcode.QRCodeWriter;
 import com.oriva.account.service.AuthService;
 import com.oriva.common.BusinessException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -30,13 +31,23 @@ public class SetupService {
     private final boolean enabled;
     private final String token;
     private final String pluginsOverride;
+    private final InstanceIdentityService identityService;
 
     public SetupService(JdbcTemplate jdbc, AuthService accounts, ObjectMapper json,
             @Value("${oriva.deployment.enabled:false}") boolean enabled,
             @Value("${oriva.deployment.setup-token:}") String token,
             @Value("${oriva.deployment.public-plugins-catalog-url:}") String pluginsOverride) {
+        this(jdbc, accounts, json, enabled, token, pluginsOverride, null);
+    }
+
+    @Autowired
+    public SetupService(JdbcTemplate jdbc, AuthService accounts, ObjectMapper json,
+            @Value("${oriva.deployment.enabled:false}") boolean enabled,
+            @Value("${oriva.deployment.setup-token:}") String token,
+            @Value("${oriva.deployment.public-plugins-catalog-url:}") String pluginsOverride,
+            @Autowired(required = false) InstanceIdentityService identityService) {
         this.jdbc=jdbc; this.accounts=accounts; this.json=json; this.enabled=enabled;
-        this.token=token; this.pluginsOverride=pluginsOverride;
+        this.token=token; this.pluginsOverride=pluginsOverride; this.identityService=identityService;
         if (enabled && token.isBlank()) throw new IllegalStateException("部署模式需要配置初始化口令");
     }
 
@@ -64,9 +75,12 @@ public class SetupService {
     }
 
     public record SetupRequest(String setupToken,String instanceLabel,String account,String password,String accessUrl) {}
-    public record SetupResult(Map<String,Object> connection,String qrDataUrl,String connectUri) {
+    public record SetupResult(Map<String,Object> connection,String qrDataUrl,String connectUri,String instanceId,String relocationPublicKey) {
         public SetupResult(Map<String,Object> connection,String qrDataUrl) {
-            this(connection,qrDataUrl,null);
+            this(connection,qrDataUrl,null,null,null);
+        }
+        public SetupResult(Map<String,Object> connection,String qrDataUrl,String connectUri) {
+            this(connection,qrDataUrl,connectUri,null,null);
         }
     }
 
@@ -96,7 +110,14 @@ public class SetupService {
         catch (BusinessException e) { throw failure(HttpStatus.BAD_REQUEST,"账号无法创建，请检查账号是否已存在"); }
         if (jdbc.update("UPDATE deployment_instance SET initialized = TRUE, instance_label = ?, owner_user_id = ?, initialized_at = CURRENT_TIMESTAMP WHERE id = 1 AND initialized = FALSE", label,owner)!=1)
             throw failure(HttpStatus.CONFLICT,"实例初始化状态已变化");
-        return new SetupResult(connection,qr,connectUri);
+        String instanceId = current.get("instance_id") instanceof String s ? s : null;
+        String relocationPublicKey = null;
+        if (identityService != null) {
+            var identity = identityService.ensureIdentity();
+            instanceId = identity.instanceId();
+            relocationPublicKey = identity.relocationPublicKey();
+        }
+        return new SetupResult(connection,qr,connectUri,instanceId,relocationPublicKey);
     }
 
     static String connectUri(String label,String accessUrl) {

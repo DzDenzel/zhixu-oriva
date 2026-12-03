@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 object OrivaPreferenceKeys {
     val basicToolsEnabled = booleanPreferencesKey("basic_tools_enabled")
@@ -94,10 +96,26 @@ object TokenStore {
     private val everSignedInKey = booleanPreferencesKey("auth_ever_signed_in")
     private val dataOwnerKey = longPreferencesKey("auth_data_owner")
     private val dataOwnerInstanceKey = stringPreferencesKey("auth_data_owner_instance")
+    internal val boundInstanceIdKey = stringPreferencesKey("bound_instance_id_v1")
+    internal val relocationPublicKeyKey = stringPreferencesKey("relocation_public_key_v1")
+    private val consumedRelocationNoncesKey = stringPreferencesKey("consumed_relocation_nonces_v1")
     // Room 7 rows have no instance column. Freeze their provenance before any new login.
     val legacyOwnerInstanceKey = stringPreferencesKey("auth_legacy_owner_instance_v8")
     private val legacyOwnerUserKey = longPreferencesKey("auth_legacy_owner_user_v8")
     private val legacyOwnerCapturedKey = booleanPreferencesKey("auth_legacy_owner_captured_v8")
+
+    enum class EnrollmentResult { ENROLLED, ALREADY_PINNED, MISMATCH_CLEARED }
+
+    suspend fun consumedRelocationNonces(store: DataStore<Preferences>): Set<String> =
+        decodeNonces(store.data.first()[consumedRelocationNoncesKey])
+
+    private fun decodeNonces(raw: String?): Set<String> {
+        if (raw.isNullOrBlank()) return emptySet()
+        return runCatching { Json.decodeFromString<List<String>>(raw).toSet() }.getOrDefault(emptySet())
+    }
+
+    private fun encodeNonces(nonces: Set<String>): String =
+        Json.encodeToString(nonces.toList().takeLast(256))
 
     private fun captureLegacyOwner(p: MutablePreferences) {
         if (p[legacyOwnerCapturedKey] == true) return
@@ -125,11 +143,13 @@ object TokenStore {
                 previous.session.token == restored.token -> previous.validity
                 else -> AuthValidity.UNKNOWN
             }
+            val connState = ConnectionStore.state.value
             publishIdentity(AuthState(restored, validity, p[signedOutKey] ?: false,
                 p[dataOwnerKey] ?: saved.userId,
-                instanceId = ConnectionStore.state.value.instanceId,
+                instanceId = connState.instanceId,
                 dataOwnerInstance = p[dataOwnerInstanceKey] ?: saved.userId?.let { ConnectionConfig.legacyInstanceId },
-                hasSignedInBefore = p[everSignedInKey] ?: saved.signedIn))
+                hasSignedInBefore = p[everSignedInKey] ?: saved.signedIn,
+                boundInstanceId = connState.boundInstanceId))
             validity
         }
     }
@@ -139,6 +159,8 @@ object TokenStore {
         require(value.usable) { "不完整的登录身份" }
         check(expectedConnection == ConnectionStore.state.value && expectedConnection.config != null) { "连接已改变，请重新登录" }
         val instance = checkNotNull(expectedConnection.instanceId)
+        val boundId = expectedConnection.boundInstanceId
+        val scopeInstance = boundId?.takeIf { it.isNotBlank() }?.let { "instance:$it" } ?: instance
         val committed = store.edit { p ->
             captureLegacyOwner(p)
             p[tokenKey] = checkNotNull(value.token)
@@ -148,7 +170,7 @@ object TokenStore {
             p[signedInKey] = value.signedIn
             p[signedOutKey] = false
             p[dataOwnerKey] = checkNotNull(value.userId)
-            p[dataOwnerInstanceKey] = instance
+            p[dataOwnerInstanceKey] = scopeInstance
             if (value.signedIn) p[everSignedInKey] = true
         }
         // 成功落盘后一次性发布，避免请求看到半份身份或虚假的登录成功。
@@ -156,7 +178,8 @@ object TokenStore {
             publishIdentity(AuthState(value,
                 if (jwtExpiredLocally(value.token, System.currentTimeMillis() / 1000)) AuthValidity.EXPIRED_LOCAL else AuthValidity.UNKNOWN,
                 dataOwner = committed[dataOwnerKey], instanceId = instance, dataOwnerInstance = committed[dataOwnerInstanceKey],
-                hasSignedInBefore = committed[everSignedInKey] ?: false))
+                hasSignedInBefore = committed[everSignedInKey] ?: false,
+                boundInstanceId = boundId))
         }
     }
 
@@ -171,18 +194,38 @@ object TokenStore {
             p[signedOutKey] = true
         }
         synchronized(stateLock) {
+            val connState = ConnectionStore.state.value
             publishIdentity(AuthState(AuthSession(guestUserId = committed[guestKey]),
-                signedOut = true, dataOwner = committed[dataOwnerKey], instanceId = ConnectionStore.state.value.instanceId,
+                signedOut = true, dataOwner = committed[dataOwnerKey], instanceId = connState.instanceId,
                 dataOwnerInstance = committed[dataOwnerInstanceKey] ?: state.value.dataOwnerInstance,
-                hasSignedInBefore = committed[everSignedInKey] ?: state.value.hasSignedInBefore))
+                hasSignedInBefore = committed[everSignedInKey] ?: state.value.hasSignedInBefore,
+                boundInstanceId = connState.boundInstanceId))
         }
     }
 
-    /** Caller also holds AppSync's session lock, so no old-instance transfer can overlap this commit. */
+    /**
+     * Caller also holds AppSync's session lock, so no old-instance transfer can overlap this commit.
+     * Endpoint changes without a verified cryptographic relocation proof ALWAYS reset auth/session and isolate scopes.
+     */
     suspend fun changeConnection(store: DataStore<Preferences>, next: ConnectionConfig?) = lock.withLock {
-        val config = next?.validated()
+        val validated = next?.validated()
         val previous = ConnectionStore.state.value
-        val switched = previous.instanceId != config?.instanceId
+        val urlSwitched = previous.instanceId != validated?.instanceId
+        val keyOrUuidConflict = !urlSwitched && validated != null && (
+            (validated.boundInstanceId != null && previous.boundInstanceId != null && validated.boundInstanceId != previous.boundInstanceId) ||
+                (validated.relocationPublicKey != null && previous.relocationPublicKey != null && validated.relocationPublicKey != previous.relocationPublicKey)
+            )
+        val switched = urlSwitched || keyOrUuidConflict
+        // Never carry unverified boundInstanceId / relocationPublicKey across an unverified endpoint switch.
+        val config = when {
+            validated == null -> null
+            switched -> validated.copy(boundInstanceId = null, relocationPublicKey = null)
+            else -> validated.copy(
+                boundInstanceId = validated.boundInstanceId ?: previous.boundInstanceId,
+                relocationPublicKey = validated.relocationPublicKey ?: previous.relocationPublicKey,
+            )
+        }
+        if (switched) ApiClient.cancelAllRequests()
         val committed = store.edit { p ->
             captureLegacyOwner(p)
             if (switched) {
@@ -193,16 +236,195 @@ object TokenStore {
                     (state.value.dataOwnerInstance ?: previous.instanceId)?.let { p[dataOwnerInstanceKey] = it }
                 }
                 p.remove(tokenKey); p.remove(userKey); p.remove(deviceKey); p.remove(guestKey); p.remove(signedInKey)
+                p.remove(boundInstanceIdKey); p.remove(relocationPublicKeyKey)
                 p[signedOutKey] = mustLogin
             }
             p[ConnectionStore.localOnlyKey] = config == null
             config?.let { p[ConnectionStore.configKey] = it.encode() } ?: p.remove(ConnectionStore.configKey)
         }
         synchronized(stateLock) {
+            val effectiveBoundId = if (switched) null else config?.boundInstanceId
+            val effectiveKey = if (switched) null else config?.relocationPublicKey
             if (switched) publishIdentity(AuthState(signedOut = committed[signedOutKey] ?: false, dataOwner = committed[dataOwnerKey],
                 instanceId = config?.instanceId, dataOwnerInstance = committed[dataOwnerInstanceKey],
-                hasSignedInBefore = committed[everSignedInKey] ?: state.value.hasSignedInBefore))
-            ConnectionStore.publish(config)
+                hasSignedInBefore = committed[everSignedInKey] ?: state.value.hasSignedInBefore,
+                boundInstanceId = effectiveBoundId))
+            ConnectionStore.publish(config, effectiveBoundId, effectiveKey)
+        }
+    }
+
+    /**
+     * Enrolls `(instanceUuid, publicKey)` obtained over an authenticated connection.
+     * Detects any post-pin identity mismatch and immediately clears auth/session state.
+     */
+    suspend fun enrollInstanceIdentity(
+        store: DataStore<Preferences>,
+        expectedConnection: ConnectionState,
+        instanceUuid: String,
+        publicKey: String,
+        onMigrateScope: suspend (sourceScope: String, destinationScope: String) -> Unit = { _, _ -> },
+    ): EnrollmentResult {
+        require(instanceUuid.isNotBlank() && instanceUuid.length <= 128 && instanceUuid.none { it.isISOControl() }) { "实例标识无效" }
+        require(RelocationVerifier.isValidPublicKey(publicKey)) { "实例公钥无效" }
+        return lock.withLock {
+            val currentConn = ConnectionStore.state.value
+            check(expectedConnection.config != null && currentConn.config?.apiBaseUrl == expectedConnection.config.apiBaseUrl) {
+                "连接已改变，取消绑定实例身份"
+            }
+            val p = store.data.first()
+            val existingId = p[boundInstanceIdKey]?.takeIf { it.isNotBlank() } ?: currentConn.boundInstanceId
+            val existingKey = p[relocationPublicKeyKey]?.takeIf { it.isNotBlank() } ?: currentConn.relocationPublicKey
+            if (existingId != null || existingKey != null) {
+                if (existingId == instanceUuid && existingKey == publicKey) {
+                    return@withLock EnrollmentResult.ALREADY_PINNED
+                }
+                ApiClient.cancelAllRequests()
+                val clearedConfig = currentConn.config.copy(boundInstanceId = null, relocationPublicKey = null)
+                val committed = store.edit { prefs ->
+                    captureLegacyOwner(prefs)
+                    prefs.remove(tokenKey); prefs.remove(userKey); prefs.remove(deviceKey); prefs.remove(guestKey); prefs.remove(signedInKey)
+                    prefs.remove(boundInstanceIdKey); prefs.remove(relocationPublicKeyKey)
+                    prefs[signedOutKey] = true
+                    prefs[ConnectionStore.configKey] = clearedConfig.encode()
+                }
+                synchronized(stateLock) {
+                    publishIdentity(AuthState(
+                        signedOut = true,
+                        dataOwner = committed[dataOwnerKey],
+                        instanceId = clearedConfig.instanceId,
+                        dataOwnerInstance = committed[dataOwnerInstanceKey],
+                        hasSignedInBefore = committed[everSignedInKey] ?: state.value.hasSignedInBefore,
+                        boundInstanceId = null,
+                    ))
+                    ConnectionStore.publish(clearedConfig, null, null)
+                }
+                return@withLock EnrollmentResult.MISMATCH_CLEARED
+            }
+
+            val activeUserId = p[userKey].takeUnless { p[signedOutKey] == true }
+            val activeUrl = currentConn.config.apiBaseUrl
+            if (activeUserId != null) {
+                onMigrateScope("$activeUrl\n$activeUserId", "instance:$instanceUuid\n$activeUserId")
+            }
+            val guestId = p[guestKey]
+            if (guestId != null && guestId != activeUserId) {
+                onMigrateScope("$activeUrl\n$guestId", "instance:$instanceUuid\n$guestId")
+            }
+            val updatedConfig = currentConn.config.copy(boundInstanceId = instanceUuid, relocationPublicKey = publicKey)
+            val committed = store.edit { prefs ->
+                prefs[boundInstanceIdKey] = instanceUuid
+                prefs[relocationPublicKeyKey] = publicKey
+                if (activeUserId != null) prefs[dataOwnerInstanceKey] = "instance:$instanceUuid"
+                prefs[ConnectionStore.configKey] = updatedConfig.encode()
+            }
+            synchronized(stateLock) {
+                val cur = state.value
+                publishIdentity(cur.copy(
+                    dataOwnerInstance = committed[dataOwnerInstanceKey] ?: cur.dataOwnerInstance,
+                    boundInstanceId = instanceUuid,
+                ))
+                ConnectionStore.publish(updatedConfig, instanceUuid, publicKey)
+            }
+            EnrollmentResult.ENROLLED
+        }
+    }
+
+    /**
+     * Cryptographically verifies a signed relocation proof against the previously pinned public key,
+     * cancels in-flight HTTP requests, atomically migrates Room scopes, consumes the nonce, and
+     * forces a fresh destination login on the new endpoint.
+     */
+    suspend fun relocateConnection(
+        store: DataStore<Preferences>,
+        nextConfig: ConnectionConfig,
+        proofDoc: RelocationProofDocument?,
+        verifier: RelocationVerifier = RelocationVerifier(),
+        extraConsumedNonces: Set<String> = emptySet(),
+        nowMs: Long = System.currentTimeMillis(),
+        onMigrateAndConsume: suspend (sourceScope: String?, destinationScope: String?, instanceId: String, nonce: String) -> Unit = { _, _, _, _ -> },
+    ): Result<Unit> {
+        ApiClient.cancelAllRequests()
+        return lock.withLock {
+            val p = store.data.first()
+            val currentConn = ConnectionStore.state.value
+            val pinnedId = p[boundInstanceIdKey]?.takeIf { it.isNotBlank() } ?: currentConn.boundInstanceId
+            val pinnedKey = p[relocationPublicKeyKey]?.takeIf { it.isNotBlank() } ?: currentConn.relocationPublicKey
+            val persistedNonces = decodeNonces(p[consumedRelocationNoncesKey])
+            val verification = verifier.verify(
+                newConfig = nextConfig,
+                proofDoc = proofDoc,
+                pinnedInstanceId = pinnedId,
+                pinnedPublicKeyBase64 = pinnedKey,
+                consumedNonces = persistedNonces + extraConsumedNonces,
+                nowMs = nowMs,
+            )
+            if (verification is RelocationVerificationResult.Invalid) {
+                val clearedConfig = currentConn.config?.copy(boundInstanceId = null, relocationPublicKey = null)
+                val committed = store.edit { prefs ->
+                    captureLegacyOwner(prefs)
+                    val owner = prefs[dataOwnerKey] ?: prefs[userKey]
+                    owner?.let { prefs[dataOwnerKey] = it }
+                    prefs.remove(tokenKey); prefs.remove(userKey); prefs.remove(deviceKey); prefs.remove(guestKey); prefs.remove(signedInKey)
+                    prefs.remove(boundInstanceIdKey); prefs.remove(relocationPublicKeyKey)
+                    prefs[signedOutKey] = true
+                    clearedConfig?.let { prefs[ConnectionStore.configKey] = it.encode() }
+                }
+                synchronized(stateLock) {
+                    publishIdentity(AuthState(
+                        signedOut = true,
+                        dataOwner = committed[dataOwnerKey],
+                        instanceId = clearedConfig?.instanceId,
+                        dataOwnerInstance = committed[dataOwnerInstanceKey],
+                        hasSignedInBefore = committed[everSignedInKey] ?: state.value.hasSignedInBefore,
+                        boundInstanceId = null,
+                    ))
+                    ConnectionStore.publish(clearedConfig, null, null)
+                }
+                return@withLock Result.failure(SecurityException(verification.reason))
+            }
+
+            val payload = (verification as RelocationVerificationResult.Valid).payload
+            val boundId = checkNotNull(pinnedId)
+            val boundKey = checkNotNull(pinnedKey)
+            val validatedConfig = nextConfig.validated().copy(boundInstanceId = boundId, relocationPublicKey = boundKey)
+            val previousUrl = currentConn.config?.apiBaseUrl
+            val activeUserId = p[userKey] ?: p[dataOwnerKey]
+            val sourceScope = if (previousUrl != null && activeUserId != null) "$previousUrl\n$activeUserId" else null
+            val destScope = if (activeUserId != null) "instance:$boundId\n$activeUserId" else null
+
+            try {
+                onMigrateAndConsume(sourceScope, destScope, boundId, payload.nonce)
+            } catch (e: Exception) {
+                return@withLock Result.failure(e)
+            }
+
+            val updatedNonces = persistedNonces + extraConsumedNonces + payload.nonce
+            val committed = store.edit { prefs ->
+                captureLegacyOwner(prefs)
+                if (activeUserId != null) {
+                    prefs[dataOwnerKey] = activeUserId
+                    prefs[dataOwnerInstanceKey] = "instance:$boundId"
+                }
+                prefs.remove(tokenKey); prefs.remove(userKey); prefs.remove(deviceKey); prefs.remove(guestKey); prefs.remove(signedInKey)
+                prefs[signedOutKey] = true
+                prefs[boundInstanceIdKey] = boundId
+                prefs[relocationPublicKeyKey] = boundKey
+                prefs[consumedRelocationNoncesKey] = encodeNonces(updatedNonces)
+                prefs[ConnectionStore.localOnlyKey] = false
+                prefs[ConnectionStore.configKey] = validatedConfig.encode()
+            }
+            synchronized(stateLock) {
+                publishIdentity(AuthState(
+                    signedOut = true,
+                    dataOwner = committed[dataOwnerKey],
+                    instanceId = validatedConfig.instanceId,
+                    dataOwnerInstance = committed[dataOwnerInstanceKey],
+                    hasSignedInBefore = committed[everSignedInKey] ?: state.value.hasSignedInBefore,
+                    boundInstanceId = boundId,
+                ))
+                ConnectionStore.publish(validatedConfig, boundId, boundKey)
+            }
+            Result.success(Unit)
         }
     }
 

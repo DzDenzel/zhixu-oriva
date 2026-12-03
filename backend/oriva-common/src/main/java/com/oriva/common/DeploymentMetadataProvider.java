@@ -18,14 +18,25 @@ public interface DeploymentMetadataProvider {
             boolean deploymentEnabled,
             boolean initialized,
             Long ownerUserId,
-            String version
+            String version,
+            String instanceId,
+            String relocationPublicKey
     ) {
         public DeploymentMetadata(
                 String instanceLabel,
                 boolean deploymentEnabled,
                 boolean initialized,
+                Long ownerUserId,
                 String version) {
-            this(instanceLabel, deploymentEnabled, initialized, null, version);
+            this(instanceLabel, deploymentEnabled, initialized, ownerUserId, version, null, null);
+        }
+
+        public DeploymentMetadata(
+                String instanceLabel,
+                boolean deploymentEnabled,
+                boolean initialized,
+                String version) {
+            this(instanceLabel, deploymentEnabled, initialized, null, version, null, null);
         }
     }
 }

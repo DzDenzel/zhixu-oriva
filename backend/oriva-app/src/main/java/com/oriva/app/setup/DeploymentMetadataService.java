@@ -1,6 +1,7 @@
 package com.oriva.app.setup;
 
 import com.oriva.common.DeploymentMetadataProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -16,19 +17,46 @@ public class DeploymentMetadataService implements DeploymentMetadataProvider {
     private final JdbcTemplate jdbc;
     private final boolean deploymentEnabled;
     private final String version;
+    private InstanceIdentityService identityService;
 
+    @Autowired
     public DeploymentMetadataService(
             JdbcTemplate jdbc,
             @Value("${oriva.deployment.enabled:false}") boolean deploymentEnabled,
-            @Value("${oriva.version:2.5.0}") String version) {
+            @Value("${oriva.version:2.5.0}") String version,
+            @Autowired(required = false) InstanceIdentityService identityService) {
         this.jdbc = jdbc;
         this.deploymentEnabled = deploymentEnabled;
         this.version = (version == null || version.isBlank()) ? "2.5.0" : version;
+        this.identityService = identityService;
+    }
+
+    public DeploymentMetadataService(
+            JdbcTemplate jdbc,
+            boolean deploymentEnabled,
+            String version) {
+        this(jdbc, deploymentEnabled, version, null);
     }
 
     @Override
     public DeploymentMetadata getMetadata() {
         try {
+            if (identityService != null) {
+                var id = identityService.ensureIdentity();
+                Map<String, Object> row = jdbc.queryForMap(
+                        "SELECT instance_label FROM deployment_instance WHERE id = 1");
+                String label = id.initialized()
+                        ? id.instanceLabel()
+                        : (row.get("instance_label") instanceof String text && !text.isBlank() ? text : null);
+                return new DeploymentMetadata(
+                        label,
+                        deploymentEnabled,
+                        id.initialized(),
+                        id.ownerUserId(),
+                        version,
+                        id.instanceId(),
+                        id.relocationPublicKey());
+            }
             Map<String, Object> row = jdbc.queryForMap(
                     "SELECT initialized, instance_label, owner_user_id FROM deployment_instance WHERE id = 1");
             boolean initialized = toBoolean(row.get("initialized"));

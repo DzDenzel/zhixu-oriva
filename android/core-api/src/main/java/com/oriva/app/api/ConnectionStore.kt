@@ -6,8 +6,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 
-data class ConnectionState(val config: ConnectionConfig?, val revision: Long = 0) {
+data class ConnectionState(
+    val config: ConnectionConfig?,
+    val revision: Long = 0,
+    val boundInstanceId: String? = config?.boundInstanceId,
+    val relocationPublicKey: String? = config?.relocationPublicKey,
+) {
     val instanceId: String? get() = config?.instanceId
+    val effectiveScopeKey: String?
+        get() = boundInstanceId?.takeIf { it.isNotBlank() }?.let { "instance:$it" } ?: instanceId
 }
 
 data class ConnectionReachability(
@@ -28,7 +35,9 @@ object ConnectionStore {
     suspend fun restore(store: DataStore<Preferences>) {
         val prefs = store.data.first()
         val config = restoredConfig(prefs, ConnectionConfig.initial)
-        publish(config)
+        val boundId = if (config != null) prefs[TokenStore.boundInstanceIdKey]?.takeIf { it.isNotBlank() } ?: config.boundInstanceId else null
+        val relKey = if (config != null) prefs[TokenStore.relocationPublicKeyKey]?.takeIf { it.isNotBlank() } ?: config.relocationPublicKey else null
+        publish(config, boundId, relKey)
     }
 
     internal fun restoredConfig(prefs: Preferences, initial: ConnectionConfig?): ConnectionConfig? = when {
@@ -60,10 +69,16 @@ object ConnectionStore {
         mutableReachability.value = ConnectionReachability(apiBaseUrl, reachable, checkedAtMs)
     }
 
-    internal fun publish(config: ConnectionConfig?) {
+    internal fun publish(
+        config: ConnectionConfig?,
+        boundInstanceId: String? = config?.boundInstanceId,
+        relocationPublicKey: String? = config?.relocationPublicKey,
+    ) {
         val previous = mutableState.value
-        if (config != previous.config) {
-            mutableState.value = ConnectionState(config, previous.revision + 1)
+        val effectiveBoundId = if (config != null) boundInstanceId?.takeIf { it.isNotBlank() } else null
+        val effectiveKey = if (config != null) relocationPublicKey?.takeIf { it.isNotBlank() } else null
+        if (config != previous.config || effectiveBoundId != previous.boundInstanceId || effectiveKey != previous.relocationPublicKey) {
+            mutableState.value = ConnectionState(config, previous.revision + 1, effectiveBoundId, effectiveKey)
             if (config?.apiBaseUrl != previous.config?.apiBaseUrl) {
                 mutableReachability.value = ConnectionReachability(apiBaseUrl = config?.apiBaseUrl)
             }
