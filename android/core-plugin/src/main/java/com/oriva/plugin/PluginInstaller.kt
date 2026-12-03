@@ -92,6 +92,10 @@ class PluginInstaller(
             require(verified.manifest.sourceId == entry.manifest.sourceId) { "Plugin source mismatch" }
             require(verified.manifest.version == entry.manifest.version) { "Plugin version mismatch" }
             require(verified.manifest.sourceType == entry.manifest.sourceType) { "Plugin source type mismatch" }
+            val approvedCapabilities = entry.manifest.requiredCapabilities
+            require(verified.manifest.requiredCapabilities.all { it in approvedCapabilities }) {
+                "Plugin capabilities exceed catalog approval"
+            }
             if (entry.sha256.isNotBlank()) {
                 require(verified.sha256.equals(entry.sha256, ignoreCase = true)) { "Plugin checksum mismatch" }
             }

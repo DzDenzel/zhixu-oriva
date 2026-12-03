@@ -62,7 +62,26 @@ class PluginInstallerTest {
         assertTrue((result as PluginInstallResult.Failed).message.contains("signature"))
     }
 
-    private fun sampleManifest() = PluginManifest(
-        "sample", "Sample", "1", 1, "sample.Entry", "official", PluginSourceType.OFFICIAL, emptySet()
+    @Test
+    fun signedManifestExceedingCatalogApprovedCapabilitiesCannotPersist() {
+        var persisted = false
+        val catalogManifest = sampleManifest(setOf(PluginCapability.QUERY_TODAY))
+        val signedManifest = sampleManifest(setOf(PluginCapability.QUERY_TODAY, PluginCapability.STORAGE))
+        val installer = PluginInstaller(
+            downloader = PluginDownloader { _, target -> target.writeText("bytes"); 5 },
+            verifier = PluginPackageVerifier { _, _ -> VerifiedPluginPackage(signedManifest, "fingerprint", "sha") },
+            artifactStore = PluginArtifactStore { _, _ -> persisted = true; File("unexpected") },
+            tempFileFactory = { File.createTempFile("plugin", ".plp") },
+        )
+
+        val result = installer.install(PluginCatalogEntry(catalogManifest, "https://repo/plugin.plp", "sha"))
+
+        assertFalse(persisted)
+        assertTrue(result is PluginInstallResult.Failed)
+        assertTrue((result as PluginInstallResult.Failed).message.contains("capabilities"))
+    }
+
+    private fun sampleManifest(capabilities: Set<PluginCapability> = emptySet()) = PluginManifest(
+        "sample", "Sample", "1", 1, "sample.Entry", "official", PluginSourceType.OFFICIAL, capabilities
     )
 }

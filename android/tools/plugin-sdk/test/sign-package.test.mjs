@@ -54,3 +54,37 @@ test('signing checks an explicit keystore path without falling back', windowsOnl
   expectSigningError(files, true, /Required input is missing:[^\r\n]*custom\.p12/,
     '-Keystore', join(files.signing, 'custom.p12'));
 });
+
+test('default official signing rejects mismatched keystore certificate before creating destination', windowsOnly, async t => {
+  const files = await fixture(t);
+  const rootDir = join(files.signing, '..');
+  const distDir = join(rootDir, 'tools', 'plugin-sdk', 'dist');
+  const unsigned = join(distDir, 'sample.unsigned.pljs');
+  const destination = join(distDir, 'sample.pljs');
+  await mkdir(distDir, { recursive: true });
+  const JSZip = (await import('jszip')).default;
+  const zip = new JSZip();
+  zip.file('plugin.json', '{}');
+  zip.file('index.js', 'function entryPoint() {}');
+  await writeFile(unsigned, await zip.generateAsync({ type: 'nodebuffer' }));
+  const password = randomUUID();
+  const fakeKeystore = join(files.signing, 'planlock-plugin-dev.p12');
+  const keytool = join('C:\\Program Files\\Java\\jdk-21', 'bin', 'keytool.exe');
+  const gen = spawnSync(keytool, [
+    '-genkeypair', '-storetype', 'PKCS12', '-keystore', fakeKeystore,
+    '-storepass', password, '-keypass', password, '-alias', 'planlock-plugin-dev',
+    '-keyalg', 'RSA', '-dname', 'CN=Untrusted Fixture', '-validity', '1',
+  ], { encoding: 'utf8', timeout: 15000 });
+  if (gen.error) throw gen.error;
+  assert.equal(gen.status, 0);
+  const run = spawnSync('powershell.exe', [
+    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', files.script,
+    '-Package', unsigned, '-Destination', destination,
+  ], { env: { ...process.env, ORIVA_PLUGIN_STOREPASS: password }, encoding: 'utf8', timeout: 20000 });
+  assert.ifError(run.error);
+  assert.equal(run.status, 1);
+  const firstMessage = run.stderr.split(/\r?\nAt\s/)[0].replace(/\r?\n/g, '');
+  assert.match(firstMessage, /Default official signing certificate fingerprint mismatch/);
+  const { access } = await import('node:fs/promises');
+  await assert.rejects(access(destination));
+});

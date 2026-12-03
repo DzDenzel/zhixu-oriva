@@ -622,9 +622,11 @@ def _strip_kotlin_comments(text):
         if text.startswith('"""', i):
             end = text.find('"""', i + 3)
             if end == -1:
-                out.append(text[i:])
+                body = text[i + 3:]
+                out.append('   ' + ''.join('\n' if ch == '\n' else ' ' for ch in body))
                 break
-            out.append(text[i:end + 3])
+            body = text[i + 3:end]
+            out.append('   ' + ''.join('\n' if ch == '\n' else ' ' for ch in body) + '   ')
             i = end + 3
             continue
         if text[i] == '"':
@@ -759,12 +761,39 @@ def _parse_version_name_rhs(text, pos):
     return value
 
 
+def _extract_kotlin_block(text, block_name):
+    matches = list(re.finditer(rf'(?:^|[;\n])[ \t]*{re.escape(block_name)}[ \t]*\{{', text, re.MULTILINE))
+    if not matches:
+        return None
+    need(len(matches) == 1, 'Android version configuration missing')
+    i = matches[0].end()
+    depth = 1
+    n = len(text)
+    while i < n and depth > 0:
+        ch = text[i]
+        if ch == '"':
+            lit = _read_kotlin_string(text, i)
+            if lit is None:
+                return None
+            _, i = lit
+            continue
+        if ch == '{':
+            depth += 1
+        elif ch == '}':
+            depth -= 1
+        i += 1
+    need(depth == 0, 'Android version configuration missing')
+    return text[matches[0].end():i - 1]
+
+
 def version(root):
     text = _strip_kotlin_comments((root/'android/app/build.gradle.kts').read_text('utf8'))
-    name_matches = list(re.finditer(r'(?:^|[;\n])[ \t]*versionName[ \t]*=', text, re.MULTILINE))
-    code_matches = list(re.finditer(r'(?:^|[;\n])[ \t]*versionCode[ \t]*=[ \t]*(\d+)(?=[ \t]*(?:[;\n]|$))', text, re.MULTILINE))
+    block = _extract_kotlin_block(text, 'defaultConfig')
+    scope = block if block is not None else text
+    name_matches = list(re.finditer(r'(?:^|[;\n])[ \t]*versionName[ \t]*=', scope, re.MULTILINE))
+    code_matches = list(re.finditer(r'(?:^|[;\n])[ \t]*versionCode[ \t]*=[ \t]*(\d+)(?=[ \t]*(?:[;\n]|$))', scope, re.MULTILINE))
     need(len(name_matches) == 1 and len(code_matches) == 1, 'Android version configuration missing')
-    resolved_name = _parse_version_name_rhs(text, name_matches[0].end())
+    resolved_name = _parse_version_name_rhs(scope, name_matches[0].end())
     need(resolved_name is not None, 'Android version configuration missing')
     need(re.fullmatch(r'\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?', resolved_name), 'Unsafe version name')
     need(not re.search(r'(?:^|[.-])bridge(?:$|[.-])', resolved_name, re.IGNORECASE), 'Unsafe version name')
@@ -878,6 +907,188 @@ def _call_execute(args, cwd, env, logfile=None, timeout=None):
     return execute(args, cwd, env, logfile)
 
 
+def _strip_yaml_comment(line):
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if in_single:
+            if ch == "'":
+                if i + 1 < n and line[i + 1] == "'":
+                    i += 2
+                    continue
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            if ch == '\\' and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+        if ch == "'":
+            in_single = True
+        elif ch == '"':
+            in_double = True
+        elif ch == '#' and (i == 0 or line[i - 1].isspace()):
+            return line[:i].rstrip()
+        i += 1
+    need(not in_single and not in_double, 'Unterminated YAML quoted scalar')
+    return line.rstrip()
+
+
+def _unquote_yaml_scalar(token, label):
+    if not token:
+        return ''
+    if token[0] == "'":
+        need(len(token) >= 2 and token[-1] == "'", label)
+        return token[1:-1].replace("''", "'")
+    if token[0] == '"':
+        need(len(token) >= 2 and token[-1] == '"', label)
+        out = []
+        i = 1
+        end = len(token) - 1
+        while i < end:
+            ch = token[i]
+            if ch == '\\':
+                need(i + 1 < end, label)
+                esc = token[i + 1]
+                escapes = {'n': '\n', 'r': '\r', 't': '\t', '\\': '\\', '"': '"', '/': '/'}
+                out.append(escapes.get(esc, esc))
+                i += 2
+            else:
+                out.append(ch)
+                i += 1
+        return ''.join(out)
+    need(not token.startswith(('&', '*', '!', '{', '[', '|', '>')), label)
+    return token
+
+
+def _split_yaml_key_value(body, label):
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(body)
+    while i < n:
+        ch = body[i]
+        if in_single:
+            if ch == "'":
+                if i + 1 < n and body[i + 1] == "'":
+                    i += 2
+                    continue
+                in_single = False
+        elif in_double:
+            if ch == '\\' and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+        else:
+            if ch == "'":
+                in_single = True
+            elif ch == '"':
+                in_double = True
+            elif ch == ':' and (i + 1 == n or body[i + 1].isspace()):
+                key = _unquote_yaml_scalar(body[:i].strip(), label)
+                need(bool(key) and key != '<<', label)
+                return key, body[i + 1:].strip()
+        i += 1
+    raise ReleaseError(label)
+
+
+def _audit_spring_yaml(data, rel):
+    label = 'Plain credential/config fallback: ' + str(rel)
+    try:
+        text = data.decode('utf8')
+    except UnicodeDecodeError:
+        raise ReleaseError(label) from None
+    seen_content = False
+    stack = []  # list of (indent, key, dict_keys_set)
+    root_keys = set()
+    scalars = {}
+    block_indent = None
+    seq_indent = None
+    seq_item_keys = set()
+    for raw_line in text.splitlines():
+        need('\t' not in raw_line[:len(raw_line) - len(raw_line.lstrip(' \t'))], label)
+        if block_indent is not None:
+            if not raw_line.strip():
+                continue
+            cur_ind = len(raw_line) - len(raw_line.lstrip(' '))
+            if cur_ind > block_indent:
+                continue
+            block_indent = None
+        stripped = _strip_yaml_comment(raw_line)
+        if not stripped.strip():
+            continue
+        indent = len(stripped) - len(stripped.lstrip(' '))
+        body = stripped.lstrip(' ')
+        if body in {'---', '...'}:
+            need(not seen_content and body == '---', label)
+            continue
+        if body.startswith('--- ') or body.startswith('... '):
+            raise ReleaseError(label)
+        seen_content = True
+        if seq_indent is not None:
+            if indent > seq_indent and not (body == '-' or body.startswith('- ')):
+                key, raw_val = _split_yaml_key_value(body, label)
+                need(key not in seq_item_keys, 'Duplicate YAML key: ' + str(rel) + ':' + key)
+                seq_item_keys.add(key)
+                if raw_val.startswith(('|', '>')):
+                    need(not re.search(r'(?i)(?:password|secret|token)$', key), label)
+                    block_indent = indent
+                elif raw_val:
+                    need(not raw_val.startswith(('&', '*', '!', '{', '[')), label)
+                    scalar = _unquote_yaml_scalar(raw_val, label)
+                    if re.search(r'(?i)(?:^|[._-])(?:password|secret|token)$', key):
+                        need(not scalar or re.fullmatch(r'\$\{[A-Z][A-Z0-9_]*(?::\$\{[A-Z][A-Z0-9_]*\})?\}', scalar), label)
+                continue
+            seq_indent = None
+            seq_item_keys = set()
+        while stack and indent < stack[-1][0]:
+            stack.pop()
+        if body == '-' or body.startswith('- '):
+            seq_indent = indent
+            seq_item_keys = set()
+            seq_body = body[1:].strip()
+            if seq_body:
+                need(not seq_body.startswith(('&', '*', '!', '{', '[')), label)
+                if ':' in seq_body:
+                    seq_key, seq_val = _split_yaml_key_value(seq_body, label)
+                    seq_item_keys.add(seq_key)
+                    if seq_val:
+                        val_str = _unquote_yaml_scalar(seq_val, label)
+                        if re.search(r'(?i)(?:^|[._-])(?:password|secret|token)$', seq_key):
+                            need(not val_str or re.fullmatch(r'\$\{[A-Z][A-Z0-9_]*(?::\$\{[A-Z][A-Z0-9_]*\})?\}', val_str), label)
+            continue
+        need(not stack or indent >= stack[-1][0], label)
+        if stack and indent == stack[-1][0]:
+            stack.pop()
+        key, raw_val = _split_yaml_key_value(body, label)
+        siblings = stack[-1][2] if stack else root_keys
+        need(key not in siblings, 'Duplicate YAML key: ' + str(rel) + ':' + key)
+        siblings.add(key)
+        path = tuple([item[1] for item in stack] + [key])
+        if raw_val == '' or raw_val.startswith(('&', '*')):
+            need(not raw_val.startswith(('&', '*')), label)
+            stack.append((indent, key, set()))
+        elif raw_val[0] in ('|', '>'):
+            need(not re.search(r'(?i)(?:password|secret|token)$', key), label)
+            block_indent = indent
+        else:
+            need(not raw_val.startswith(('!', '{', '[')), label)
+            scalar = _unquote_yaml_scalar(raw_val, label)
+            dotted = '.'.join(path)
+            scalars[dotted] = scalar
+            if re.search(r'(?i)(?:^|[._-])(?:password|secret|token)$', key):
+                need(not scalar or re.fullmatch(r'\$\{[A-Z][A-Z0-9_]*(?::\$\{[A-Z][A-Z0-9_]*\})?\}', scalar), label)
+    return scalars
+
+
 def audit_archive(z):
     """Audit public source archive and supported PK-prefixed nested ZIPs (including directory paths)."""
     forbidden = {
@@ -965,14 +1176,25 @@ def audit_archive(z):
         need(rel.as_posix() in {'README.md', 'LICENSE', '.gitignore', '.dockerignore'} | readme_screenshots or rel.parts[0] in {'android', 'backend', 'deploy', 'web'} or rel.parts[:2] == ('.github', 'workflows'), 'Outside public boundary: '+str(rel))
         data = z.read(item); scan(data, str(rel))
         if rel.suffix.lower() in {'.yml','.yaml'}:
-            for match in re.finditer(rb'(?im)^\s*(?:password|secret|token)\s*:\s*([^\r\n#]+)', data):
+            for match in re.finditer(rb'(?im)^\s*(?:["\']?)(?:password|secret|token)(?:["\']?)\s*:\s*([^\r\n#]+)', data):
                 value = match[1].strip().strip(b'\"\'')
                 actions_secret = rel.parts[:2] == ('.github','workflows') and re.fullmatch(rb'\$\{\{\s*secrets\.[A-Z][A-Z0-9_]*\s*\}\}', value)
                 env_placeholder = re.fullmatch(rb'\$\{[A-Z][A-Z0-9_]*(?::\$\{[A-Z][A-Z0-9_]*\})?\}', value)
                 need(not value or env_placeholder or actions_secret, 'Plain credential/config fallback: '+str(rel))
+            if rel.parts[:1] == ('backend',) and rel.name.startswith('application'):
+                _audit_spring_yaml(data, rel)
         if str(rel) == 'backend/oriva-app/src/main/resources/application.yml':
-            for key in ['ORIVA_DB_PASSWORD','ORIVA_REDIS_PASSWORD','ORIVA_JWT_SECRET']:
-                need(re.search(rb'\$\{' + key.encode() + rb'(?::\$\{[A-Z][A-Z0-9_]*\})?\}', data), 'Required backend secret env missing: '+key)
+            props = _audit_spring_yaml(data, rel)
+            for prop_path, env_key in [
+                ('spring.datasource.password', 'ORIVA_DB_PASSWORD'),
+                ('spring.data.redis.password', 'ORIVA_REDIS_PASSWORD'),
+                ('oriva.jwt.secret', 'ORIVA_JWT_SECRET'),
+            ]:
+                val = props.get(prop_path)
+                need(
+                    val is not None and re.fullmatch(rf'\$\{{{env_key}(?::\$\{{[A-Z][A-Z0-9_]*\}})?\}}', val),
+                    'Required backend secret env missing: ' + env_key,
+                )
     need(count > 0, 'Empty source archive')
     return count
 

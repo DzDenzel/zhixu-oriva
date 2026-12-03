@@ -181,6 +181,25 @@ class AuditAndWindowsTests(unittest.TestCase):
   with zipfile.ZipFile(valid,'w') as z:z.writestr('zhixu-oriva-2.6.0/backend/oriva-app/src/main/resources/application.yml',yml)
   with zipfile.ZipFile(r.io.BytesIO(valid.getvalue())) as z:
    self.assertEqual(r.audit_archive(z),1)
+  invalid_effective=r.io.BytesIO()
+  bad_yml=(
+   '# ${ORIVA_DB_PASSWORD} ${ORIVA_REDIS_PASSWORD} ${ORIVA_JWT_SECRET}\n'
+   'spring:\n  datasource:\n    password: ${ORIVA_DB_PASSWORD:${PLANLOCK_DB_PASSWORD}}\n'
+   '  data:\n    redis:\n      password: ${ORIVA_REDIS_PASSWORD:${PLANLOCK_REDIS_PASSWORD}}\n'
+   'oriva:\n  jwt:\n    secret: ${OTHER_SECRET}\n'
+  )
+  with zipfile.ZipFile(invalid_effective,'w') as z:z.writestr('zhixu-oriva-2.6.0/backend/oriva-app/src/main/resources/application.yml',bad_yml)
+  with zipfile.ZipFile(r.io.BytesIO(invalid_effective.getvalue())) as z:
+   with self.assertRaisesRegex(r.ReleaseError,'Required backend secret env missing: ORIVA_JWT_SECRET'):r.audit_archive(z)
+  quoted_plain=r.io.BytesIO()
+  quoted_yml=(
+   'spring:\n  datasource:\n    "password": "hardcoded-password"\n'
+   '  data:\n    redis:\n      password: ${ORIVA_REDIS_PASSWORD}\n'
+   'oriva:\n  jwt:\n    secret: ${ORIVA_JWT_SECRET}\n'
+  )
+  with zipfile.ZipFile(quoted_plain,'w') as z:z.writestr('zhixu-oriva-2.6.0/backend/oriva-app/src/main/resources/application.yml',quoted_yml)
+  with zipfile.ZipFile(r.io.BytesIO(quoted_plain.getvalue())) as z:
+   with self.assertRaisesRegex(r.ReleaseError,'Plain credential/config fallback'):r.audit_archive(z)
  def test_invalid_api_endpoints_are_rejected_by_cli(self):
   script=Path(r.__file__).resolve()
   for endpoint in ['https:///api/v1/','https://example.invalid:bad/api/v1/','https://bad host/api/v1/']:
@@ -289,6 +308,12 @@ class VersionParsingAndBridgeTests(unittest.TestCase):
    ),
    ('versionCode = 8\nversionName = "2.5.0"\n',('2.5.0',8)),
    ('versionCode = 2\nversionName = "2.0.0"\n',('2.0.0',2)),
+   (
+    'val sample = """\nversionCode = 1\nversionName = "9.9.9"\n"""\n'
+    'android {\n    defaultConfig {\n        versionCode = 9\n'
+    '        versionName = if (legacyBridge) "2.6.0-bridge" else "2.6.0"\n    }\n}\n',
+    ('2.6.0',9),
+   ),
   ]
   for content,expected in cases:
    with self.subTest(expected=expected):
