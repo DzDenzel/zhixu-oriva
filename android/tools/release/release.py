@@ -1045,7 +1045,7 @@ def _audit_spring_yaml(data, rel):
                     need(not raw_val.startswith(('&', '*', '!', '{', '[')), label)
                     scalar = _unquote_yaml_scalar(raw_val, label)
                     if re.search(r'(?i)(?:^|[._-])(?:password|secret|token)$', key):
-                        need(not scalar or re.fullmatch(r'\$\{[A-Z][A-Z0-9_]*(?::\$\{[A-Z][A-Z0-9_]*\})?\}', scalar), label)
+                        need(not scalar or re.fullmatch(r'\$\{[A-Z][A-Z0-9_]*(?::(?:\$\{[A-Z][A-Z0-9_]*:?\}|))?\}', scalar), label)
                 continue
             seq_indent = None
             seq_item_keys = set()
@@ -1063,7 +1063,7 @@ def _audit_spring_yaml(data, rel):
                     if seq_val:
                         val_str = _unquote_yaml_scalar(seq_val, label)
                         if re.search(r'(?i)(?:^|[._-])(?:password|secret|token)$', seq_key):
-                            need(not val_str or re.fullmatch(r'\$\{[A-Z][A-Z0-9_]*(?::\$\{[A-Z][A-Z0-9_]*\})?\}', val_str), label)
+                            need(not val_str or re.fullmatch(r'\$\{[A-Z][A-Z0-9_]*(?::(?:\$\{[A-Z][A-Z0-9_]*:?\}|))?\}', val_str), label)
             continue
         need(not stack or indent >= stack[-1][0], label)
         if stack and indent == stack[-1][0]:
@@ -1085,7 +1085,7 @@ def _audit_spring_yaml(data, rel):
             dotted = '.'.join(path)
             scalars[dotted] = scalar
             if re.search(r'(?i)(?:^|[._-])(?:password|secret|token)$', key):
-                need(not scalar or re.fullmatch(r'\$\{[A-Z][A-Z0-9_]*(?::\$\{[A-Z][A-Z0-9_]*\})?\}', scalar), label)
+                need(not scalar or re.fullmatch(r'\$\{[A-Z][A-Z0-9_]*(?::(?:\$\{[A-Z][A-Z0-9_]*:?\}|))?\}', scalar), label)
     return scalars
 
 
@@ -1179,7 +1179,7 @@ def audit_archive(z):
             for match in re.finditer(rb'(?im)^\s*(?:["\']?)(?:password|secret|token)(?:["\']?)\s*:\s*([^\r\n#]+)', data):
                 value = match[1].strip().strip(b'\"\'')
                 actions_secret = rel.parts[:2] == ('.github','workflows') and re.fullmatch(rb'\$\{\{\s*secrets\.[A-Z][A-Z0-9_]*\s*\}\}', value)
-                env_placeholder = re.fullmatch(rb'\$\{[A-Z][A-Z0-9_]*(?::\$\{[A-Z][A-Z0-9_]*\})?\}', value)
+                env_placeholder = re.fullmatch(rb'\$\{[A-Z][A-Z0-9_]*(?::(?:\$\{[A-Z][A-Z0-9_]*:?\}|))?\}', value)
                 need(not value or env_placeholder or actions_secret, 'Plain credential/config fallback: '+str(rel))
             if rel.parts[:1] == ('backend',) and rel.name.startswith('application'):
                 _audit_spring_yaml(data, rel)
