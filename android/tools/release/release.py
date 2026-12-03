@@ -643,6 +643,21 @@ def _strip_kotlin_comments(text):
             out.append(text[i:j])
             i = j
             continue
+        if text[i] == "'":
+            j = i + 1
+            while j < n:
+                ch = text[j]
+                if ch == '\\' and j + 1 < n:
+                    j += 2
+                    continue
+                if ch == "'" or ch == '\n':
+                    j += 1
+                    break
+                j += 1
+            body_len = max(0, j - i - 2)
+            out.append("'" + (' ' * body_len) + ("'" if j > i + 1 and text[j - 1] == "'" else ''))
+            i = j
+            continue
         if text.startswith('//', i):
             while i < n and text[i] != '\n':
                 out.append(' ')
@@ -761,6 +776,26 @@ def _parse_version_name_rhs(text, pos):
     return value
 
 
+def _read_kotlin_char(text, pos):
+    n = len(text)
+    if pos >= n or text[pos] != "'":
+        return None
+    i = pos + 1
+    while i < n:
+        ch = text[i]
+        if ch in '\r\n':
+            return None
+        if ch == '\\':
+            if i + 1 >= n:
+                return None
+            i += 2
+            continue
+        if ch == "'":
+            return i + 1
+        i += 1
+    return None
+
+
 def _extract_kotlin_block(text, block_name):
     matches = list(re.finditer(rf'(?:^|[;\n])[ \t]*{re.escape(block_name)}[ \t]*\{{', text, re.MULTILINE))
     if not matches:
@@ -777,6 +812,12 @@ def _extract_kotlin_block(text, block_name):
                 return None
             _, i = lit
             continue
+        if ch == "'":
+            end_c = _read_kotlin_char(text, i)
+            if end_c is None:
+                return None
+            i = end_c
+            continue
         if ch == '{':
             depth += 1
         elif ch == '}':
@@ -788,8 +829,10 @@ def _extract_kotlin_block(text, block_name):
 
 def version(root):
     text = _strip_kotlin_comments((root/'android/app/build.gradle.kts').read_text('utf8'))
-    block = _extract_kotlin_block(text, 'defaultConfig')
-    scope = block if block is not None else text
+    android_block = _extract_kotlin_block(text, 'android')
+    root_scope = android_block if android_block is not None else text
+    block = _extract_kotlin_block(root_scope, 'defaultConfig')
+    scope = block if block is not None else root_scope
     name_matches = list(re.finditer(r'(?:^|[;\n])[ \t]*versionName[ \t]*=', scope, re.MULTILINE))
     code_matches = list(re.finditer(r'(?:^|[;\n])[ \t]*versionCode[ \t]*=[ \t]*(\d+)(?=[ \t]*(?:[;\n]|$))', scope, re.MULTILINE))
     need(len(name_matches) == 1 and len(code_matches) == 1, 'Android version configuration missing')
@@ -952,13 +995,14 @@ def _unquote_yaml_scalar(token, label):
         out = []
         i = 1
         end = len(token) - 1
+        escapes = {'n': '\n', 'r': '\r', 't': '\t', '\\': '\\', '"': '"', '/': '/'}
         while i < end:
             ch = token[i]
             if ch == '\\':
                 need(i + 1 < end, label)
                 esc = token[i + 1]
-                escapes = {'n': '\n', 'r': '\r', 't': '\t', '\\': '\\', '"': '"', '/': '/'}
-                out.append(escapes.get(esc, esc))
+                need(esc in escapes, label)
+                out.append(escapes[esc])
                 i += 2
             else:
                 out.append(ch)
@@ -1000,6 +1044,20 @@ def _split_yaml_key_value(body, label):
     raise ReleaseError(label)
 
 
+def _is_safe_spring_secret_value(dotted, value):
+    exact_bindings = {
+        'spring.datasource.password': ('ORIVA_DB_PASSWORD', 'PLANLOCK_DB_PASSWORD'),
+        'spring.data.redis.password': ('ORIVA_REDIS_PASSWORD', 'PLANLOCK_REDIS_PASSWORD'),
+        'oriva.jwt.secret': ('ORIVA_JWT_SECRET', 'PLANLOCK_JWT_SECRET'),
+    }
+    if dotted in exact_bindings:
+        oriva_var, planlock_var = exact_bindings[dotted]
+        return bool(re.fullmatch(rf'\$\{{{oriva_var}(?::\$\{{{planlock_var}\}})?\}}', value))
+    if dotted == 'oriva.deployment.setup-token':
+        return bool(re.fullmatch(r'\$\{ORIVA_SETUP_TOKEN(?::(?:\$\{PLANLOCK_SETUP_TOKEN:?\}|))?\}', value))
+    return not value or bool(re.fullmatch(r'\$\{[A-Z][A-Z0-9_]*(?::\$\{[A-Z][A-Z0-9_]*\})?\}', value))
+
+
 def _audit_spring_yaml(data, rel):
     label = 'Plain credential/config fallback: ' + str(rel)
     try:
@@ -1010,9 +1068,26 @@ def _audit_spring_yaml(data, rel):
     stack = []  # list of (indent, key, dict_keys_set)
     root_keys = set()
     scalars = {}
+    defined_leaves = set()
+    defined_parents = set()
     block_indent = None
     seq_indent = None
     seq_item_keys = set()
+
+    def register_node(norm_parts, is_leaf):
+        for prefix_len in range(1, len(norm_parts)):
+            prefix = '.'.join(norm_parts[:prefix_len])
+            need(prefix not in defined_leaves, 'Duplicate YAML property: ' + str(rel) + ':' + prefix)
+            defined_parents.add(prefix)
+        full = '.'.join(norm_parts)
+        if is_leaf:
+            need(full not in defined_leaves and full not in defined_parents, 'Duplicate YAML property: ' + str(rel) + ':' + full)
+            defined_leaves.add(full)
+        else:
+            need(full not in defined_leaves, 'Duplicate YAML property: ' + str(rel) + ':' + full)
+            defined_parents.add(full)
+        return full
+
     for raw_line in text.splitlines():
         need('\t' not in raw_line[:len(raw_line) - len(raw_line.lstrip(' \t'))], label)
         if block_indent is not None:
@@ -1045,7 +1120,7 @@ def _audit_spring_yaml(data, rel):
                     need(not raw_val.startswith(('&', '*', '!', '{', '[')), label)
                     scalar = _unquote_yaml_scalar(raw_val, label)
                     if re.search(r'(?i)(?:^|[._-])(?:password|secret|token)$', key):
-                        need(not scalar or re.fullmatch(r'\$\{[A-Z][A-Z0-9_]*(?::(?:\$\{[A-Z][A-Z0-9_]*:?\}|))?\}', scalar), label)
+                        need(_is_safe_spring_secret_value(key, scalar), label)
                 continue
             seq_indent = None
             seq_item_keys = set()
@@ -1063,7 +1138,7 @@ def _audit_spring_yaml(data, rel):
                     if seq_val:
                         val_str = _unquote_yaml_scalar(seq_val, label)
                         if re.search(r'(?i)(?:^|[._-])(?:password|secret|token)$', seq_key):
-                            need(not val_str or re.fullmatch(r'\$\{[A-Z][A-Z0-9_]*(?::(?:\$\{[A-Z][A-Z0-9_]*:?\}|))?\}', val_str), label)
+                            need(_is_safe_spring_secret_value(seq_key, val_str), label)
             continue
         need(not stack or indent >= stack[-1][0], label)
         if stack and indent == stack[-1][0]:
@@ -1072,20 +1147,24 @@ def _audit_spring_yaml(data, rel):
         siblings = stack[-1][2] if stack else root_keys
         need(key not in siblings, 'Duplicate YAML key: ' + str(rel) + ':' + key)
         siblings.add(key)
-        path = tuple([item[1] for item in stack] + [key])
+        raw_parts = [item[1] for item in stack] + [key]
+        norm_parts = tuple(seg for part in raw_parts for seg in part.split('.') if seg)
+        need(bool(norm_parts) and not any(part.startswith('.') or part.endswith('.') or '..' in part for part in raw_parts), label)
         if raw_val == '' or raw_val.startswith(('&', '*')):
             need(not raw_val.startswith(('&', '*')), label)
+            register_node(norm_parts, is_leaf=False)
             stack.append((indent, key, set()))
         elif raw_val[0] in ('|', '>'):
-            need(not re.search(r'(?i)(?:password|secret|token)$', key), label)
+            need(not re.search(r'(?i)(?:password|secret|token)$', norm_parts[-1]), label)
+            register_node(norm_parts, is_leaf=True)
             block_indent = indent
         else:
             need(not raw_val.startswith(('!', '{', '[')), label)
             scalar = _unquote_yaml_scalar(raw_val, label)
-            dotted = '.'.join(path)
+            dotted = register_node(norm_parts, is_leaf=True)
             scalars[dotted] = scalar
-            if re.search(r'(?i)(?:^|[._-])(?:password|secret|token)$', key):
-                need(not scalar or re.fullmatch(r'\$\{[A-Z][A-Z0-9_]*(?::(?:\$\{[A-Z][A-Z0-9_]*:?\}|))?\}', scalar), label)
+            if re.search(r'(?i)(?:^|[._-])(?:password|secret|token)$', norm_parts[-1]):
+                need(_is_safe_spring_secret_value(dotted, scalar), label)
     return scalars
 
 
@@ -1179,20 +1258,20 @@ def audit_archive(z):
             for match in re.finditer(rb'(?im)^\s*(?:["\']?)(?:password|secret|token)(?:["\']?)\s*:\s*([^\r\n#]+)', data):
                 value = match[1].strip().strip(b'\"\'')
                 actions_secret = rel.parts[:2] == ('.github','workflows') and re.fullmatch(rb'\$\{\{\s*secrets\.[A-Z][A-Z0-9_]*\s*\}\}', value)
-                env_placeholder = re.fullmatch(rb'\$\{[A-Z][A-Z0-9_]*(?::(?:\$\{[A-Z][A-Z0-9_]*:?\}|))?\}', value)
+                env_placeholder = re.fullmatch(rb'\$\{[A-Z][A-Z0-9_]*(?::\$\{[A-Z][A-Z0-9_]*\})?\}', value)
                 need(not value or env_placeholder or actions_secret, 'Plain credential/config fallback: '+str(rel))
             if rel.parts[:1] == ('backend',) and rel.name.startswith('application'):
                 _audit_spring_yaml(data, rel)
         if str(rel) == 'backend/oriva-app/src/main/resources/application.yml':
             props = _audit_spring_yaml(data, rel)
-            for prop_path, env_key in [
-                ('spring.datasource.password', 'ORIVA_DB_PASSWORD'),
-                ('spring.data.redis.password', 'ORIVA_REDIS_PASSWORD'),
-                ('oriva.jwt.secret', 'ORIVA_JWT_SECRET'),
+            for prop_path, (env_key, legacy_key) in [
+                ('spring.datasource.password', ('ORIVA_DB_PASSWORD', 'PLANLOCK_DB_PASSWORD')),
+                ('spring.data.redis.password', ('ORIVA_REDIS_PASSWORD', 'PLANLOCK_REDIS_PASSWORD')),
+                ('oriva.jwt.secret', ('ORIVA_JWT_SECRET', 'PLANLOCK_JWT_SECRET')),
             ]:
                 val = props.get(prop_path)
                 need(
-                    val is not None and re.fullmatch(rf'\$\{{{env_key}(?::\$\{{[A-Z][A-Z0-9_]*\}})?\}}', val),
+                    val is not None and re.fullmatch(rf'\$\{{{env_key}(?::\$\{{{legacy_key}\}})?\}}', val),
                     'Required backend secret env missing: ' + env_key,
                 )
     need(count > 0, 'Empty source archive')

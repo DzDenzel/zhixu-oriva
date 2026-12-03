@@ -201,6 +201,34 @@ class AuditAndWindowsTests(unittest.TestCase):
   with zipfile.ZipFile(quoted_plain,'w') as z:z.writestr('zhixu-oriva-2.6.0/backend/oriva-app/src/main/resources/application.yml',quoted_yml)
   with zipfile.ZipFile(r.io.BytesIO(quoted_plain.getvalue())) as z:
    with self.assertRaisesRegex(r.ReleaseError,'Plain credential/config fallback'):r.audit_archive(z)
+  unicode_key=r.io.BytesIO()
+  escaped_yml=(
+   'spring:\n  datasource:\n    "pass\\u0077ord": "plaintext"\n'
+   '  data:\n    redis:\n      password: ${ORIVA_REDIS_PASSWORD}\n'
+   'oriva:\n  jwt:\n    secret: ${ORIVA_JWT_SECRET}\n'
+  )
+  with zipfile.ZipFile(unicode_key,'w') as z:z.writestr('zhixu-oriva-2.6.0/backend/oriva-app/src/main/resources/application.yml',escaped_yml)
+  with zipfile.ZipFile(r.io.BytesIO(unicode_key.getvalue())) as z:
+   with self.assertRaisesRegex(r.ReleaseError,'Plain credential/config fallback'):r.audit_archive(z)
+  flat_collision=r.io.BytesIO()
+  collision_yml=(
+   'spring:\n  datasource:\n    password: ${ORIVA_DB_PASSWORD}\n'
+   '  data:\n    redis:\n      password: ${ORIVA_REDIS_PASSWORD}\n'
+   'oriva:\n  jwt:\n    secret: ${ORIVA_JWT_SECRET}\n'
+   'spring.datasource.password: ${OTHER_VAR}\n'
+  )
+  with zipfile.ZipFile(flat_collision,'w') as z:z.writestr('zhixu-oriva-2.6.0/backend/oriva-app/src/main/resources/application.yml',collision_yml)
+  with zipfile.ZipFile(r.io.BytesIO(flat_collision.getvalue())) as z:
+   with self.assertRaisesRegex(r.ReleaseError,'Duplicate YAML property'):r.audit_archive(z)
+  wrong_empty=r.io.BytesIO()
+  wrong_empty_yml=(
+   'spring:\n  datasource:\n    password: ${ORIVA_DB_PASSWORD:${PLANLOCK_DB_PASSWORD:}}\n'
+   '  data:\n    redis:\n      password: ${ORIVA_REDIS_PASSWORD}\n'
+   'oriva:\n  jwt:\n    secret: ${ORIVA_JWT_SECRET}\n'
+  )
+  with zipfile.ZipFile(wrong_empty,'w') as z:z.writestr('zhixu-oriva-2.6.0/backend/oriva-app/src/main/resources/application.yml',wrong_empty_yml)
+  with zipfile.ZipFile(r.io.BytesIO(wrong_empty.getvalue())) as z:
+   with self.assertRaisesRegex(r.ReleaseError,'Plain credential/config fallback'):r.audit_archive(z)
  def test_invalid_api_endpoints_are_rejected_by_cli(self):
   script=Path(r.__file__).resolve()
   for endpoint in ['https:///api/v1/','https://example.invalid:bad/api/v1/','https://bad host/api/v1/']:
@@ -311,7 +339,7 @@ class VersionParsingAndBridgeTests(unittest.TestCase):
    ('versionCode = 2\nversionName = "2.0.0"\n',('2.0.0',2)),
    (
     'val sample = """\nversionCode = 1\nversionName = "9.9.9"\n"""\n'
-    'android {\n    defaultConfig {\n        versionCode = 9\n'
+    'android {\n    defaultConfig {\n        val brace = \'}\'\n        versionCode = 9\n'
     '        versionName = if (legacyBridge) "2.6.0-bridge" else "2.6.0"\n    }\n}\n',
     ('2.6.0',9),
    ),

@@ -88,3 +88,48 @@ test('default official signing rejects mismatched keystore certificate before cr
   const { access } = await import('node:fs/promises');
   await assert.rejects(access(destination));
 });
+
+test('official signing replaces an existing destination atomically and preserves it on failure', windowsOnly, async t => {
+  const files = await fixture(t);
+  const { chmod, copyFile: copy } = await import('node:fs/promises');
+  const distDir = join(files.signing, '..', 'tools', 'plugin-sdk', 'dist');
+  const unsigned = join(distDir, 'atomic.unsigned.pljs');
+  const destination = join(distDir, 'atomic.pljs');
+  await mkdir(distDir, { recursive: true });
+  const JSZip = (await import('jszip')).default;
+  const zip = new JSZip();
+  zip.file('plugin.json', '{}');
+  zip.file('index.js', 'function entryPoint() {}');
+  await writeFile(unsigned, await zip.generateAsync({ type: 'nodebuffer' }));
+  await writeFile(destination, 'existing-artifact');
+  const password = randomUUID();
+  const fakeKeystore = join(files.signing, 'custom-atomic.p12');
+  const keytool = join('C:\\Program Files\\Java\\jdk-21', 'bin', 'keytool.exe');
+  const gen = spawnSync(keytool, [
+    '-genkeypair', '-storetype', 'PKCS12', '-keystore', fakeKeystore,
+    '-storepass', password, '-keypass', password, '-alias', 'atomic-alias',
+    '-keyalg', 'RSA', '-dname', 'CN=Atomic Fixture', '-validity', '1',
+  ], { encoding: 'utf8', timeout: 15000 });
+  if (gen.error) throw gen.error;
+  assert.equal(gen.status, 0);
+
+  const okRun = spawnSync('powershell.exe', [
+    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', files.script,
+    '-Package', unsigned, '-Destination', destination, '-Keystore', fakeKeystore, '-Alias', 'atomic-alias',
+  ], { env: { ...process.env, ORIVA_PLUGIN_STOREPASS: password }, encoding: 'utf8', timeout: 20000 });
+  assert.ifError(okRun.error);
+  assert.equal(okRun.status, 0);
+  const { readFile: read } = await import('node:fs/promises');
+  const signedBytes = await read(destination);
+  assert.notEqual(signedBytes.toString('utf8'), 'existing-artifact');
+
+  await chmod(destination, 0o444);
+  t.after(() => chmod(destination, 0o666).catch(() => {}));
+  const failRun = spawnSync('powershell.exe', [
+    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', files.script,
+    '-Package', unsigned, '-Destination', destination, '-Keystore', fakeKeystore, '-Alias', 'atomic-alias',
+  ], { env: { ...process.env, ORIVA_PLUGIN_STOREPASS: password }, encoding: 'utf8', timeout: 20000 });
+  assert.ifError(failRun.error);
+  assert.equal(failRun.status, 1);
+  assert.deepEqual(await read(destination), signedBytes);
+});

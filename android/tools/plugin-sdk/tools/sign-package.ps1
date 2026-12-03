@@ -47,7 +47,20 @@ try {
             throw "Default official signing certificate fingerprint mismatch; expected $officialCertSha256"
         }
     }
-    Move-Item -LiteralPath $staged -Destination $Destination -Force
+    $resolvedDest = [System.IO.Path]::GetFullPath($Destination)
+    $resolvedStaged = [System.IO.Path]::GetFullPath($staged)
+    if ([System.IO.File]::Exists($resolvedDest)) {
+        $backup = Join-Path $destDir ('.bak-' + [guid]::NewGuid().ToString('N') + '.pljs')
+        try {
+            [System.IO.File]::Replace($resolvedStaged, $resolvedDest, $backup, $true)
+        } finally {
+            if ([System.IO.File]::Exists($backup)) {
+                [System.IO.File]::Delete($backup)
+            }
+        }
+    } else {
+        [System.IO.File]::Move($resolvedStaged, $resolvedDest)
+    }
 } finally {
     if (Test-Path -LiteralPath $staged) {
         Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
