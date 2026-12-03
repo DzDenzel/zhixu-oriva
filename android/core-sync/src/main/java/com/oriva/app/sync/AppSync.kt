@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.sync.withLock
 
+enum class MutationSyncStatus { SYNCED, OFFLINE_QUEUED, FAILED }
+
 /** Single process entry point for UI/service intents; never retains an Activity. */
 class AppSync private constructor(context: Context) {
     private val app = context.applicationContext
@@ -90,25 +92,16 @@ class AppSync private constructor(context: Context) {
                         sessionLock.withLock {
                             pluginWriteQueue.awaitIdle()
                             if (ownerScope != records.currentScope() || ConnectionStore.state.value.config == null) return@withLock
+                            val owner = TokenStore.userId
                             ensureSession()
                             client.pushPendingRecords()
-                            val owner = TokenStore.userId
-                            val todayResp = runCatching {
-                                withTimeout(5_000) { api.today(java.util.TimeZone.getDefault().id) }
-                            }.getOrNull()
-                            if (todayResp?.code == 0 && todayResp.data != null &&
-                                owner == TokenStore.userId && ConnectionStore.state.value.config != null
-                            ) {
-                                val currentOverview = runCatching { cache.read(owner) }.getOrDefault(SyncOverview())
-                                val nextToday = todayResp.data
-                                if (currentOverview.today != nextToday) {
-                                    cache.save(owner, currentOverview.copy(today = nextToday))
-                                    coordinator.notifyOverviewUpdated()
-                                }
-                            }
+                            if (ownerScope == records.currentScope()) coordinator.pendingFeedback(null)
+                            runCatching {
+                                pullAndReconcileSnapshotLocked(expectedOwner = owner, expectedScope = ownerScope)
+                            }.onFailure { if (it is CancellationException) throw it }
+                            refreshTodaySummaryLocked(owner)
                         }
                     }
-                    if (ownerScope == records.currentScope()) coordinator.pendingFeedback(null)
                 } catch (cancelled: CancellationException) {
                     if (cancelled !is TimeoutCancellationException) throw cancelled
                     if (ownerScope == records.currentScope()) coordinator.pendingFeedback("未同步，已保留本机数据；可下拉重试")
@@ -556,6 +549,82 @@ class AppSync private constructor(context: Context) {
             if (!TokenStore.signedIn) localIdentityLock.withLock { records.acceptGuestData(listOf("local\nlocal")) }
         } finally { authLock.unlock() }
     }
+    suspend fun awaitPendingPluginWrites() {
+        pluginWriteQueue.awaitIdle()
+    }
+
+    /** Flushes pending local writes and immediately pulls remote plugin/account state when connected. */
+    suspend fun syncMutationNow(): MutationSyncStatus {
+        pluginWriteQueue.awaitIdle()
+        if (ConnectionStore.state.value.config == null) return MutationSyncStatus.OFFLINE_QUEUED
+        val expectedScope = records.currentScope()
+        return try {
+            withTimeout(20_000) {
+                sessionLock.withLock {
+                    pluginWriteQueue.awaitIdle()
+                    if (ConnectionStore.state.value.config == null || records.currentScope() != expectedScope) {
+                        return@withLock MutationSyncStatus.OFFLINE_QUEUED
+                    }
+                    val owner = TokenStore.userId
+                    ensureSession()
+                    client.pushPendingRecords()
+                    pullAndReconcileSnapshotLocked(expectedOwner = owner, expectedScope = expectedScope)
+                    refreshTodaySummaryLocked(owner)
+                    if (expectedScope == records.currentScope()) coordinator.pendingFeedback(null)
+                    MutationSyncStatus.SYNCED
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            if (cancelled !is TimeoutCancellationException) throw cancelled
+            if (expectedScope == records.currentScope()) coordinator.pendingFeedback("未同步，已保留本机数据；可下拉重试")
+            MutationSyncStatus.FAILED
+        } catch (_: Exception) {
+            if (expectedScope == records.currentScope()) coordinator.pendingFeedback("未同步，已保留本机数据；可下拉重试")
+            MutationSyncStatus.FAILED
+        }
+    }
+
+    private suspend fun refreshTodaySummaryLocked(owner: Long?) {
+        val todayResp = runCatching {
+            withTimeout(5_000) { api.today(java.util.TimeZone.getDefault().id) }
+        }.getOrNull()
+        if (todayResp?.code == 0 && todayResp.data != null &&
+            owner == TokenStore.userId && ConnectionStore.state.value.config != null
+        ) {
+            val currentOverview = runCatching { cache.read(owner) }.getOrDefault(SyncOverview())
+            val nextToday = todayResp.data
+            if (currentOverview.today != nextToday) {
+                cache.save(owner, currentOverview.copy(today = nextToday))
+                coordinator.notifyOverviewUpdated()
+            }
+        }
+    }
+
+    private suspend fun reconcilePulledSnapshot(
+        pulled: SyncPullResponse,
+        pushSucceeded: Boolean,
+        expectedScope: String,
+    ) {
+        val safeProjection = selectSafePulledUserPlugins(
+            pushSucceeded = pushSucceeded,
+            hasPulledUserPlugins = pulled.userPlugins != null,
+            expectedScope = expectedScope,
+            awaitPendingWrites = { pluginWriteQueue.awaitIdle() },
+            readEffectiveSnapshot = { records.effectiveUserPluginsSnapshot() },
+        )
+        if (safeProjection != null) {
+            onUserPluginsPulled?.invoke(safeProjection.scope, safeProjection.plugins)
+        }
+        pulled.pluginRecords?.let { onPluginRecordsPulled?.invoke(it) }
+    }
+
+    private suspend fun pullAndReconcileSnapshotLocked(expectedOwner: Long?, expectedScope: String) {
+        val pulled = withTimeout(10_000) { client.pull() } ?: return
+        if (expectedOwner == TokenStore.userId) {
+            reconcilePulledSnapshot(pulled, pushSucceeded = true, expectedScope = expectedScope)
+        }
+    }
+
     private suspend fun synchronize() {
         if (ConnectionStore.state.value.config == null) return
         ensureSession()
@@ -602,17 +671,7 @@ class AppSync private constructor(context: Context) {
         pulledSnapshot?.let { pulled ->
             if (owner == TokenStore.userId) {
                 try {
-                    val safeProjection = selectSafePulledUserPlugins(
-                        pushSucceeded = pushSucceeded,
-                        hasPulledUserPlugins = pulled.userPlugins != null,
-                        expectedScope = syncScope,
-                        awaitPendingWrites = { pluginWriteQueue.awaitIdle() },
-                        readEffectiveSnapshot = { records.effectiveUserPluginsSnapshot() },
-                    )
-                    if (safeProjection != null) {
-                        onUserPluginsPulled?.invoke(safeProjection.scope, safeProjection.plugins)
-                    }
-                    pulled.pluginRecords?.let { onPluginRecordsPulled?.invoke(it) }
+                    reconcilePulledSnapshot(pulled, pushSucceeded = pushSucceeded, expectedScope = syncScope)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {

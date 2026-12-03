@@ -790,7 +790,7 @@ class PluginRegistryCompatibilityTest {
             val (ksA, envA, fpA) = createEphemeralSigner(tempDir, "alpha", "Alpha Dev")
             val (ksB, envB, fpB) = createEphemeralSigner(tempDir, "beta", "Beta Dev")
             val samplePljs = File(registryRoot, "artifacts/ink-focus-cue-0.1.0.pljs")
-            val sampleFp = "92:70:60:2B:17:33:20:CE:46:AD:93:06:EE:F9:63:CB:C0:47:32:6C:77:9D:8D:95:93:36:FE:BB:A6:D3:2E:C1"
+            val sampleFp = "2A:40:62:3D:87:76:CA:F6:51:83:94:8D:CA:16:E4:2F:9A:49:89:F4:83:09:CF:87:0E:79:D6:C5:3F:DE:17:30"
 
             fun writeReg(dirName: String, sourceId: String, fp: String, artifact: String, entryJson: String): File {
                 val dir = File(tempDir, dirName).apply { File(this, "artifacts").mkdirs() }

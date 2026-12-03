@@ -12,16 +12,12 @@
   "contributions": [
     {
       "kind": "Checklist", "id": "today-checklist", "slot": "today.section", "title": "每日轻单",
-      "items": [], "allowAdd": true, "toggleEvent": "tasks.toggle", "addEvent": "tasks.add",
-      "deleteEvent": "tasks.delete", "itemActionEvent": "draft.open", "badge": { "text": "0/0 项已完成" }
-    },
-    {
-      "kind": "QuickCapture", "id": "today-capture", "slot": "today.section",
-      "placeholder": "写一条便签", "submitLabel": "记便签", "submitEvent": "notes.add"
+      "items": [], "allowAdd": false, "toggleEvent": "tasks.toggle", "addEvent": "tasks.add",
+      "badge": { "text": "0/0 项已完成" }
     },
     {
       "kind": "NoteCards", "id": "today-notes", "slot": "today.section", "title": "最近便签",
-      "notes": [], "pinEvent": "notes.pin", "deleteEvent": "notes.delete", "itemActionEvent": "draft.open"
+      "notes": []
     },
     {
       "kind": "Checklist", "id": "extension-checklist", "slot": "nav.extension", "title": "每日轻单",

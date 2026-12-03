@@ -69,26 +69,37 @@ function render(slot: PluginEvent['slot'], items: Map<string, ItemRow>, settings
   const ordered = [...items.values()].sort(newest);
   const tasks = ordered.filter(item => item.kind === 'task');
   const notes = ordered.filter(item => item.kind === 'note').sort((a, b) => Number(b.pinned) - Number(a.pinned));
-  const asDraft = (item: ItemRow) => ({ id: item.id, text: item.text, actionLabel: '转为正式计划', actionPayload: item.id });
-  return declarations.filter(item => !slot || slot === item.slot).map(item => {
+  const asDisplay = (item: ItemRow) => ({ id: item.id, text: item.text });
+  const asDraft = (item: ItemRow) => ({ ...asDisplay(item), actionLabel: '转为正式计划', actionPayload: item.id });
+  return declarations.filter(item => !slot || slot === item.slot).flatMap((item): PluginContribution[] => {
     switch (item.kind) {
       case 'Checklist': {
         if (item.id === 'reset-settings') {
-          return { ...item, items: item.items.map(option => ({ ...option, checked: settings.autoReset })) };
+          return [{ ...item, items: item.items.map(option => ({ ...option, checked: settings.autoReset })) }];
         }
-        const rows = tasks.map(task => ({ ...asDraft(task), checked: isChecked(task, settings) }));
+        const rows = tasks.map(task => ({
+          ...(item.slot === 'today.section' ? asDisplay(task) : asDraft(task)),
+          checked: isChecked(task, settings),
+        }));
         const completed = rows.filter(row => row.checked).length;
-        return { ...item, items: rows, badge: {
+        return [{ ...item, items: rows, badge: {
           text: `${completed}/${rows.length} 项已完成`,
           tone: rows.length > 0 && completed === rows.length ? 'active' : 'neutral',
-        } };
+        } }];
       }
       case 'NoteCards': {
+        if (item.slot === 'today.section' && notes.length === 0) return [];
         const visible = item.slot === 'today.section' ? notes.slice(0, 3) : notes;
-        return { ...item, notes: visible.map(note => ({ ...asDraft(note), pinned: note.pinned })) };
+        return [{
+          ...item,
+          notes: visible.map(note => ({
+            ...(item.slot === 'today.section' ? asDisplay(note) : asDraft(note)),
+            pinned: note.pinned,
+          })),
+        }];
       }
       default:
-        return item;
+        return [item];
     }
   });
 }

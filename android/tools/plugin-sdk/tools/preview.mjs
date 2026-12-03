@@ -33,21 +33,21 @@ function show(step, event) {
 }
 const action = (step, slot, actionId, values) => show(step, { kind: 'action', slot, actionId, ...values });
 const tool = (step, queryText) => show(step, { kind: 'assistant', slot: 'assistant.tool', queryText });
-show('今日空轻单和便签入口', { kind: 'load', slot: today });
-const [checklist] = action('新增轻单', today, 'tasks.add', { value: '整理阅读笔记' });
+show('今日空轻单仅展示无编辑框', { kind: 'load', slot: today });
+const [checklist] = action('扩展页新增轻单', extension, 'tasks.add', { value: '整理阅读笔记' });
 const taskId = checklist.items[0].id;
-action('勾选并查看完成数', today, 'tasks.toggle', { itemId: taskId, value: 'true' });
+action('今日页直接勾选完成并查看完成数', today, 'tasks.toggle', { itemId: taskId, value: 'true' });
 action('取消勾选', today, 'tasks.toggle', { itemId: taskId, value: 'false' });
 action('再次勾选', today, 'tasks.toggle', { itemId: taskId, value: 'true' });
 action('开启每日自动重置', extension, 'tasks.resetPreference', { itemId: 'daily-reset', value: 'true' });
 fixture.today = '2026-12-03';
 show('次日打开：清除勾选，保留条目', { kind: 'load', slot: today });
-const notes = action('快速记便签', today, 'notes.add', { value: '记下读书会问题' });
+const notes = action('扩展页快速记便签', extension, 'notes.add', { value: '记下读书会问题' });
 const noteId = notes.find(item => item.kind === 'NoteCards').notes[0].id;
 action('扩展页将便签置顶', extension, 'notes.pin', { itemId: noteId });
 action('便签转正式计划草稿', extension, 'draft.open', { payload: noteId });
-action('轻单转正式计划草稿', today, 'draft.open', { payload: taskId });
+action('轻单转正式计划草稿', extension, 'draft.open', { payload: taskId });
 tool('助理记便签', '记便签 带上借书证');
 tool('助理查看轻单', '查看今天轻单');
 action('删除便签', extension, 'notes.delete', { itemId: noteId });
-action('删除轻单', today, 'tasks.delete', { itemId: taskId });
+action('删除轻单', extension, 'tasks.delete', { itemId: taskId });

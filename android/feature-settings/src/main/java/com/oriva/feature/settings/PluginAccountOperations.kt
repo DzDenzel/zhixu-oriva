@@ -1,6 +1,7 @@
 package com.oriva.feature.settings
 
 import com.oriva.app.sync.AppSync
+import com.oriva.app.sync.MutationSyncStatus
 import com.oriva.plugin.CustomPluginSource
 import com.oriva.plugin.PluginAccountState
 import com.oriva.plugin.PluginArtifactIdentity
@@ -17,15 +18,17 @@ suspend fun AppSync.changeInstalledPluginEnabled(
     updateGlobalEnabled: Boolean = false,
 ): Boolean {
     var changed = false
+    var pendingWrite: kotlinx.coroutines.Deferred<Unit>? = null
     withUserPluginWriteIdentity(identity) {
         check(platform.snapshot().activeScope == identity.scope)
         changed = platform.setPluginEnabled(artifact, enabled, updateGlobalEnabled, expectedScope = identity.scope) {
-            recordUserPluginChangePersistent(
+            pendingWrite = recordUserPluginChangePersistent(
                 artifact.pluginId, artifact.version, artifact.sourceId, enabled,
                 identity = identity, signerSha256 = artifact.signerSha256,
             )
         }
     }
+    pendingWrite?.await()
     return changed
 }
 
@@ -39,6 +42,12 @@ private fun AppSync.UserPluginDurableState.toPluginAccountState() = PluginAccoun
     cloudUpdateNeedsApproval = cloudUpdateNeedsApproval,
     syncVersion = syncVersion,
 )
+
+internal fun formatPluginSyncSuffix(status: MutationSyncStatus): String = when (status) {
+    MutationSyncStatus.SYNCED -> " · 已同步"
+    MutationSyncStatus.FAILED -> " · 未同步，已保留本机设置"
+    MutationSyncStatus.OFFLINE_QUEUED -> ""
+}
 
 suspend fun AppSync.confirmLocalPluginSettings(
     platform: PluginPlatform,
@@ -161,6 +170,7 @@ suspend fun AppSync.installAccountPlugin(
         return PluginInstallResult.Failed("请先卸载已授权的扩展，再从新来源安装")
     }
     val config = approval?.takeIf { it.version == manifest.version && it.signerSha256 != null }?.configJson
+    var pendingWrite: kotlinx.coroutines.Deferred<Unit>? = null
     return platform.install(
         entry = entry,
         customSource = customSource,
@@ -175,7 +185,7 @@ suspend fun AppSync.installAccountPlugin(
             }
         },
         onInstalled = { record ->
-            recordUserPluginChangePersistent(
+            pendingWrite = recordUserPluginChangePersistent(
                 pluginId = record.manifest.id,
                 pluginVersion = record.manifest.version,
                 sourceId = record.manifest.sourceId,
@@ -187,5 +197,7 @@ suspend fun AppSync.installAccountPlugin(
             )
         },
         expectedSignerSha256 = approval?.signerSha256,
-    )
+    ).also {
+        pendingWrite?.await()
+    }
 }

@@ -37,13 +37,13 @@ export const SAMPLE_FORM_B_CATALOG = JSON.stringify(
     sourceName: 'ORIVA 社区插件示例站（形态 B）',
     sourceDescription: '知序 ORIVA 开源插件站静态目录示例，含 SHA-256 信任锚指纹与安全元数据。',
     trustedFingerprints: [
-      '92:70:60:2B:17:33:20:CE:46:AD:93:06:EE:F9:63:CB:C0:47:32:6C:77:9D:8D:95:93:36:FE:BB:A6:D3:2E:C1',
+      '2A:40:62:3D:87:76:CA:F6:51:83:94:8D:CA:16:E4:2F:9A:49:89:F4:83:09:CF:87:0E:79:D6:C5:3F:DE:17:30',
     ],
     plugins: [
       {
         artifact: 'ink-focus-cue-0.1.0.pljs',
         downloadUrl: './artifacts/ink-focus-cue-0.1.0.pljs',
-        sha256: '4D3F3CD63C17F964F1C891D1F0DD959691F38F2B3F680CC1EDB898C169DC74F1',
+        sha256: '14D89BFAD637E9208148BFD9AF921C740A496C81FE20BC07926A5A99227163B4',
         id: 'ink-focus-cue',
         name: '墨序专注提示',
         version: '0.1.0',

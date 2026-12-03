@@ -119,8 +119,8 @@ function Widget({ view, disabled, invoke, config, configJson }: {
   const run = (actionId: string, value?: string, itemId?: string, payload?: string) =>
     invoke({ actionId, value, itemId, payload, fieldId: itemId });
   const button = (label: string, actionId: string, id: string, value?: string, payload?: string, ariaLabel?: string) =>
-    actionId && <button type="button" class="btn btn-sm" disabled={disabled} aria-label={ariaLabel}
-      onClick={() => void run(actionId, value, id, payload)}>{label}</button>;
+    actionId ? <button type="button" class="btn btn-sm" disabled={disabled} aria-label={ariaLabel}
+      onClick={() => void run(actionId, value, id, payload)}>{label}</button> : null;
   const tag = (text: string, tone: string) =>
     <span class={`tag ${tone === 'active' ? 'tag-jade' : tone === 'warn' ? 'tag-brass' : 'tag-stone'}`}>{text}</span>;
   switch (view.kind) {

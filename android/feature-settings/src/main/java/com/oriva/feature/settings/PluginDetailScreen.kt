@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.oriva.app.sync.AppSync
+import com.oriva.app.sync.MutationSyncStatus
 import com.oriva.design.DestructiveButton
 import com.oriva.design.InkText
 import com.oriva.design.InkTone
@@ -133,9 +134,10 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                     confirmUninstall = false
                     scope.launch {
                         try {
+                            var pendingWrite: kotlinx.coroutines.Deferred<Unit>? = null
                             sync.withUserPluginWriteIdentity(identity) {
                                 platform.uninstall(pluginId, expectedScope = identity.scope) {
-                                    sync.recordUserPluginChangePersistent(
+                                    pendingWrite = sync.recordUserPluginChangePersistent(
                                         pluginId = manifest.id,
                                         pluginVersion = manifest.version,
                                         sourceId = manifest.sourceId,
@@ -145,6 +147,8 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                                     )
                                 }
                             }
+                            pendingWrite?.await()
+                            sync.syncMutationNow()
                             onBack()
                         } catch (stale: IllegalStateException) {
                             snackbar.showSnackbar(stale.message ?: "扩展卸载失败，请重试")
@@ -197,12 +201,14 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                                                 snackbar.showSnackbar("扩展制品或授权已变更，请刷新后重试")
                                                 return@launch
                                             }
+                                            val syncStatus = sync.syncMutationNow()
                                             snapshot = platform.snapshot()
                                             val placement = formatPluginPlacementSummary(manifest.contributions)
+                                            val suffix = formatPluginSyncSuffix(syncStatus)
                                             val message = when {
-                                                enabled && !snapshot.globalEnabled -> "已保存启用状态。开启扩展总开关后生效"
-                                                enabled -> "已启用 ${manifest.name}（$placement）"
-                                                else -> "扩展已停用"
+                                                enabled && !snapshot.globalEnabled -> "已保存启用状态。开启扩展总开关后生效$suffix"
+                                                enabled -> "已启用 ${manifest.name}（$placement$suffix）"
+                                                else -> if (suffix.isEmpty()) "扩展已停用" else "扩展已停用（${suffix.removePrefix(" · ")}）"
                                             }
                                             snackbar.showSnackbar(message)
                                         } catch (stale: IllegalStateException) {
@@ -258,9 +264,13 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                                                     identity = identity,
                                                     expectedSyncVersion = record.syncVersion,
                                                 )
+                                                val syncStatus = if (ok) sync.syncMutationNow() else MutationSyncStatus.OFFLINE_QUEUED
                                                 snapshot = platform.snapshot()
                                                 snackbar.showSnackbar(
-                                                    if (ok) "已确认保留本机设置并加入同步队列" else "扩展制品或授权已变更，请刷新后重试",
+                                                    if (!ok) "扩展制品或授权已变更，请刷新后重试"
+                                                    else if (syncStatus == MutationSyncStatus.SYNCED) "已确认保留本机设置并同步"
+                                                    else if (syncStatus == MutationSyncStatus.FAILED) "已保留本机设置；同步未完成，可下拉重试"
+                                                    else "已确认保留本机设置并加入同步队列",
                                                 )
                                             } catch (stale: IllegalStateException) {
                                                 snapshot = platform.snapshot()
@@ -345,11 +355,12 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                                                     ?.takeIf { it.sourceId == artifact.sourceId && it.version == artifact.version &&
                                                         it.signerSha256 == artifact.signerSha256 }?.configJson
                                                 val updatedJson = mergePluginConfigJson(config, field, value)
+                                                var pendingWrite: kotlinx.coroutines.Deferred<Unit>? = null
                                                 sync.withUserPluginWriteIdentity(identity) {
                                                     check(platform.hasMatchingArtifact(identity.scope, artifact)) { "扩展制品已变更，请重新打开扩展配置" }
                                                     platform.setPluginConfigJson(artifact, updatedJson, expectedScope = identity.scope) {
                                                         val updated = platform.snapshot().installed.first { it.manifest.id == manifest.id }
-                                                        sync.recordUserPluginChangePersistent(
+                                                        pendingWrite = sync.recordUserPluginChangePersistent(
                                                             pluginId = updated.manifest.id,
                                                             pluginVersion = updated.manifest.version,
                                                             sourceId = updated.manifest.sourceId,
@@ -361,8 +372,14 @@ fun PluginDetailScreen(pluginId: String, onBack: () -> Unit) {
                                                         )
                                                     }
                                                 }
+                                                pendingWrite?.await()
+                                                val syncStatus = sync.syncMutationNow()
                                                 snapshot = platform.snapshot()
-                                                "配置已保存并加入同步队列"
+                                                when (syncStatus) {
+                                                    MutationSyncStatus.SYNCED -> "配置已保存并同步"
+                                                    MutationSyncStatus.FAILED -> "配置已保存（未同步，可下拉重试）"
+                                                    MutationSyncStatus.OFFLINE_QUEUED -> "配置已保存并加入同步队列"
+                                                }
                                             } catch (cancelled: CancellationException) {
                                                 throw cancelled
                                             } catch (error: IllegalStateException) {

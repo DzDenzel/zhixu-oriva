@@ -379,7 +379,7 @@ describe('Web plugin runtime and sync', () => {
     await submit('third-party', '71:DC:CF:31:C4:2D:EE:68:04:AA:18:20:0C:5B:E1:E3:7B:07:7C:59:9E:54:92:5F:DE:C9:21:F1:6E:4B:EF:67');
     expect(cache).not.toHaveBeenCalled();
 
-    await submit('oriva-community-examples', '92:70:60:2B:17:33:20:CE:46:AD:93:06:EE:F9:63:CB:C0:47:32:6C:77:9D:8D:95:93:36:FE:BB:A6:D3:2E:C1',
+    await submit('oriva-community-examples', '2A:40:62:3D:87:76:CA:F6:51:83:94:8D:CA:16:E4:2F:9A:49:89:F4:83:09:CF:87:0E:79:D6:C5:3F:DE:17:30',
       'https://dzdenzel.github.io/zhixu-oriva/catalog.json');
     expect(cache).toHaveBeenCalledOnce();
 

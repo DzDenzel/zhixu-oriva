@@ -18,8 +18,8 @@ final class PluginTrustAnchors {
             "third-party", new Source("third-party", null,
                     "71:DC:CF:31:C4:2D:EE:68:04:AA:18:20:0C:5B:E1:E3:7B:07:7C:59:9E:54:92:5F:DE:C9:21:F1:6E:4B:EF:67", null),
             "oriva-community-examples", new Source("third-party", "https://dzdenzel.github.io/zhixu-oriva/catalog.json",
-                    "92:70:60:2B:17:33:20:CE:46:AD:93:06:EE:F9:63:CB:C0:47:32:6C:77:9D:8D:95:93:36:FE:BB:A6:D3:2E:C1",
-                    "C6:86:AA:38:B5:4F:17:A8:14:4B:A4:7C:22:2E:02:A2:4E:4B:FD:77:B8:C1:42:76:1B:6A:F6:5B:36:FA:37:96"));
+                    "2A:40:62:3D:87:76:CA:F6:51:83:94:8D:CA:16:E4:2F:9A:49:89:F4:83:09:CF:87:0E:79:D6:C5:3F:DE:17:30",
+                    "25:60:28:01:55:E1:92:FB:66:C5:CF:79:1D:BD:1C:0E:E3:89:73:A4:82:DE:8C:19:B0:6A:AE:BE:42:2C:37:20"));
 
     private PluginTrustAnchors() {}
 }

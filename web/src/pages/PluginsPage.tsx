@@ -14,7 +14,7 @@ const PERMISSIONS: Record<string, string> = {
 const RESERVED_SOURCE_IDS = new Set(['official', 'third-party']);
 
 const TRUSTED_FINGERPRINTS = new Map([
-  ['oriva-community-examples', '9270602B173320CE46AD9306EEF963CBC047326C779D8D959336FEBBA6D32EC1'],
+  ['oriva-community-examples', '2A40623D8776CAF65183948DCA16E42F9A4989F48309CF870E79D6C53FDE1730'],
 ]);
 
 interface PluginsPageProps {

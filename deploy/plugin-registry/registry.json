@@ -5,7 +5,7 @@
   "sourceName": "ORIVA 社区插件示例站",
   "sourceDescription": "知序 ORIVA 开源插件站静态模板与社区 PR 收录示例。所有条目均经过 ZIP 安全边界、plugin.json 一致性与 JAR 签名证书指纹核验。",
   "trustedFingerprints": [
-    "92:70:60:2B:17:33:20:CE:46:AD:93:06:EE:F9:63:CB:C0:47:32:6C:77:9D:8D:95:93:36:FE:BB:A6:D3:2E:C1"
+    "2A:40:62:3D:87:76:CA:F6:51:83:94:8D:CA:16:E4:2F:9A:49:89:F4:83:09:CF:87:0E:79:D6:C5:3F:DE:17:30"
   ],
   "plugins": [
     {
@@ -22,8 +22,8 @@
       ],
       "description": "读取今日安排生成克制的墨序专注提示，支持简短与温和两种语气。",
       "author": "ORIVA Community Contributors",
-      "homepage": "https://github.com/DzDenzel/PlanLock",
-      "repository": "https://github.com/DzDenzel/PlanLock",
+      "homepage": "https://github.com/DzDenzel/zhixu-oriva",
+      "repository": "https://github.com/DzDenzel/zhixu-oriva",
       "license": "MIT"
     },
     {

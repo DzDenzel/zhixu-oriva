@@ -33,9 +33,16 @@ const reset = view => view.contributions.find(item => item.id === 'reset-setting
 test('checklist click-through uses host date and reopens correctly on another host', () => {
   const fixture = authorHost('2026-12-02');
   const otherDevice = authorHost(fixture.today, fixture.records);
-  const empty = checklist(load(fixture));
-  assert.deepEqual(empty.items, []);
-  let view = checklist(action(fixture, todaySlot, empty.addEvent, { value: '  读一篇文章  ' }));
+  const todayEmpty = load(fixture, todaySlot);
+  const emptyChecklist = checklist(todayEmpty);
+  assert.equal(emptyChecklist.allowAdd, false);
+  assert.equal(widget(todayEmpty, 'QuickCapture'), undefined);
+  assert.equal(notes(todayEmpty), undefined);
+  assert.deepEqual(emptyChecklist.items, []);
+
+  const managed = checklist(load(fixture, manageSlot));
+  assert.equal(managed.allowAdd, true);
+  let view = checklist(action(fixture, manageSlot, managed.addEvent, { value: '  读一篇文章  ' }));
   const row = view.items[0];
   assert.equal(row.text, '读一篇文章');
   assert.equal(row.checked, false);
@@ -61,9 +68,10 @@ test('checklist click-through uses host date and reopens correctly on another ho
   action(otherDevice, manageSlot, field.toggleEvent, { itemId: field.items[0].id, value: 'false' });
   otherDevice.today = '2026-12-04';
   assert.equal(checklist(load(otherDevice)).items[0].checked, true, 'disabled reset preserves checks');
-  const draft = action(otherDevice, todaySlot, view.itemActionEvent, { payload: row.actionPayload });
+  const fullChecklist = checklist(load(otherDevice, manageSlot));
+  const draft = action(otherDevice, manageSlot, fullChecklist.itemActionEvent, { payload: fullChecklist.items[0].actionPayload });
   assert.deepEqual(draft.draftPlan, { title: '读一篇文章' });
-  view = checklist(action(otherDevice, todaySlot, view.deleteEvent, { itemId: row.id }));
+  view = checklist(action(otherDevice, manageSlot, fullChecklist.deleteEvent, { itemId: row.id }));
   assert.equal(view.badge.text, '0/0 项已完成');
   assert.deepEqual(view.items, []);
 });
@@ -72,8 +80,8 @@ test('notes, assistant commands and draft actions use the same independent recor
   const fixture = authorHost('2026-12-02');
   const allSlots = run(fixture, { kind: 'load' });
   assert.equal(allSlots.contributions.filter(view => view.kind === 'AssistantTool').length, 2);
-  const capture = widget(load(fixture), 'QuickCapture');
-  const first = notes(action(fixture, todaySlot, capture.submitEvent, { value: '带上借书证' })).notes[0];
+  const capture = widget(load(fixture, manageSlot), 'QuickCapture');
+  const first = notes(action(fixture, manageSlot, capture.submitEvent, { value: '带上借书证' })).notes[0];
   for (const text of ['归还三本书', '下周讨论时间', '借阅清单']) {
     assert.match(assistant(fixture, `记便签 ${text}`).message, /已记下便签/);
   }
@@ -81,7 +89,7 @@ test('notes, assistant commands and draft actions use the same independent recor
   let full = notes(load(fixture, manageSlot));
   assert.equal(full.notes.length, 4);
   action(fixture, manageSlot, full.pinEvent, { itemId: first.id, value: 'true' });
-  assert.deepEqual(notes(load(fixture)).notes[0], { ...first, pinned: true });
+  assert.deepEqual(notes(load(fixture)).notes[0], { id: first.id, text: first.text, pinned: true });
   full = notes(load(fixture, manageSlot));
   const before = fixture.requests.length;
   const draft = action(fixture, manageSlot, full.itemActionEvent, { payload: first.actionPayload });
@@ -91,7 +99,7 @@ test('notes, assistant commands and draft actions use the same independent recor
   assert.equal(fixture.records.has(first.id), false);
   assert.equal(notes(load(fixture, manageSlot)).notes.length, 3);
   assert.equal(assistant(fixture, '查看轻单').message, '每日轻单暂无条目。');
-  action(fixture, todaySlot, checklist(load(fixture)).addEvent, { value: '今天阅读' });
+  action(fixture, manageSlot, checklist(load(fixture, manageSlot)).addEvent, { value: '今天阅读' });
   assert.match(assistant(fixture, '查看今天轻单').message, /0\/1 项已完成.+\n☐ 今天阅读/);
   assert.match(assistant(fixture, '记便签').message, /要保存的内容/);
   assert.ok(fixture.requests.every(({ op }) => op === 'query.today' || op.startsWith('storage.')));
@@ -103,7 +111,7 @@ test('offline date gaps, malformed records and refused storage fail gracefully',
   assert.deepEqual(checklist(view).items, []);
   const field = reset(view);
   action(fixture, manageSlot, field.toggleEvent, { itemId: field.items[0].id, value: 'true' });
-  const task = checklist(action(fixture, todaySlot, checklist(view).addEvent, { value: '离线轻单' }));
+  const task = checklist(action(fixture, manageSlot, checklist(view).addEvent, { value: '离线轻单' }));
   action(fixture, todaySlot, task.toggleEvent, { itemId: task.items[0].id, value: 'true' });
   fixture.today = '2026-12-02';
   assert.equal(checklist(load(fixture)).items[0].checked, true, 'first authoritative date establishes the baseline');

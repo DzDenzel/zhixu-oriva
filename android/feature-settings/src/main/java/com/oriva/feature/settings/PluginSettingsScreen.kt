@@ -72,6 +72,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.oriva.app.api.ConnectionConfig
 import com.oriva.app.api.ConnectionStore
 import com.oriva.app.sync.AppSync
+import com.oriva.app.sync.MutationSyncStatus
 import com.oriva.design.ChoiceChips
 import com.oriva.design.DestructiveButton
 import com.oriva.design.InkHue
@@ -86,6 +87,7 @@ import com.oriva.design.RuntimePermissionOutcome
 import com.oriva.design.SettingSwitch
 import com.oriva.design.SettingsGlyph
 import com.oriva.design.SettingsStateTag
+import com.oriva.design.SyncRefreshHost
 import com.oriva.design.UIStatePanel
 import com.oriva.design.UiState
 import com.oriva.design.orivaAtmosphere
@@ -171,6 +173,7 @@ fun PluginSettingsScreen(
     LaunchedEffect(platform) { platform.snapshots.collect { snapshot = it } }
     val customSources by platform.customSources.collectAsState()
     val connection by ConnectionStore.state.collectAsState()
+    val syncState by sync.coordinator.state.collectAsState()
     val hasBackend = connection.config != null
     val connectionConfig = connection.config ?: ConnectionConfig.default
 
@@ -279,6 +282,7 @@ fun PluginSettingsScreen(
     }
 
     LaunchedEffect(hasBackend, connectionConfig.pluginsCatalogUrl, snapshot.safeMode, customSources) {
+        if (hasBackend) sync.coordinator.refresh(userInitiated = false)
         loadStoreCatalog()
     }
 
@@ -291,11 +295,13 @@ fun PluginSettingsScreen(
                 check(snapshot.activeScope == identity.scope) { "账号已切换，请重试" }
                 val wasGlobalEnabled = platform.snapshot().globalEnabled
                 if (sync.changeInstalledPluginEnabled(platform, record.identity, nextEnabled, identity, updateGlobalEnabled = nextEnabled)) {
+                    val syncStatus = sync.syncMutationNow()
                     val placement = formatPluginPlacementSummary(record.manifest.contributions)
+                    val suffix = formatPluginSyncSuffix(syncStatus)
                     message = when {
-                        nextEnabled && !wasGlobalEnabled -> "已启用 ${record.manifest.name}（$placement · 已开启扩展总开关）"
-                        nextEnabled -> "已启用 ${record.manifest.name}（$placement）"
-                        else -> "扩展已停用"
+                        nextEnabled && !wasGlobalEnabled -> "已启用 ${record.manifest.name}（$placement · 已开启扩展总开关$suffix）"
+                        nextEnabled -> "已启用 ${record.manifest.name}（$placement$suffix）"
+                        else -> "扩展已停用" + if (syncStatus == MutationSyncStatus.OFFLINE_QUEUED) "" else "（${suffix.removePrefix(" · ")}）"
                     }
                 } else message = "扩展制品或授权已变更，请刷新后重试"
                 refreshSnapshot()
@@ -317,8 +323,14 @@ fun PluginSettingsScreen(
                     identity = identity,
                     expectedSyncVersion = record.syncVersion,
                 )
+                val syncStatus = if (ok) sync.syncMutationNow() else MutationSyncStatus.OFFLINE_QUEUED
                 refreshSnapshot()
-                feedback(if (ok) "已确认保留本机设置并加入同步队列" else "扩展制品或授权已变更，请刷新后重试")
+                feedback(
+                    if (!ok) "扩展制品或授权已变更，请刷新后重试"
+                    else if (syncStatus == MutationSyncStatus.SYNCED) "已确认保留本机设置并同步"
+                    else if (syncStatus == MutationSyncStatus.FAILED) "已保留本机设置；同步未完成，可下拉重试"
+                    else "已确认保留本机设置并加入同步队列",
+                )
             } catch (stale: IllegalStateException) {
                 refreshSnapshot()
                 feedback(stale.message ?: "确认失败，请重试")
@@ -340,8 +352,13 @@ fun PluginSettingsScreen(
                     expectedSignerSha256 = pending.signerSha256,
                     expectedSyncVersion = pending.syncVersion,
                 )
+                val syncStatus = if (ok) sync.syncMutationNow() else MutationSyncStatus.OFFLINE_QUEUED
                 refreshSnapshot()
-                feedback(if (ok) "已移除云端待确认记录" else "云端待确认记录已变更，请刷新后重试")
+                feedback(
+                    if (!ok) "云端待确认记录已变更，请刷新后重试"
+                    else if (syncStatus == MutationSyncStatus.FAILED) "已移除本地记录；同步未完成，可下拉重试"
+                    else "已移除云端待确认记录",
+                )
             } catch (stale: IllegalStateException) {
                 refreshSnapshot()
                 feedback(stale.message ?: "移除失败，请重试")
@@ -364,7 +381,6 @@ fun PluginSettingsScreen(
                         sync.installAccountPlugin(platform, candidate.item.toEntry(candidate.document), candidate.customSource, identity)
                     }
                 }
-                refreshSnapshot()
                 when (result) {
                     is PluginInstallResult.Installed -> {
                         val publicUrl = succeededEntry?.publicCatalogUrl
@@ -376,13 +392,21 @@ fun PluginSettingsScreen(
                                 catalogUrl = publicUrl,
                             )
                         }
+                        val syncStatus = sync.syncMutationNow()
+                        refreshSnapshot()
+                        val suffix = formatPluginSyncSuffix(syncStatus)
                         if (!wasGlobalEnabled && platform.snapshot().globalEnabled) {
-                            "${result.manifest.name} 已安装并启用（已开启扩展总开关）"
+                            "${result.manifest.name} 已安装并启用（已开启扩展总开关$suffix）"
+                        } else if (suffix.isNotEmpty()) {
+                            "${result.manifest.name} 已安装（${suffix.removePrefix(" · ")}）"
                         } else {
                             "${result.manifest.name} 已安装"
                         }
                     }
-                    is PluginInstallResult.Failed -> "安装失败：${formatPluginInstallError(result.message)}"
+                    is PluginInstallResult.Failed -> {
+                        refreshSnapshot()
+                        "安装失败：${formatPluginInstallError(result.message)}"
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -448,9 +472,10 @@ fun PluginSettingsScreen(
                     uninstallTarget = null
                     scope.launch {
                         try {
+                            var pendingWrite: kotlinx.coroutines.Deferred<Unit>? = null
                             sync.withUserPluginWriteIdentity(identity) {
                                 platform.uninstall(manifest.id, expectedScope = identity.scope) {
-                                    sync.recordUserPluginChangePersistent(
+                                    pendingWrite = sync.recordUserPluginChangePersistent(
                                         pluginId = manifest.id,
                                         pluginVersion = manifest.version,
                                         sourceId = manifest.sourceId,
@@ -460,8 +485,11 @@ fun PluginSettingsScreen(
                                     )
                                 }
                             }
+                            pendingWrite?.await()
+                            val syncStatus = sync.syncMutationNow()
                             refreshSnapshot()
-                            feedback("扩展已卸载")
+                            val suffix = formatPluginSyncSuffix(syncStatus)
+                            feedback(if (suffix.isEmpty()) "扩展已卸载" else "扩展已卸载（${suffix.removePrefix(" · ")}）")
                         } catch (stale: IllegalStateException) {
                             feedback(stale.message ?: "扩展卸载失败，请重试")
                         }
@@ -528,7 +556,7 @@ fun PluginSettingsScreen(
                     PluginSwitchRow("扩展总开关", "关闭后所有已安装扩展停止生效", snapshot.globalEnabled) {
                         platform.setGlobalEnabled(it)
                         refreshSnapshot()
-                        if (it) sync.requestSilentPluginUpload()
+                        if (it && hasBackend) sync.coordinator.refresh(userInitiated = false)
                         feedback(if (it) "扩展已开启" else "扩展已关闭")
                     }
                     HorizontalDivider()
@@ -643,8 +671,19 @@ fun PluginSettingsScreen(
         },
         snackbarHost = { InkSnackbarHost(snackbar) },
     ) { padding ->
+        SyncRefreshHost(
+            running = syncState.running,
+            error = syncState.error,
+            onRefresh = {
+                scope.launch { loadStoreCatalog() }
+                sync.coordinator.refresh()
+            },
+            modifier = Modifier.fillMaxSize().padding(padding),
+            loginRequired = syncState.loginRequired,
+            errorEventKey = "${com.oriva.app.api.TokenStore.userId}:${syncState.attempts}:plugin-store",
+        ) { _ ->
         LazyColumn(
-            Modifier.fillMaxSize().padding(padding).padding(horizontal = 20.dp),
+            Modifier.fillMaxSize().padding(horizontal = 20.dp),
             contentPadding = PaddingValues(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -686,7 +725,7 @@ fun PluginSettingsScreen(
                             TextButton(onClick = {
                                 platform.setGlobalEnabled(true)
                                 refreshSnapshot()
-                                sync.requestSilentPluginUpload()
+                                if (hasBackend) sync.coordinator.refresh(userInitiated = false)
                             }) { Text("立即开启") }
                         }
                     }
@@ -787,6 +826,7 @@ fun PluginSettingsScreen(
                     }
                 }
             }
+        }
         }
     }
 }

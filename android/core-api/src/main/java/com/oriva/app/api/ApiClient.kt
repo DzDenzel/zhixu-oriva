@@ -22,10 +22,14 @@ object ApiClient {
     /** Public origin for non-Retrofit platform resources such as signed plugin catalogs. */
     val baseUrl: String get() = ConnectionStore.state.value.config?.apiBaseUrl ?: ConnectionConfig.default.apiBaseUrl
 
-    private val json = Json {
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    internal val wireJson = Json {
         ignoreUnknownKeys = true
         coerceInputValues = true
+        encodeDefaults = true
+        explicitNulls = false
     }
+    private val json get() = wireJson
     @Volatile private var cached: Pair<ConnectionState, OrivaApi>? = null
 
     private fun bound(config: ConnectionConfig, snapshot: ConnectionState): OrivaApi = synchronized(this) {

@@ -19,10 +19,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.oriva.app.sync.AppSync
 import com.oriva.design.InkMasthead
 import com.oriva.design.InkSnackbarHost
 import com.oriva.design.PageAtmosphere
 import com.oriva.design.PluginSlotSection
+import com.oriva.design.SyncRefreshHost
 import com.oriva.design.UIStatePanel
 import com.oriva.design.UiState
 import com.oriva.design.orivaAtmosphere
@@ -44,6 +46,8 @@ fun ExtensionScreen(
     onBack: () -> Unit,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val sync = remember { AppSync.get(context) }
+    val syncState by sync.coordinator.state.collectAsState()
     val platform = remember { PluginPlatform.get(context) }
     val loadedPlugins by PluginRuntimeRegistry.plugins.collectAsState()
     val contributionRevision by PluginRuntimeRegistry.contributionRevision.collectAsState()
@@ -62,48 +66,55 @@ fun ExtensionScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { InkSnackbarHost(snackbar) },
     ) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 20.dp),
-            contentPadding = PaddingValues(top = 20.dp, bottom = 96.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        SyncRefreshHost(
+            running = syncState.running,
+            error = syncState.error,
+            onRefresh = { sync.coordinator.refresh() },
+            modifier = Modifier.padding(padding),
         ) {
-            item {
-                InkMasthead(eyebrow = "", title = "扩展")
-            }
-            if (items.isEmpty()) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
+                contentPadding = PaddingValues(top = 20.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 item {
-                    UIStatePanel(UiState.EMPTY, "暂无已启用的扩展界面", onAction = onBack, emptySubject = "扩展")
+                    InkMasthead(eyebrow = "", title = "扩展")
                 }
-            } else {
-                item {
-                    PluginSlotSection(
-                        items = items,
-                        granted = granted,
-                        actionsEnabled = !busy,
-                        onEvent = { bound, event ->
-                            if (!busy) {
-                                busy = true
-                                scope.launch {
-                                    try {
-                                        val result = PluginRuntimeRegistry.dispatchAction(bound.pluginId, event)
-                                        result.draftPlan?.let { draft -> onCreatePlanDraft(draft.title) }
-                                        result.message?.takeIf { it.isNotBlank() }?.let { msg ->
-                                            snackbar.showSnackbar(msg)
-                                        } ?: if (result.status == PluginActionStatus.FAILED_OPEN) {
-                                            snackbar.showSnackbar("操作未完成，请稍后重试")
-                                        } else Unit
-                                    } finally {
-                                        busy = false
+                if (items.isEmpty()) {
+                    item {
+                        UIStatePanel(UiState.EMPTY, "暂无已启用的扩展界面", onAction = onBack, emptySubject = "扩展")
+                    }
+                } else {
+                    item {
+                        PluginSlotSection(
+                            items = items,
+                            granted = granted,
+                            actionsEnabled = !busy,
+                            onEvent = { bound, event ->
+                                if (!busy) {
+                                    busy = true
+                                    scope.launch {
+                                        try {
+                                            val result = PluginRuntimeRegistry.dispatchAction(bound.pluginId, event)
+                                            result.draftPlan?.let { draft -> onCreatePlanDraft(draft.title) }
+                                            result.message?.takeIf { it.isNotBlank() }?.let { msg ->
+                                                snackbar.showSnackbar(msg)
+                                            } ?: if (result.status == PluginActionStatus.FAILED_OPEN) {
+                                                snackbar.showSnackbar("操作未完成，请稍后重试")
+                                            } else Unit
+                                        } finally {
+                                            busy = false
+                                        }
                                     }
                                 }
-                            }
-                        },
-                        onRequest = { bound, req ->
-                            platform.snapshot().installed.firstOrNull { it.manifest.id == bound.pluginId }?.let {
-                                permissionPrompt.request(it.manifest, req)
-                            }
-                        },
-                    )
+                            },
+                            onRequest = { bound, req ->
+                                platform.snapshot().installed.firstOrNull { it.manifest.id == bound.pluginId }?.let {
+                                    permissionPrompt.request(it.manifest, req)
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
