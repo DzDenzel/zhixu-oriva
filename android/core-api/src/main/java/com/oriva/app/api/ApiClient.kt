@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.intOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -104,7 +105,7 @@ internal fun authorizedRequest(request: Request): Request {
     if (authState.provisional && !provisionalPermittedRequest(request)) {
         throw java.io.IOException("实例密码学身份校验尚未完成，已阻止同步或数据请求")
     }
-    val token = TokenStore.token
+    val token = authState.session.token.takeUnless { authState.signedOut }
     return if (token.isNullOrBlank() || (authState.provisional && publicAuthRequest(request))) {
         request
     } else {
@@ -123,16 +124,45 @@ internal fun observeAuthResponse(request: Request, response: Response) {
     TokenStore.observeResponse(requestToken, response.code, code)
 }
 
+private val PUBLIC_AUTH_ROUTES = setOf(
+    "auth/device",
+    "auth/login",
+    "auth/register",
+    "auth/code/send",
+    "me/backup-password/reset",
+)
+
+private val PROVISIONAL_GET_ROUTES = setOf(
+    "instance/identity",
+    "auth/me",
+    "me",
+)
+
+private fun relativeApiRoute(request: Request): String {
+    val requestSegments = request.url.pathSegments.filter { it.isNotEmpty() }
+    val configuredBaseSegments = ConnectionStore.state.value.config?.apiBaseUrl
+        ?.toHttpUrlOrNull()
+        ?.pathSegments
+        ?.filter { it.isNotEmpty() }
+        .orEmpty()
+    val relativeSegments = when {
+        configuredBaseSegments.isNotEmpty() &&
+            requestSegments.size >= configuredBaseSegments.size &&
+            requestSegments.subList(0, configuredBaseSegments.size) == configuredBaseSegments ->
+            requestSegments.drop(configuredBaseSegments.size)
+        requestSegments.size >= 2 && requestSegments[0] == "api" && requestSegments[1] == "v1" ->
+            requestSegments.drop(2)
+        else -> requestSegments
+    }
+    return relativeSegments.joinToString("/")
+}
+
 private fun provisionalPermittedRequest(request: Request): Boolean {
     if (publicAuthRequest(request)) return true
-    val path = request.url.encodedPath
-    return path.endsWith("/api/v1/instance/identity") ||
-        path.endsWith("/api/v1/auth/me") ||
-        path.endsWith("/api/v1/me")
+    return request.method.equals("GET", ignoreCase = true) && relativeApiRoute(request) in PROVISIONAL_GET_ROUTES
 }
 
 private fun publicAuthRequest(request: Request): Boolean {
-    val path = request.url.encodedPath
-    return listOf("auth/device", "auth/login", "auth/register", "auth/code/send", "me/backup-password/reset")
-        .any { path.endsWith("/$it") } || path.startsWith("/api/v1/plugins/")
+    if (!request.method.equals("POST", ignoreCase = true)) return false
+    return relativeApiRoute(request) in PUBLIC_AUTH_ROUTES
 }

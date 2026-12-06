@@ -218,5 +218,28 @@ class AppSyncSecurityTest {
         assertTrue(mismatchCleared)
         assertFalse(TokenStore.hasSession)
         assertFalse(TokenStore.canSync)
+
+        // Finding #1 fix: login guest merge sources NEVER include URL/guest or unverified/provisional guest scopes
+        val connState = ConnectionStore.state.value
+        val unverifiedGuest = com.oriva.app.api.AuthState(
+            session = AuthSession("g-tok", 77L, 5L, signedIn = false),
+            instanceId = connState.instanceId,
+            namespaceId = null,
+            identityVerified = false,
+            provisional = true,
+        )
+        assertEquals(listOf("local\nlocal"), selectLoginGuestMergeSources(unverifiedGuest, connState))
+
+        val sameVerifiedNamespaceGuest = com.oriva.app.api.AuthState(
+            session = AuthSession("g-tok-ok", 77L, 5L, signedIn = false),
+            instanceId = connState.instanceId,
+            namespaceId = connState.namespaceId,
+            identityVerified = true,
+            provisional = false,
+        )
+        assertEquals(
+            listOf("local\nlocal", "${connState.namespaceId}\n77"),
+            selectLoginGuestMergeSources(sameVerifiedNamespaceGuest, connState),
+        )
     }
 }

@@ -292,14 +292,32 @@ abstract class OrivaDatabase : RoomDatabase() {
                             planId?.let { planMap[it] }?.let { nextPlanId = it }
                             payload?.toLongOrNull()?.let { planMap[it] }?.let { nextPayload = it.toString() }
                         }
-                        SnapshotProtection.LOCAL_PLAN_CHANGE, "execution", "violation", "unlock", "plan_restoration", "plan_identity" -> {
+                        SnapshotProtection.LOCAL_PLAN_CHANGE, "execution", "violation", "unlock", "plan_restoration" -> {
                             planId?.let { planMap[it] }?.let { nextPlanId = it }
                         }
-                        "schedule_restoration", "schedule_identity" -> {
+                        "plan_identity" -> {
+                            planId?.let { planMap[it] }?.let { nextPlanId = it }
+                            payload?.toLongOrNull()?.let { planMap[it] }?.let { newNeg ->
+                                nextPayload = newNeg.toString()
+                                nextClientId = "plan-identity-$newNeg"
+                            }
+                        }
+                        "schedule_restoration" -> {
                             planId?.let { scheduleMap[it] }?.let { nextPlanId = it }
+                        }
+                        "schedule_identity" -> {
+                            planId?.let { scheduleMap[it] }?.let { nextPlanId = it }
+                            payload?.toLongOrNull()?.let { scheduleMap[it] }?.let { newNeg ->
+                                nextPayload = newNeg.toString()
+                                nextClientId = "schedule-identity-$newNeg"
+                            }
                         }
                         "journal_identity" -> {
                             planId?.let { journalMap[it] }?.let { nextPlanId = it }
+                            payload?.toLongOrNull()?.let { journalMap[it] }?.let { newNeg ->
+                                nextPayload = newNeg.toString()
+                                nextClientId = "journal-identity-$newNeg"
+                            }
                         }
                         "schedule_upsert" -> payload?.let {
                             val parsed = Json.decodeFromString<SchedulePendingUpsert>(it)
@@ -500,14 +518,23 @@ abstract class OrivaDatabase : RoomDatabase() {
                             planId?.takeIf { it < 0 }?.let { out.plans += it }
                             payload?.toLongOrNull()?.takeIf { it < 0 }?.let { out.plans += it }
                         }
-                        SnapshotProtection.LOCAL_PLAN_CHANGE, "execution", "violation", "unlock", "plan_restoration", "plan_identity" -> {
+                        SnapshotProtection.LOCAL_PLAN_CHANGE, "execution", "violation", "unlock", "plan_restoration" -> {
                             planId?.takeIf { it < 0 }?.let { out.plans += it }
                         }
-                        "schedule_restoration", "schedule_identity" -> {
+                        "plan_identity" -> {
+                            planId?.takeIf { it < 0 }?.let { out.plans += it }
+                            payload?.toLongOrNull()?.takeIf { it < 0 }?.let { out.plans += it }
+                        }
+                        "schedule_restoration" -> {
                             planId?.takeIf { it < 0 }?.let { out.schedules += it }
+                        }
+                        "schedule_identity" -> {
+                            planId?.takeIf { it < 0 }?.let { out.schedules += it }
+                            payload?.toLongOrNull()?.takeIf { it < 0 }?.let { out.schedules += it }
                         }
                         "journal_identity" -> {
                             planId?.takeIf { it < 0 }?.let { out.journals += it }
+                            payload?.toLongOrNull()?.takeIf { it < 0 }?.let { out.journals += it }
                         }
                         "schedule_upsert" -> payload?.let {
                             runCatching { Json.decodeFromString<SchedulePendingUpsert>(it) }.getOrNull()?.let { parsed ->

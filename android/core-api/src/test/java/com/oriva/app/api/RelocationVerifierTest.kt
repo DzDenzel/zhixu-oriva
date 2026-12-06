@@ -190,10 +190,16 @@ class RelocationVerifierTest {
         ) { src, dst -> migratedOnEnroll += src to dst }
 
         assertEquals(TokenStore.EnrollmentResult.ENROLLED, enrolled)
-        assertTrue(migratedOnEnroll.contains("quarantine:$nsA\n42" to "$nsA\n42"))
-        assertTrue(migratedOnEnroll.contains("quarantine:pending\n42" to "$nsA\n42"))
-        // Finding #1 fix: never sweep legacy activeUrl scopes on first-time bind without proof!
-        assertFalse(migratedOnEnroll.any { it.first == "https://old.example.com/api/v1/\n42" })
+        assertEquals(listOf("quarantine:$nsA\n42" to "$nsA\n42"), migratedOnEnroll)
+        // Steady-state ALREADY_PINNED calls execute ZERO Room migrateScope invocations
+        var steadyStateMigrateCount = 0
+        assertEquals(
+            TokenStore.EnrollmentResult.ALREADY_PINNED,
+            TokenStore.enrollInstanceIdentity(store, ConnectionStore.state.value, instanceUuid, pubB64) { _, _ ->
+                steadyStateMigrateCount++
+            },
+        )
+        assertEquals(0, steadyStateMigrateCount)
         assertTrue(TokenStore.canSync)
         assertEquals("$nsA\n42", TokenStore.state.value.dataScope)
         assertEquals(instanceUuid, ConnectionStore.state.value.boundInstanceId)
@@ -272,7 +278,7 @@ class RelocationVerifierTest {
             recoveredCalls += Triple(src, dst, nonce)
         }
         assertTrue(didRecover)
-        assertEquals(listOf(Triple("https://old.example.com/api/v1/\n42", "$nsA2\n42", "reloc-nonce-1")), recoveredCalls)
+        assertEquals(listOf(Triple(null, "$nsA2\n42", "reloc-nonce-1")), recoveredCalls)
         assertEquals("https://new.example.com/api/v1/", ConnectionStore.state.value.config?.apiBaseUrl)
         assertEquals(nsA2, ConnectionStore.state.value.namespaceId)
         assertEquals(instanceUuid, ConnectionStore.state.value.boundInstanceId)
@@ -306,15 +312,13 @@ class RelocationVerifierTest {
         )
         assertEquals("quarantine:ns-123\n77", unverifiedState.dataScope)
 
-        // Relocation Phase 2 Room failure clears BOTH on-disk AND in-memory TokenStore.token + increments writerFence!
+        // Relocation Phase 2 Room failure clears BOTH on-disk AND in-memory TokenStore.token + increments writerFence
+        // WITHOUT changing ConnectionState -> stale expectedFenceEpoch MUST fail even though ConnectionState matches!
         TokenStore.changeConnection(store, configA)
-        val epochBeforeSave = TokenStore.currentFenceEpoch()
         TokenStore.save(store, AuthSession("tok-room-fail", 42L, 11L, signedIn = true), provisional = true)
         TokenStore.enrollInstanceIdentity(store, ConnectionStore.state.value, instanceUuid, pubB64) { _, _ -> }
-        // Stale fence epoch must be rejected
-        assertTrue(runCatching {
-            TokenStore.save(store, AuthSession("tok-stale", 42L, 12L, signedIn = true), expectedFenceEpoch = epochBeforeSave - 1L)
-        }.isFailure)
+        val connectionBeforeRelocFail = ConnectionStore.state.value
+        val preRelocEpoch = TokenStore.currentFenceEpoch()
 
         val failProof = signProof(pair, instanceUuid, "https://new.example.com", nonce = "reloc-fail-room-1")
         val roomFailure = TokenStore.relocateConnection(
@@ -329,6 +333,31 @@ class RelocationVerifierTest {
         assertFalse(TokenStore.hasSession)
         assertTrue(TokenStore.state.value.signedOut)
         assertFalse(TokenStore.state.value.provisional)
+        assertEquals(connectionBeforeRelocFail, ConnectionStore.state.value)
+        assertTrue(
+            runCatching {
+                TokenStore.save(
+                    store = store,
+                    value = AuthSession("tok-stale", 42L, 12L, signedIn = true),
+                    expectedConnection = connectionBeforeRelocFail,
+                    expectedFenceEpoch = preRelocEpoch,
+                )
+            }.isFailure,
+        )
+
+        // Pre-flag DataStore session lacking provisionalKey AND verified pin MUST restore as provisional = true!
+        TokenStore.changeConnection(store, configB)
+        store.edit { p ->
+            p[stringPreferencesKey("token")] = "legacy-unverified-tok"
+            p[androidx.datastore.preferences.core.longPreferencesKey("user_id")] = 55L
+            p[androidx.datastore.preferences.core.longPreferencesKey("device_id")] = 9L
+            p[androidx.datastore.preferences.core.booleanPreferencesKey("signed_in")] = true
+            p[androidx.datastore.preferences.core.booleanPreferencesKey("auth_signed_out")] = false
+            p.remove(androidx.datastore.preferences.core.booleanPreferencesKey("auth_provisional_v1"))
+        }
+        TokenStore.restore(store)
+        assertTrue(TokenStore.state.value.provisional)
+        assertFalse(TokenStore.canSync)
     }
 
     @Test
