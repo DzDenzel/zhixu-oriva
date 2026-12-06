@@ -10,6 +10,7 @@ import com.oriva.app.record.OrivaDatabase
 import com.oriva.app.record.RecordStore
 import com.oriva.app.record.entity.PlanSnapshotEntity
 import com.oriva.app.security.BackupPasswordStore
+import com.oriva.app.sync.AppSync
 import com.oriva.feature.plan.PlanActionGate
 import com.oriva.feature.plan.PlanActionResult
 import com.oriva.feature.plan.ProtectedPlanAction
@@ -39,25 +40,32 @@ class ScopeBoundaryInstrumentedTest {
             assertEquals("A",store.forScope(old.scope).schedules().single().title)
         } finally { db.close() }
     }
-    @Test fun pluginPlanQueryRejectsInstanceChangeEvenWhenNumericOwnerMatches() = runBlocking {
+    @Test fun pluginPlanQueryRejectsInvalidatedScopeAfterRead() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, OrivaDatabase::class.java).build()
         try {
-            val writer = RecordStore(db, { "instance-a\n1" })
-            writer.saveLocalPlan(PlanSnapshotEntity(1, 1, "A-private", "study", "09:00", "10:00", null, null, null, 0, null, 1, 0))
-            var reads = 0
-            val store = RecordStore(db, { if (++reads == 1) "instance-a\n1" else "instance-b\n1" })
-            assertTrue(runCatching { CachedPluginQueries(context, store).queryPlan(1) }.isFailure)
+            val scope = AppSync.get(context).captureUserPluginWriteIdentity().scope
+            val store = RecordStore(db, { scope })
+            store.saveLocalPlan(PlanSnapshotEntity(1, 1, "A-private", "study", "09:00", "10:00", null, null, null, 0, null, 1, 0))
+            var checks = 0
+            val queries = CachedPluginQueries(context, store, boundScope = scope, isCurrent = { ++checks == 1 })
+            val error = assertThrows(IllegalStateException::class.java) { queries.queryPlan(1) }
+            assertEquals("Scope changed during query", error.message)
+            assertEquals(2, checks)
         } finally { db.close() }
     }
 
-    @Test fun pluginReportQueryRejectsInstanceChangeEvenWhenNumericOwnerMatches() {
+    @Test fun pluginReportQueryRejectsInvalidatedScopeAfterRead() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, OrivaDatabase::class.java).build()
         try {
-            var reads = 0
-            val store = RecordStore(db, { if (++reads == 1) "instance-a\n1" else "instance-b\n1" })
-            assertTrue(runCatching { CachedPluginQueries(context, store).queryReport("week") }.isFailure)
+            val scope = AppSync.get(context).captureUserPluginWriteIdentity().scope
+            val store = RecordStore(db, { scope })
+            var checks = 0
+            val queries = CachedPluginQueries(context, store, boundScope = scope, isCurrent = { ++checks == 1 })
+            val error = assertThrows(IllegalStateException::class.java) { queries.queryReport("week") }
+            assertEquals("Scope changed during query", error.message)
+            assertEquals(2, checks)
         } finally { db.close() }
     }
 
