@@ -617,8 +617,9 @@ def check_tree_cleanliness(root):
     for name in ROOT_CACHE_DEBRIS:
         if (root / name).exists():
             offenders.append(name)
-    for rel in ('backend/org', 'backend/tmp', 'backend/test-evidence'):
-        if (root / rel).exists():
+    for rel in ('test-evidence', 'backend/org', 'backend/tmp', 'backend/test-evidence'):
+        target = root / rel
+        if target.exists() or target.is_symlink():
             offenders.append(rel)
     root_work = root / 'work'
     if root_work.exists():

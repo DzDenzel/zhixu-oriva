@@ -1638,6 +1638,30 @@ class TreeCleanlinessGateTests(unittest.TestCase):
                         if target.parent != self.root and target.parent.exists():
                             r.shutil.rmtree(target.parent)
 
+    def test_blocks_root_test_evidence_dir_and_file_when_gitignored(self) -> None:
+        root_dir = self.root / "test-evidence"
+        root_dir.mkdir()
+        (root_dir / "report.txt").write_text("evidence\n", encoding="utf8")
+        try:
+            self.assertEqual(self.git("status", "--porcelain"), "")
+            with self.assertRaisesRegex(r.ReleaseError, r"clutter/cache debris.*test-evidence"):
+                r.check_tree_cleanliness(self.root)
+            with self.assertRaisesRegex(r.ReleaseError, r"clutter/cache debris.*test-evidence"):
+                r.require_clean(self.root)
+        finally:
+            r.shutil.rmtree(root_dir)
+
+        root_file = self.root / "test-evidence"
+        root_file.write_text("stray evidence file\n", encoding="utf8")
+        try:
+            self.assertEqual(self.git("status", "--porcelain"), "")
+            with self.assertRaisesRegex(r.ReleaseError, r"clutter/cache debris.*test-evidence"):
+                r.check_tree_cleanliness(self.root)
+            with self.assertRaisesRegex(r.ReleaseError, r"clutter/cache debris.*test-evidence"):
+                r.require_clean(self.root)
+        finally:
+            root_file.unlink()
+
     def test_audit_archive_rejects_test_evidence_directory(self) -> None:
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as z:
