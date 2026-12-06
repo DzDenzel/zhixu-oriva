@@ -5,13 +5,18 @@ import androidx.datastore.core.okio.OkioStorage
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.PreferencesSerializer
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okio.FileSystem
 import okio.Path.Companion.toPath
 import org.junit.Assert.assertEquals
@@ -378,5 +383,83 @@ class RelocationVerifierTest {
         assertFalse(RelocationVerifier.verifyIdentityChallenge(instanceUuid, nonce, pubB64, "wrong-nonce", sigB64))
         assertFalse(RelocationVerifier.verifyIdentityChallenge(instanceUuid, nonce, otherPubB64, nonce, sigB64))
         assertFalse(RelocationVerifier.verifyIdentityChallenge("other-uuid", nonce, pubB64, nonce, sigB64))
+    }
+
+    @Test
+    fun restoreAllocatesDurableNamespaceForPreNamespaceSessionAndMatchesEnrollScope() = withTempStore { store ->
+        val pair = generateEcKeyPair("secp256r1")
+        val pubB64 = Base64.getEncoder().encodeToString(pair.public.encoded)
+        val instanceUuid = "2c6f9664-1c46-4b9f-9710-cac1de5e389d"
+        val configA = ConnectionConfig(
+            instanceLabel = "PreNs",
+            apiBaseUrl = "https://prens.example.com/api/v1/",
+            pluginsCatalogUrl = "https://prens.example.com/api/v1/plugins/catalog/",
+            lanAllowed = false,
+        )
+        TokenStore.restore(store)
+        TokenStore.changeConnection(store, configA)
+        store.edit { p ->
+            p.remove(stringPreferencesKey("active_namespace_id_v1"))
+            p.remove(stringPreferencesKey("trusted_namespaces_v1"))
+            p.remove(booleanPreferencesKey("auth_provisional_v1"))
+            p[stringPreferencesKey("token")] = "legacy-pre-ns-tok"
+            p[longPreferencesKey("user_id")] = 55L
+            p[longPreferencesKey("device_id")] = 9L
+            p[booleanPreferencesKey("signed_in")] = true
+            p[booleanPreferencesKey("auth_signed_out")] = false
+        }
+
+        ConnectionStore.restore(store)
+        TokenStore.restore(store)
+        val ns = TokenStore.state.value.namespaceId
+        assertTrue(ns != null && ns.startsWith("ns:"))
+        assertEquals(ns, ConnectionStore.state.value.namespaceId)
+        assertTrue(TokenStore.state.value.provisional)
+        assertEquals("quarantine:$ns\n55", TokenStore.state.value.dataScope)
+
+        val migrated = mutableListOf<Pair<String, String>>()
+        val enrolled = TokenStore.enrollInstanceIdentity(
+            store = store,
+            expectedConnection = ConnectionStore.state.value,
+            instanceUuid = instanceUuid,
+            publicKey = pubB64,
+        ) { src, dst -> migrated += src to dst }
+        assertEquals(TokenStore.EnrollmentResult.ENROLLED, enrolled)
+        assertEquals(listOf("quarantine:$ns\n55" to "$ns\n55"), migrated)
+        assertEquals("$ns\n55", TokenStore.state.value.dataScope)
+    }
+
+    @Test
+    fun recoverPendingRelocationRejectsUnprovenPreFixUrlSourceScope() = withTempStore { store ->
+        val pair = generateEcKeyPair("secp256r1")
+        val pubB64 = Base64.getEncoder().encodeToString(pair.public.encoded)
+        val configTarget = ConnectionConfig(
+            instanceLabel = "Relocated",
+            apiBaseUrl = "https://relocated.example.com/api/v1/",
+            pluginsCatalogUrl = "https://relocated.example.com/api/v1/plugins/catalog/",
+            lanAllowed = false,
+        )
+        val journal = PendingRelocationJournal(
+            journalId = "j-legacy-1",
+            namespaceId = "ns:trusted-1",
+            sourceScope = "https://old.example.com/api/v1/\n42",
+            destinationScope = "ns:trusted-1\n42",
+            targetConfigJson = configTarget.validated().encode(),
+            boundInstanceId = "inst-uuid-1",
+            relocationPublicKey = pubB64,
+            nonce = "legacy-nonce-1",
+            committedAtMs = 12345L,
+        )
+        store.edit { p ->
+            p[stringPreferencesKey("pending_relocation_journal_v1")] = Json.encodeToString(journal)
+        }
+
+        val recovered = mutableListOf<Pair<String?, String?>>()
+        val ran = TokenStore.recoverPendingRelocationIfNeeded(store) { src, dst, _, _ ->
+            recovered += src to dst
+        }
+        assertTrue(ran)
+        assertEquals(listOf(null to "ns:trusted-1\n42"), recovered)
+        assertNull(store.data.first()[stringPreferencesKey("pending_relocation_journal_v1")])
     }
 }

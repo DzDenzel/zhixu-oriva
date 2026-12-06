@@ -162,14 +162,8 @@ internal class ExecutionHistoryStore(
             check(sourcePlans.none { row -> planDao.all().any { it.id == row.id } } &&
                 sourceSchedules.none { row -> scheduleDao.all().any { it.id == row.id } }) { "合并身份冲突，游客内容已保留" }
             reconcileGuestJournalsBeforeMove(source)
-            // SQL identifiers are a fixed internal list; values are always bound parameters.
             val sql = database.openHelper.writableDatabase
-            listOf("plan_snapshot", "schedule_snapshot", "journal_snapshot").forEach {
-                sql.execSQL("UPDATE $it SET scope=?,userId=? WHERE scope=?", arrayOf(destination, owner, source))
-            }
-            listOf("strategy_snapshot", "pending_record", "behavior_aggregate").forEach {
-                sql.execSQL("UPDATE $it SET scope=? WHERE scope=?", arrayOf(destination, source))
-            }
+            remapAndMoveGuestTables(sql, source, destination, owner)
             historyDao.all(source).forEach { historyDao.insert(it.copy(scope = destination)) }
             historyDao.deleteScope(source)
             moveBehaviorScope(source, destination)
@@ -523,6 +517,22 @@ internal class ExecutionHistoryStore(
     }
 
     companion object {
+        internal fun remapAndMoveGuestTables(
+            sql: androidx.sqlite.db.SupportSQLiteDatabase,
+            source: String,
+            destination: String,
+            owner: Long,
+        ) {
+            OrivaDatabase.remapCollidingNegativeIds(sql, source, destination)
+            OrivaDatabase.updateSyncConflictScopes(sql, source, destination)
+            listOf("plan_snapshot", "schedule_snapshot", "journal_snapshot").forEach {
+                sql.execSQL("UPDATE $it SET scope=?,userId=? WHERE scope=?", arrayOf(destination, owner, source))
+            }
+            listOf("strategy_snapshot", "pending_record", "behavior_aggregate").forEach {
+                sql.execSQL("UPDATE $it SET scope=? WHERE scope=?", arrayOf(destination, source))
+            }
+        }
+
         internal suspend fun sampleHistoryCursor(
             scopedTransaction: suspend (suspend () -> com.oriva.app.record.entity.RecordHistoryCursor) -> com.oriva.app.record.entity.RecordHistoryCursor,
             dataScope: () -> String,

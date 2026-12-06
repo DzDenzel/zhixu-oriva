@@ -188,7 +188,7 @@ abstract class OrivaDatabase : RoomDatabase() {
             }
         }
 
-        private fun remapCollidingNegativeIds(
+        internal fun remapCollidingNegativeIds(
             db: SupportSQLiteDatabase,
             sourceScope: String,
             destinationScope: String,
@@ -420,7 +420,7 @@ abstract class OrivaDatabase : RoomDatabase() {
             }
         }
 
-        private fun updateSyncConflictScopes(
+        internal fun updateSyncConflictScopes(
             db: SupportSQLiteDatabase,
             sourceScope: String,
             destinationScope: String,

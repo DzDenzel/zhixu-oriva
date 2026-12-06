@@ -524,7 +524,10 @@ class AppSync private constructor(context: Context) {
         val count = records.guestContentCount(sources)
         val sourceScope = if (sources.size > 1) sources.last() else null
         val proof = if (!previous.session.signedIn && previous.session.userId == guestId) previous.session.token else sourceScope?.let { mergeJournal.proof(it) }
-        if (sourceScope != null && proof != null) mergeJournal.saveProof(sourceScope, proof)
+        if (proof != null) {
+            if (sourceScope != null) mergeJournal.saveProof(sourceScope, proof)
+            if (guestId != null) mergeJournal.saveGuestProof(guestId, proof)
+        }
 
         // Commit session in quarantine first (provisional = true) guarded by expectedFenceEpoch, and
         // fail closed unless backend ECDSA challenge-response verification succeeds.
@@ -546,10 +549,17 @@ class AppSync private constructor(context: Context) {
         }
 
         val accountScope = TokenStore.state.value.dataScope
-        val offer = GuestMergeOffer(sources, guestId, count, accountScope, proof)
+        val offer = resolveRetainedGuestMergeOffer(
+            mergeJournal = mergeJournal,
+            sources = sources,
+            guestId = guestId,
+            count = count,
+            accountScope = accountScope,
+            directProof = proof,
+        )
         // Write before switching identity so a process death cannot hide the pending decision.
-        if (count > 0 || guestId != null) mergeJournal.save(offer)
-        if (count == 0 && guestId == null) return@withSessionChange null
+        if (offer.count > 0 || guestId != null) mergeJournal.save(offer)
+        if (offer.count == 0 && guestId == null) return@withSessionChange null
         mergeOffer.value = offer
         if (!previous.hasSignedInBefore) {
             try { mergeGuest(offer) }
@@ -568,6 +578,7 @@ class AppSync private constructor(context: Context) {
         check(TokenStore.canSync && !TokenStore.state.value.provisional && TokenStore.state.value.identityVerified) {
             "实例身份尚未完成校验，无法合并游客数据"
         }
+        require(isAllowedGuestMergeOffer(offer)) { "拒绝合并来源未校验或包含历史 URL 作用域的游客数据" }
         val response = api.merge(MergeRequest(offer.guestId, offer.guestToken))
         check(response.code == 0 && response.data != null) { "游客合并未确认，内容已保留" }
         records.acceptGuestData(offer.sourceScopes)
@@ -576,6 +587,7 @@ class AppSync private constructor(context: Context) {
         records.schedules().forEach { reminders.schedule(it) }
         try { client.pull() } catch (c: CancellationException) { throw c } catch (_: Exception) {}
         mergeJournal.clear(offer.accountScope)
+        offer.guestId?.let { mergeJournal.clearGuestProof(it) }
         mergeOffer.value = null
         return offer.count.toLong()
     }
@@ -842,6 +854,26 @@ class AppSync private constructor(context: Context) {
             instance ?: AppSync(context.applicationContext).also { instance = it }
         }
     }
+}
+
+internal suspend fun resolveRetainedGuestMergeOffer(
+    mergeJournal: GuestMergeJournal,
+    sources: List<String>,
+    guestId: Long?,
+    count: Int,
+    accountScope: String,
+    directProof: String?,
+): GuestMergeOffer {
+    val existingOffer = mergeJournal.read(accountScope)?.takeIf { it.guestId == guestId }
+    val combinedSources = buildList {
+        addAll(sources)
+        if (existingOffer != null) addAll(existingOffer.sourceScopes)
+    }.distinct()
+    val resolvedProof = directProof
+        ?: existingOffer?.guestToken
+        ?: guestId?.let { mergeJournal.guestProof(it) }
+    val resolvedCount = if (existingOffer != null) maxOf(count, existingOffer.count) else count
+    return GuestMergeOffer(combinedSources, guestId, resolvedCount, accountScope, resolvedProof)
 }
 
 internal fun selectLoginGuestMergeSources(

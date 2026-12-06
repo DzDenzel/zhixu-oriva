@@ -283,6 +283,14 @@ class MigrateScopeConflictTest {
                             val table = sql.removePrefix("UPDATE ").substringBefore(" SET scope = ?")
                             execUpdateScope(table, bind[0] as String, bind[1] as String)
                         }
+                        sql.startsWith("UPDATE ") && sql.endsWith(" SET scope=?,userId=? WHERE scope=?") -> {
+                            val table = sql.removePrefix("UPDATE ").substringBefore(" SET scope=?,userId=?")
+                            execUpdateScope(table, bind[0] as String, bind[2] as String)
+                        }
+                        sql.startsWith("UPDATE ") && sql.endsWith(" SET scope=? WHERE scope=?") -> {
+                            val table = sql.removePrefix("UPDATE ").substringBefore(" SET scope=?")
+                            execUpdateScope(table, bind[0] as String, bind[1] as String)
+                        }
                         else -> error("Unexpected execSQL: $sql")
                     }
                     Unit
@@ -564,5 +572,63 @@ class MigrateScopeConflictTest {
 
         val schedRef = Json.decodeFromString<SchedulePendingUpsert>(state.pending.first { it.id == 51L }.payload!!)
         assertEquals(newNegId, schedRef.request.linkedPlanId)
+    }
+
+    @Test
+    fun guestMergeRemapsCollidingNegativeIdsAndPlanIdentityAliasWithoutDataLoss() {
+        val state = FakeDbState().apply {
+            // Account destination already has an unsynced local plan -1
+            plans += PlanRow("ns:dst\n42", -1L, "Account Unsynced Plan")
+
+            // Guest source has an acknowledged plan_identity mapping old local id -1 -> serverId 9001
+            pending += PendingRow(
+                scope = "local\nlocal",
+                id = 60L,
+                type = "plan_identity",
+                planId = 9001L,
+                clientId = "plan-identity--1",
+                payload = "-1",
+            )
+            // Guest source schedule_upsert references local plan -1
+            pending += PendingRow(
+                scope = "local\nlocal",
+                id = 61L,
+                type = "schedule_upsert",
+                planId = null,
+                clientId = "guest-sched-ref",
+                payload = Json.encodeToString(
+                    SchedulePendingUpsert(
+                        localId = -12L,
+                        baseVersion = null,
+                        request = ScheduleUpsertRequest(
+                            title = "Guest schedule linked to migrated alias",
+                            startDate = "2026-12-06",
+                            endDate = "2026-12-06",
+                            linkedPlanId = -1L,
+                            clientId = "guest-sched-ref",
+                        ),
+                    ),
+                ),
+            )
+        }
+
+        val db = state.asSupportDb()
+        ExecutionHistoryStore.remapAndMoveGuestTables(
+            sql = db,
+            source = "local\nlocal",
+            destination = "ns:dst\n42",
+            owner = 42L,
+        )
+
+        val aliasRow = state.pending.first { it.id == 60L }
+        assertEquals("ns:dst\n42", aliasRow.scope)
+        assertEquals(9001L, aliasRow.planId)
+        val remappedId = aliasRow.payload!!.toLong()
+        assertTrue(remappedId < -12L)
+        assertEquals("plan-identity-$remappedId", aliasRow.clientId)
+
+        val schedRef = Json.decodeFromString<SchedulePendingUpsert>(state.pending.first { it.id == 61L }.payload!!)
+        assertEquals(remappedId, schedRef.request.linkedPlanId)
+        assertEquals(-1L, state.plans.first { it.scope == "ns:dst\n42" }.id)
     }
 }
