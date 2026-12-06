@@ -7,6 +7,7 @@ import com.oriva.app.api.dto.BackupPasswordSetRequest
 import com.oriva.app.api.dto.DeviceDto
 import com.oriva.app.api.dto.DeviceRegisterRequest
 import com.oriva.app.api.dto.ExecutionRecordRequest
+import com.oriva.app.api.dto.InstanceIdentityResponse
 import com.oriva.app.api.dto.JournalDto
 import com.oriva.app.api.dto.JournalUpsertRequest
 import com.oriva.app.api.dto.LoginRequest
@@ -16,6 +17,8 @@ import com.oriva.app.api.dto.PlanDto
 import com.oriva.app.api.dto.PlanUpsertRequest
 import com.oriva.app.api.dto.PluginCacheSyncRequest
 import com.oriva.app.api.dto.PluginCacheSyncResponse
+import com.oriva.app.api.dto.RelocationProofRequest
+import com.oriva.app.api.dto.RelocationProofResponse
 import com.oriva.app.api.dto.ScheduleDto
 import com.oriva.app.api.dto.ScheduleUpsertRequest
 import com.oriva.app.api.dto.RegisterRequest
@@ -176,4 +179,10 @@ interface OrivaApi {
 
     @POST("plugins/cache/sync")
     suspend fun cachePlugin(@Body req: PluginCacheSyncRequest): ApiResponse<PluginCacheSyncResponse>
+
+    @GET("instance/identity")
+    suspend fun instanceIdentity(@Query("nonce") nonce: String? = null): ApiResponse<InstanceIdentityResponse>
+
+    @POST("instance/relocation-proof")
+    suspend fun issueRelocationProof(@Body req: RelocationProofRequest): ApiResponse<RelocationProofResponse>
 }

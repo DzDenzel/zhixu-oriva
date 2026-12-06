@@ -53,9 +53,12 @@ class SyncOverviewCache(private val preferences: DataStore<Preferences>) {
     suspend fun read(userId: Long?): SyncOverview {
         val state = TokenStore.state.value
         val owner = localOverviewOwner(userId, state)
-        val instance = ConnectionStore.state.value.instanceId
+        val conn = ConnectionStore.state.value
+        val instance = conn.effectiveScopeKey
         val p = preferences.data.first()
-        val raw = p[key(instance, owner)] ?: if (instance == ConnectionConfig.default.instanceId) p[stringPreferencesKey("sync_overview_${owner ?: "local"}")] else null
+        val raw = p[key(instance, owner)]
+            ?: conn.instanceId?.takeIf { it != instance }?.let { p[key(it, owner)] }
+            ?: if (conn.instanceId == ConnectionConfig.default.instanceId) p[stringPreferencesKey("sync_overview_${owner ?: "local"}")] else null
         return raw?.let { json.decodeFromString<SyncOverview>(it) } ?: SyncOverview()
     }
     suspend fun readScope(scope: String): SyncOverview {
@@ -66,7 +69,7 @@ class SyncOverviewCache(private val preferences: DataStore<Preferences>) {
         return raw?.let { json.decodeFromString<SyncOverview>(it) } ?: SyncOverview()
     }
     suspend fun save(userId: Long?, value: SyncOverview) {
-        val instance = ConnectionStore.state.value.instanceId
+        val instance = ConnectionStore.state.value.effectiveScopeKey
         preferences.edit { it[key(instance, userId)] = json.encodeToString(value) }
         mutableRevision.value += 1
     }

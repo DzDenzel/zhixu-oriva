@@ -191,13 +191,13 @@ internal fun LegacyUpgradeNoticeCard(
                     Text("检测到旧版过渡包（${status.versionName}）", style = MaterialTheme.typography.titleSmall, color = InkTone.text)
                     val s = status.snapshot
                     Text(
-                        "同签名安全通道已就绪（${s.planCount} 计划 / ${s.journalCount} 日常 / ${s.pluginCount} 插件），可一键接管后端连接与登录状态。",
+                        "同签名安全通道已就绪（${s.planCount} 计划 / ${s.journalCount} 日常 / ${s.pluginCount} 插件），可导入后端连接并在本版重新登录同步。",
                         style = InkText.caption,
                         color = InkTone.soft,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(enabled = !busy, onClick = { onImportFromBridge(s) }) {
-                            Text(if (busy) "正在迁移…" else "一键导入并同步")
+                            Text(if (busy) "正在导入…" else "导入连接并登录")
                         }
                         OutlinedButton(enabled = !busy, onClick = onUninstallLegacy) {
                             Text("卸载旧版")

@@ -24,6 +24,7 @@ class AppSync private constructor(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val api = ApiClient.create()
     private val records = RecordStore(app)
+    private val relocationVerifier = RelocationVerifier()
     var beforePlanMapping: suspend (Long, Long) -> Unit = { _, _ -> }
     var afterGuestMerge: suspend (List<String>, String) -> Unit = { _, _ -> }
     var onUserPluginsPulled: (suspend (String, List<UserPluginEntity>) -> Unit)? = null
@@ -61,6 +62,9 @@ class AppSync private constructor(context: Context) {
     }
 
     init {
+        scope.launch {
+            runCatching { sessionLock.withLock { recoverPendingRelocationIfNeeded() } }
+        }
         scope.launch {
             kotlinx.coroutines.flow.combine(TokenStore.state.map { it.dataScope }.distinctUntilChanged(), records.localRevision,
                 PlanTimingPreferences.enabled(app.orivaPreferences)) { _, _, _ -> Unit }
@@ -448,23 +452,111 @@ class AppSync private constructor(context: Context) {
         }
     }
 
-    suspend fun commitLogin(auth: AuthResponse, connection: ConnectionState): Long? = withSessionChange {
+    /**
+     * Safely relocates an enrolled connection to [nextConfig] using a signed ECDSA P-256 [proofDoc]:
+     * pauses sync, cancels all in-flight OkHttp requests, verifies the proof offline against the
+     * pinned public key, atomically migrates Room rows inside a single BEGIN IMMEDIATE transaction,
+     * and enforces fresh destination login. Any verification failure clears auth state and isolates scopes.
+     */
+    suspend fun relocateConnection(
+        nextConfig: ConnectionConfig,
+        proofDoc: RelocationProofDocument?,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Result<Unit> = withSessionChange {
+        ApiClient.cancelAllRequests()
+        recoverPendingRelocationIfNeeded()
+        val roomNonces = runCatching { records.consumedRelocationNonces() }.getOrDefault(emptySet())
+        val result = TokenStore.relocateConnection(
+            store = app.orivaPreferences,
+            nextConfig = nextConfig,
+            proofDoc = proofDoc,
+            verifier = relocationVerifier,
+            extraConsumedNonces = roomNonces,
+            nowMs = nowMs,
+        ) { sourceScope, destinationScope, instanceId, nonce ->
+            records.migrateScopeAtomically(
+                sourceScope = sourceScope,
+                destinationScope = destinationScope,
+                consumedNonce = nonce,
+                instanceId = instanceId,
+                nowMs = nowMs,
+            )
+        }
+        mergeOffer.value = null
+        result
+    }
+
+    private suspend fun recoverPendingRelocationIfNeeded() {
+        TokenStore.recoverPendingRelocationIfNeeded(app.orivaPreferences) { sourceScope, destinationScope, instanceId, nonce ->
+            records.migrateScopeAtomically(
+                sourceScope = sourceScope,
+                destinationScope = destinationScope,
+                consumedNonce = nonce,
+                instanceId = instanceId,
+                allowIdempotentNonce = true,
+            )
+        }
+    }
+
+    private suspend fun verifyAndEnrollInstanceIdentityStrict(
+        expectedConnection: ConnectionState = ConnectionStore.state.value,
+    ) {
+        verifyAndEnrollInstanceIdentity(
+            store = app.orivaPreferences,
+            expectedConnection = expectedConnection,
+            fetchIdentity = { nonce -> withTimeout(5_000) { api.instanceIdentity(nonce) } },
+            migrateScope = { sourceScope, destinationScope ->
+                records.migrateScopeAtomically(sourceScope = sourceScope, destinationScope = destinationScope)
+            },
+            onMismatchCleared = { mergeOffer.value = null },
+        )
+    }
+
+    suspend fun commitLogin(
+        auth: AuthResponse,
+        connection: ConnectionState,
+        expectedFenceEpoch: Long = TokenStore.currentFenceEpoch(),
+    ): Long? = withSessionChange {
+        recoverPendingRelocationIfNeeded()
         val previous = TokenStore.state.value
         val guestId = auth.guestUserId ?: previous.session.guestUserId
+        val scopePrefix = connection.effectiveScopeKey
         val sources = buildList {
             add("local\nlocal")
             if (!previous.session.signedIn) add(previous.dataScope)
-            if (guestId != null && connection.instanceId != null) add("${connection.instanceId}\n$guestId")
+            if (guestId != null && scopePrefix != null) add("$scopePrefix\n$guestId")
+            if (guestId != null && connection.instanceId != null && connection.instanceId != scopePrefix) {
+                add("${connection.instanceId}\n$guestId")
+            }
         }.distinct()
         val count = records.guestContentCount(sources)
-        val sourceScope = guestId?.let { "${connection.instanceId}\n$it" }
+        val sourceScope = guestId?.let { "${scopePrefix ?: connection.instanceId}\n$it" }
         val proof = if (!previous.session.signedIn && previous.session.userId == guestId) previous.session.token else sourceScope?.let { mergeJournal.proof(it) }
         if (sourceScope != null && proof != null) mergeJournal.saveProof(sourceScope, proof)
-        val accountScope = "${connection.instanceId}\n${auth.userId}"
+
+        // Commit session in quarantine first (provisional = true) guarded by expectedFenceEpoch, and
+        // fail closed unless backend ECDSA challenge-response verification succeeds.
+        TokenStore.save(
+            store = app.orivaPreferences,
+            value = AuthSession(auth.token, auth.userId, auth.deviceId, guestId, true),
+            expectedConnection = connection,
+            provisional = true,
+            expectedFenceEpoch = expectedFenceEpoch,
+        )
+        try {
+            verifyAndEnrollInstanceIdentityStrict(ConnectionStore.state.value)
+        } catch (t: Throwable) {
+            withContext(NonCancellable) {
+                TokenStore.clearProvisionalSession(app.orivaPreferences)
+            }
+            mergeOffer.value = null
+            throw t
+        }
+
+        val accountScope = TokenStore.state.value.dataScope
         val offer = GuestMergeOffer(sources, guestId, count, accountScope, proof)
         // Write before switching identity so a process death cannot hide the pending decision.
         if (count > 0 || guestId != null) mergeJournal.save(offer)
-        TokenStore.save(app.orivaPreferences, AuthSession(auth.token, auth.userId, auth.deviceId, guestId, true), connection)
         if (count == 0 && guestId == null) return@withSessionChange null
         mergeOffer.value = offer
         if (!previous.hasSignedInBefore) {
@@ -481,6 +573,9 @@ class AppSync private constructor(context: Context) {
     }
 
     private suspend fun mergeGuest(offer: GuestMergeOffer): Long {
+        check(TokenStore.canSync && !TokenStore.state.value.provisional && TokenStore.state.value.identityVerified) {
+            "实例身份尚未完成校验，无法合并游客数据"
+        }
         val response = api.merge(MergeRequest(offer.guestId, offer.guestToken))
         check(response.code == 0 && response.data != null) { "游客合并未确认，内容已保留" }
         records.acceptGuestData(offer.sourceScopes)
@@ -526,26 +621,51 @@ class AppSync private constructor(context: Context) {
     /** Caller holds the session lock and has checked a successful merge response. */
     suspend fun acceptMergedHistory(guestId: Long) {
         check(TokenStore.canSync)
-        records.claimMergedHistory(checkNotNull(ConnectionStore.state.value.instanceId),guestId)
+        records.claimMergedHistory(checkNotNull(ConnectionStore.state.value.effectiveScopeKey),guestId)
     }
 
     private suspend fun ensureSession() {
         authLock.lock()
         try {
+            recoverPendingRelocationIfNeeded()
             TokenStore.restore(app.orivaPreferences)
             if (!TokenStore.hasSession) {
                 requireAutomaticRegistration(TokenStore.canRegisterDevice, TokenStore.state.value)
                 val uid = Settings.Secure.getString(app.contentResolver, Settings.Secure.ANDROID_ID) ?: "android-dev"
-                val auth = registrationGate.register(ConnectionStore.state.value) {
+                val capturedFenceEpoch = TokenStore.currentFenceEpoch()
+                val registerConnection = ConnectionStore.state.value
+                val auth = registrationGate.register(registerConnection) {
                     api.deviceRegister(DeviceRegisterRequest(uid, currentAndroidDeviceName(), "android"))
                 }
                 localIdentityLock.withLock {
-                    TokenStore.save(app.orivaPreferences, AuthSession(auth.token, auth.userId, auth.deviceId, auth.userId))
+                    TokenStore.save(
+                        store = app.orivaPreferences,
+                        value = AuthSession(auth.token, auth.userId, auth.deviceId, auth.userId),
+                        expectedConnection = registerConnection,
+                        provisional = true,
+                        expectedFenceEpoch = capturedFenceEpoch,
+                    )
+                    try {
+                        verifyAndEnrollInstanceIdentityStrict(ConnectionStore.state.value)
+                    } catch (t: Throwable) {
+                        withContext(NonCancellable) {
+                            TokenStore.clearProvisionalSession(app.orivaPreferences)
+                        }
+                        throw t
+                    }
                     records.acceptGuestData(listOf("local\nlocal"))
                 }
+            } else {
+                verifyExistingSessionOrClearProvisional(
+                    store = app.orivaPreferences,
+                    verify = { verifyAndEnrollInstanceIdentityStrict(ConnectionStore.state.value) },
+                )
             }
             check(TokenStore.canSync) { "本机数据属于原账号，自动同步已暂停，请登录原账号" }
             check(TokenStore.state.value.validity != AuthValidity.REJECTED) { "登录已过期，请重新登录" }
+            check(!TokenStore.state.value.provisional && TokenStore.state.value.identityVerified) {
+                "实例密码学身份尚未验证，自动同步已阻止"
+            }
             if (!TokenStore.signedIn) localIdentityLock.withLock { records.acceptGuestData(listOf("local\nlocal")) }
         } finally { authLock.unlock() }
     }
@@ -659,13 +779,14 @@ class AppSync private constructor(context: Context) {
         try {
             val me = withTimeout(5_000) { api.me() }
             if (me.code == 0 && me.data != null) {
+                verifyAndEnrollInstanceIdentityStrict(ConnectionStore.state.value)
                 overview = overview.copy(
                     accountLabel = me.data?.accountMasked ?: overview.accountLabel,
                     instanceLabel = me.data?.instanceLabel ?: overview.instanceLabel,
                     deploymentEnabled = me.data?.deploymentEnabled ?: overview.deploymentEnabled,
                 )
             }
-        } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+        } catch (e: CancellationException) { throw e } catch (e: SecurityException) { throw e } catch (_: Exception) { }
         // Never assign a response received across an identity change to the new account.
         if (owner == TokenStore.userId) cache.save(owner, overview)
         pulledSnapshot?.let { pulled ->
@@ -728,6 +849,81 @@ class AppSync private constructor(context: Context) {
         fun get(context: Context): AppSync = instance ?: synchronized(this) {
             instance ?: AppSync(context.applicationContext).also { instance = it }
         }
+    }
+}
+
+internal suspend fun verifyExistingSessionOrClearProvisional(
+    store: androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>,
+    verify: suspend () -> Unit,
+) {
+    val restoredWasProvisional = TokenStore.state.value.provisional
+    try {
+        verify()
+    } catch (t: Throwable) {
+        if (restoredWasProvisional) {
+            withContext(NonCancellable) {
+                TokenStore.clearProvisionalSession(store)
+            }
+        }
+        throw t
+    }
+}
+
+internal suspend fun verifyAndEnrollInstanceIdentity(
+    store: androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>,
+    expectedConnection: ConnectionState,
+    fetchIdentity: suspend (nonce: String) -> ApiResponse<InstanceIdentityResponse>,
+    migrateScope: suspend (String, String) -> Unit,
+    onMismatchCleared: () -> Unit = {},
+) {
+    if (expectedConnection.config == null || !TokenStore.hasSession) return
+    val challengeNonce = RelocationVerifier.generateIdentityChallengeNonce()
+    val resp = fetchIdentity(challengeNonce)
+    if (resp.code != 0) {
+        throw SecurityException("获取实例身份失败 (code=${resp.code})")
+    }
+    val data = resp.data ?: throw SecurityException("实例身份响应为空")
+    val instanceUuid = data.instanceId?.takeIf { it.isNotBlank() }
+        ?: throw SecurityException("实例未返回 instanceId")
+    val publicKey = data.relocationPublicKey?.takeIf { it.isNotBlank() }
+        ?: throw SecurityException("实例未返回 relocationPublicKey")
+    if (!RelocationVerifier.isValidPublicKey(publicKey)) {
+        throw SecurityException("实例返回的 relocationPublicKey 不是合法的 P-256 公钥")
+    }
+    if (!RelocationVerifier.verifyIdentityChallenge(
+            expectedInstanceId = instanceUuid,
+            expectedNonce = challengeNonce,
+            expectedPublicKeyBase64 = publicKey,
+            challengeNonce = data.challengeNonce,
+            challengeSignatureBase64 = data.challengeSignature,
+        )
+    ) {
+        throw SecurityException("实例未通过 P-256 私钥持有质询校验")
+    }
+    val pinnedId = expectedConnection.boundInstanceId
+    val pinnedKey = expectedConnection.relocationPublicKey
+    if (expectedConnection.identityVerified && !pinnedId.isNullOrBlank() && !pinnedKey.isNullOrBlank()) {
+        val pinnedVerified = RelocationVerifier.verifyIdentityChallenge(
+            expectedInstanceId = pinnedId,
+            expectedNonce = challengeNonce,
+            expectedPublicKeyBase64 = pinnedKey,
+            challengeNonce = data.challengeNonce,
+            challengeSignatureBase64 = data.challengeSignature,
+        )
+        if (!pinnedVerified && instanceUuid == pinnedId && publicKey == pinnedKey) {
+            throw SecurityException("实例未能用已钉扎公钥对应的私钥完成质询签名")
+        }
+    }
+    val outcome = TokenStore.enrollInstanceIdentity(
+        store = store,
+        expectedConnection = expectedConnection,
+        instanceUuid = instanceUuid,
+        publicKey = publicKey,
+        migrateScope = migrateScope,
+    )
+    if (outcome == TokenStore.EnrollmentResult.MISMATCH_CLEARED) {
+        onMismatchCleared()
+        throw SecurityException("实例密码学身份不匹配，已清除登录状态并隔离数据")
     }
 }
 

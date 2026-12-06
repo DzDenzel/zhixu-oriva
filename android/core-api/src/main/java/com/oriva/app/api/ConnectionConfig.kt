@@ -7,7 +7,7 @@ import kotlinx.serialization.json.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.net.InetAddress
 
-/** Public connection document only. Never put authentication or deployment credentials here. */
+/** Public connection document only. Never put authentication, trust pins, or deployment credentials here. */
 @Serializable
 data class ConnectionConfig(
     val version: Int = 1,

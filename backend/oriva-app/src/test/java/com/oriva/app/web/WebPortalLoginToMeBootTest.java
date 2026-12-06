@@ -104,6 +104,15 @@ class WebPortalLoginToMeBootTest {
         deploymentRow.put("instance_label", "书房服务器");
         deploymentRow.put("owner_user_id", 10L);
         when(jdbcTemplate.queryForMap(anyString())).thenAnswer(inv -> new HashMap<>(deploymentRow));
+        when(jdbcTemplate.update(anyString(), any(Object[].class))).thenAnswer(inv -> {
+            String sql = inv.getArgument(0, String.class);
+            if (sql.contains("relocation_public_key")) {
+                deploymentRow.put("relocation_public_key", inv.getArgument(1));
+                deploymentRow.put("relocation_private_key", inv.getArgument(2));
+                return 1;
+            }
+            return 0;
+        });
 
         User owner = new User();
         owner.setId(10L);

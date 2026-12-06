@@ -2,13 +2,10 @@ package com.oriva.app.migration
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageInfo
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
-import androidx.datastore.preferences.core.edit
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.longPreferencesKey
-import com.oriva.app.api.AuthSession
 import com.oriva.app.api.ConnectionConfig
 import com.oriva.app.api.ConnectionStore
 import com.oriva.app.api.TokenStore
@@ -47,18 +44,28 @@ internal object LegacyMigrationManager {
     private val bridgeMigratedAtKey = longPreferencesKey("legacy_bridge_migrated_at")
 
     suspend fun wasBridgeImported(context: Context): Boolean = withContext(Dispatchers.IO) {
-        (context.orivaPreferences.data.first()[bridgeMigratedAtKey] ?: 0L) > 0L
+        wasBridgeImported(context.orivaPreferences)
     }
+
+    internal suspend fun wasBridgeImported(store: DataStore<Preferences>): Boolean =
+        (store.data.first()[bridgeMigratedAtKey] ?: 0L) > 0L
 
     suspend fun inspectLegacyPackage(context: Context): LegacyPackageStatus = withContext(Dispatchers.IO) {
         val pm = context.packageManager
-        val legacyPkg = findPackageInfo(pm, LegacyBridgeContract.LEGACY_PACKAGE) ?: return@withContext LegacyPackageStatus.NotInstalled
-        val ownDigests = signingDigests(pm, context.packageName)
-        val legacyDigests = extractDigests(legacyPkg)
-        val certMatched = ownDigests.isNotEmpty() && ownDigests.any { it in legacyDigests }
+        val legacyPkg = LegacyBridgeContract.findSignedPackageInfo(pm, LegacyBridgeContract.LEGACY_PACKAGE)
+            ?: return@withContext LegacyPackageStatus.NotInstalled
+        val certMatched = LegacyBridgeContract.signingLineageMatches(
+            pm = pm,
+            ownPackage = context.packageName,
+            otherPackage = LegacyBridgeContract.LEGACY_PACKAGE,
+        )
         val versionName = legacyPkg.versionName.orEmpty().ifBlank { "2.x" }
         if (!certMatched) {
             return@withContext LegacyPackageStatus.LegacyWithoutBridge(versionName, certMatched = false)
+        }
+        val provider = pm.resolveContentProvider(LegacyBridgeContract.BRIDGE_AUTHORITY, 0)
+        if (provider == null || provider.packageName != LegacyBridgeContract.LEGACY_PACKAGE || !provider.exported) {
+            return@withContext LegacyPackageStatus.LegacyWithoutBridge(versionName, certMatched = true)
         }
         val snapshot = queryBridgeSnapshot(context)
         if (snapshot != null) {
@@ -84,45 +91,49 @@ internal object LegacyMigrationManager {
         )
     }
 
-    suspend fun importFromBridge(context: Context, snapshot: LegacyBridgeSnapshot): Result<Unit> = runCatching {
+    suspend fun importFromBridge(context: Context, snapshot: LegacyBridgeSnapshot): Result<Unit> =
+        importFromBridge(
+            store = context.orivaPreferences,
+            snapshot = snapshot,
+            withSessionChange = { block -> AppSync.get(context).withSessionChange { block() } },
+        )
+
+    internal suspend fun importFromBridge(
+        store: DataStore<Preferences>,
+        snapshot: LegacyBridgeSnapshot,
+        nowMs: () -> Long = { System.currentTimeMillis() },
+        withSessionChange: suspend (suspend () -> Unit) -> Unit = { it() },
+    ): Result<Unit> = runCatching {
         withContext(Dispatchers.IO) {
-            val store = context.orivaPreferences
+            require(snapshot.schemaVersion >= 1) { "不支持的迁移快照版本" }
+            require(snapshot.sourcePackage == LegacyBridgeContract.LEGACY_PACKAGE) { "迁移快照来源包名无效" }
+
             val apiUrl = snapshot.apiBaseUrl?.takeIf { it.isNotBlank() }
-            if (apiUrl != null) {
-                val config = ConnectionConfig(
+            val validatedConfig = if (apiUrl != null) {
+                ConnectionConfig(
                     instanceLabel = snapshot.instanceLabel?.takeIf { it.isNotBlank() } ?: "我的知序",
                     apiBaseUrl = apiUrl,
                     pluginsCatalogUrl = snapshot.pluginsCatalogUrl?.takeIf { it.isNotBlank() } ?: "${apiUrl}plugins/catalog/",
                     lanAllowed = snapshot.lanAllowed,
                 ).validated()
-                TokenStore.changeConnection(store, config)
-                val token = snapshot.token
-                val userId = snapshot.userId
-                val deviceId = snapshot.deviceId
-                if (snapshot.signedIn && !token.isNullOrBlank() && userId != null && deviceId != null) {
-                    TokenStore.save(
-                        store,
-                        AuthSession(
-                            token = token,
-                            userId = userId,
-                            deviceId = deviceId,
-                            guestUserId = snapshot.guestUserId,
-                            signedIn = true,
-                        ),
-                    )
-                }
             } else {
-                TokenStore.changeConnection(store, null)
+                null
             }
-            store.edit { it[bridgeMigratedAtKey] = System.currentTimeMillis() }
-        }
-        if (TokenStore.canSync) {
-            AppSync.get(context).coordinator.refresh(userInitiated = true).join()
+            withSessionChange {
+                // Never import reusable bearer tokens across IPC; atomically allocate a fresh
+                // local namespace, commit connection change, and record consumption in one transaction.
+                TokenStore.importLegacyBridgeConnection(
+                    store = store,
+                    next = validatedConfig,
+                    bridgeMigratedAtKey = bridgeMigratedAtKey,
+                    nowMs = nowMs().coerceAtLeast(1L),
+                )
+            }
         }
     }
 
     fun isPackageInstalled(context: Context, packageName: String): Boolean =
-        findPackageInfo(context.packageManager, packageName) != null
+        LegacyBridgeContract.findSignedPackageInfo(context.packageManager, packageName) != null
 
     fun launchPackage(context: Context, packageName: String): Boolean {
         val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
@@ -150,28 +161,4 @@ internal object LegacyMigrationManager {
             LegacyBridgeSnapshot.decodeOrNull(cursor.getString(idx))
         }
     }.getOrNull()
-
-    private fun findPackageInfo(pm: PackageManager, packageName: String): PackageInfo? = runCatching {
-        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else @Suppress("DEPRECATION") PackageManager.GET_SIGNATURES
-        if (Build.VERSION.SDK_INT >= 33) {
-            pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
-        } else {
-            @Suppress("DEPRECATION")
-            pm.getPackageInfo(packageName, flags)
-        }
-    }.getOrNull()
-
-    private fun signingDigests(pm: PackageManager, packageName: String): Set<String> =
-        findPackageInfo(pm, packageName)?.let(::extractDigests) ?: emptySet()
-
-    private fun extractDigests(info: PackageInfo): Set<String> {
-        val signatures = if (Build.VERSION.SDK_INT >= 28) {
-            val signing = info.signingInfo ?: return emptySet()
-            if (signing.hasMultipleSigners()) signing.apkContentsSigners else signing.signingCertificateHistory
-        } else {
-            @Suppress("DEPRECATION")
-            info.signatures
-        } ?: return emptySet()
-        return signatures.map { LegacyBridgeContract.sha256Hex(it.toByteArray()) }.toSet()
-    }
 }

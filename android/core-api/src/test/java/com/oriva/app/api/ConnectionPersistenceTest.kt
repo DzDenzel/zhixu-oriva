@@ -77,8 +77,11 @@ class ConnectionPersistenceTest {
         assertEquals(other, ConnectionStore.state.value.config)
         assertFalse(TokenStore.state.value.ownershipMismatch)
         TokenStore.save(store, AuthSession("same-id-new-instance", 42, 8, signedIn = true))
-        assertEquals(other.instanceId + "\n42", TokenStore.state.value.dataScope)
-        assertNotEquals(original.instanceId + "\n42", TokenStore.state.value.dataScope)
+        val unverifiedScope = TokenStore.state.value.dataScope
+        assertTrue(unverifiedScope.startsWith("quarantine:"))
+        assertTrue(unverifiedScope.endsWith("\n42"))
+        assertNotEquals(other.instanceId + "\n42", unverifiedScope)
+        assertNotEquals(original.instanceId + "\n42", unverifiedScope)
         TokenStore.changeConnection(store, original)
         TokenStore.save(store, AuthSession("restored", 42, 8, signedIn = true))
         assertTrue(TokenStore.canSync)

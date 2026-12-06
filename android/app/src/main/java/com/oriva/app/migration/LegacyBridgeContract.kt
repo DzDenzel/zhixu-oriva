@@ -1,5 +1,8 @@
 package com.oriva.app.migration
 
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.os.Build
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -25,6 +28,54 @@ internal object LegacyBridgeContract {
     fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes)
             .joinToString("") { "%02x".format(it) }
+
+    fun sha256Digest(bytes: ByteArray): ByteArray =
+        MessageDigest.getInstance("SHA-256").digest(bytes)
+
+    fun findSignedPackageInfo(pm: PackageManager, packageName: String): PackageInfo? = runCatching {
+        val flags = if (Build.VERSION.SDK_INT >= 28) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(packageName, flags)
+        }
+    }.getOrNull()
+
+    fun extractSigningDigests(info: PackageInfo): Set<String> {
+        val signatures = if (Build.VERSION.SDK_INT >= 28) {
+            val signing = info.signingInfo ?: return emptySet()
+            if (signing.hasMultipleSigners()) signing.apkContentsSigners else signing.signingCertificateHistory
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures
+        } ?: return emptySet()
+        return signatures.map { sha256Hex(it.toByteArray()) }.toSet()
+    }
+
+    fun signingLineageMatches(pm: PackageManager, ownPackage: String, otherPackage: String): Boolean {
+        val ownInfo = findSignedPackageInfo(pm, ownPackage) ?: return false
+        val otherInfo = findSignedPackageInfo(pm, otherPackage) ?: return false
+        val ownDigests = extractSigningDigests(ownInfo)
+        val otherDigests = extractSigningDigests(otherInfo)
+        if (ownDigests.isEmpty() || ownDigests != otherDigests) return false
+        if (Build.VERSION.SDK_INT >= 28) {
+            val ownSigning = ownInfo.signingInfo ?: return false
+            val otherSigning = otherInfo.signingInfo ?: return false
+            if (ownSigning.hasMultipleSigners() || otherSigning.hasMultipleSigners()) return false
+            val certs = ownSigning.apkContentsSigners ?: return false
+            if (certs.isEmpty()) return false
+            return certs.all { cert ->
+                pm.hasSigningCertificate(otherPackage, sha256Digest(cert.toByteArray()), PackageManager.CERT_INPUT_SHA256)
+            }
+        }
+        return true
+    }
 }
 
 internal data class LegacyBridgeSnapshot(

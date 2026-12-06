@@ -19,8 +19,13 @@ class LocalInsightRepositoryTest {
     }
 
     @Test fun repositoriesBindToFullVisibleIdentityIncludingInstanceAndLocalWorkspace() = runBlocking {
-        val a = AuthState(session = AuthSession(userId = 42), instanceId = "https://a.invalid/api/v1/")
-        val b = a.copy(instanceId = "https://b.invalid/api/v1/")
+        val a = AuthState(
+            session = AuthSession(userId = 42),
+            instanceId = "https://a.invalid/api/v1/",
+            namespaceId = "ns-a",
+            identityVerified = true,
+        )
+        val b = a.copy(instanceId = "https://b.invalid/api/v1/", namespaceId = "ns-b")
         val otherAccount = a.copy(session = AuthSession(userId = 43))
         val local = a.copy(signedOut = true)
         val repositories = listOf(a, b, otherAccount, local).map { LocalInsightRepository(it.dataScope) }

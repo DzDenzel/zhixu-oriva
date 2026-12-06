@@ -1,6 +1,7 @@
 package com.oriva.app.setup;
 
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -18,15 +19,23 @@ public class SetupController {
     private final JdbcTemplate jdbc;
     private final StringRedisTemplate redis;
     private final String version;
+    private final InstanceIdentityService identityService;
     public SetupController(SetupService setup,JdbcTemplate jdbc,StringRedisTemplate redis,
             @Value("${oriva.version:2.1.0}") String version) {
-        this.setup=setup; this.jdbc=jdbc; this.redis=redis; this.version=version;
+        this(setup,jdbc,redis,version,null);
+    }
+    @Autowired
+    public SetupController(SetupService setup,JdbcTemplate jdbc,StringRedisTemplate redis,
+            @Value("${oriva.version:2.1.0}") String version,
+            @Autowired(required = false) InstanceIdentityService identityService) {
+        this.setup=setup; this.jdbc=jdbc; this.redis=redis; this.version=version; this.identityService=identityService;
     }
     @GetMapping("/api/v1/health")
     public ResponseEntity<Map<String,Object>> health() {
         var body=new LinkedHashMap<String,Object>();
         body.put("status","DOWN"); body.put("version",version); body.put("migrationVersion",null);
         body.put("instanceId",null); body.put("initialized",false); body.put("instanceLabel",null);
+        body.put("relocationPublicKey",null);
         boolean healthy=false;
         try {
             jdbc.queryForObject("SELECT 1",Integer.class);
@@ -36,6 +45,9 @@ public class SetupController {
             body.put("initialized",initialized);
             if (initialized && state.get("instance_label") instanceof String label && !label.isBlank()) {
                 body.put("instanceLabel",label);
+            }
+            if (identityService != null) {
+                body.put("relocationPublicKey", identityService.ensureIdentity().relocationPublicKey());
             }
             body.put("migrationVersion",jdbc.queryForObject("SELECT version FROM flyway_schema_history WHERE success = TRUE AND version IS NOT NULL ORDER BY installed_rank DESC LIMIT 1",String.class));
             try(var connection=Objects.requireNonNull(redis.getConnectionFactory()).getConnection()) { healthy="PONG".equals(connection.ping()); }

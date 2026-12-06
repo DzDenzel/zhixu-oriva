@@ -25,4 +25,6 @@ public class MeResponse {
     private String instanceLabel;
     private boolean deploymentEnabled;
     private String version;
+    private String instanceId;
+    private String relocationPublicKey;
 }

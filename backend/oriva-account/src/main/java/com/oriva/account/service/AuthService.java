@@ -83,6 +83,8 @@ public class AuthService {
         boolean initialized = false;
         Long ownerUserId = null;
         String version = hasText(this.appVersion) ? this.appVersion : "2.5.0";
+        String instanceId = null;
+        String relocationPublicKey = null;
         if (deploymentMetadataProvider != null) {
             DeploymentMetadataProvider.DeploymentMetadata metadata = deploymentMetadataProvider.getMetadata();
             if (metadata != null) {
@@ -93,6 +95,8 @@ public class AuthService {
                 if (hasText(metadata.version())) {
                     version = metadata.version();
                 }
+                instanceId = metadata.instanceId();
+                relocationPublicKey = metadata.relocationPublicKey();
             }
         }
         String userType;
@@ -114,6 +118,8 @@ public class AuthService {
                 .instanceLabel(instanceLabel)
                 .deploymentEnabled(effectiveDeploymentEnabled)
                 .version(version)
+                .instanceId(instanceId)
+                .relocationPublicKey(relocationPublicKey)
                 .build();
     }
 

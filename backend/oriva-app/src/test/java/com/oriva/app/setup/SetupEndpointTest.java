@@ -26,7 +26,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringJUnitWebConfig(SetupEndpointTest.Config.class)
 @TestPropertySource(properties={"oriva.deployment.enabled=true", "oriva.deployment.setup-token=install-secret"})
 class SetupEndpointTest {
-    @Configuration @EnableWebMvc @ComponentScan(basePackages="com.oriva.app.setup", useDefaultFilters=false, includeFilters=@ComponentScan.Filter(type=FilterType.REGEX, pattern="com.oriva.app.setup.(SetupController|SetupService)"))
+    @Configuration @EnableWebMvc @ComponentScan(basePackages="com.oriva.app.setup", useDefaultFilters=false, includeFilters=@ComponentScan.Filter(type=FilterType.REGEX, pattern="com.oriva.app.setup.(SetupController|SetupService|InstanceIdentityService|InstanceIdentityController)"))
     static class Config {
         @Bean JdbcTemplate jdbcTemplate() { return mock(JdbcTemplate.class); }
         @Bean AuthService authService() { return mock(AuthService.class); }
@@ -46,7 +46,16 @@ class SetupEndpointTest {
         when(jdbc.queryForMap(anyString())).thenAnswer(i -> new HashMap<>(state));
         when(jdbc.queryForObject(anyString(), eq(String.class))).thenReturn("4");
         when(jdbc.queryForObject(anyString(), eq(Integer.class))).thenReturn(1);
-        when(jdbc.update(anyString(), any(Object[].class))).thenAnswer(i -> { state.put("initialized",true); return 1; });
+        when(jdbc.update(anyString(), any(Object[].class))).thenAnswer(i -> {
+            String sql = i.getArgument(0, String.class);
+            if (sql.contains("relocation_public_key")) {
+                state.put("relocation_public_key", i.getArgument(1));
+                state.put("relocation_private_key", i.getArgument(2));
+                return 1;
+            }
+            state.put("initialized", true);
+            return 1;
+        });
         var factory = mock(RedisConnectionFactory.class); var connection = mock(RedisConnection.class);
         when(redis.getConnectionFactory()).thenReturn(factory);
         when(factory.getConnection()).thenReturn(connection); when(connection.ping()).thenReturn("PONG");
@@ -62,10 +71,14 @@ class SetupEndpointTest {
     @Test void healthIsPublicRawAndSecretFree() throws Exception {
         var response=mvc.perform(get("/api/v1/health")).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         var doc=json.readTree(response);
-        assertThat(doc.properties().stream().map(Map.Entry::getKey).toList()).containsExactlyInAnyOrder("status","version","migrationVersion","instanceId","initialized","instanceLabel");
+        assertThat(doc.properties().stream().map(Map.Entry::getKey).toList()).containsExactlyInAnyOrder("status","version","migrationVersion","instanceId","initialized","instanceLabel","relocationPublicKey");
         assertThat(doc.path("status").asText()).isEqualTo("UP");
         assertThat(doc.path("instanceLabel").isNull()).isTrue();
-        assertThat(response).doesNotContain("install-secret","jdbc:","password","redis");
+        assertThat(doc.path("relocationPublicKey").asText()).isNotBlank();
+        assertThat(response).doesNotContain("install-secret","jdbc:","password","redis","relocation_private_key","relocationPrivateKey");
+        if (state.get("relocation_private_key") instanceof String priv) {
+            assertThat(response).doesNotContain(priv);
+        }
     }
     @Test void healthExposesInstanceLabelOnlyWhenInitialized() throws Exception {
         state.put("instance_label","书房服务器");

@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 /** Wire app-owned settings to the sync transaction boundary without module dependency inversion. */
 class OrivaApplication : Application() {
     private val executionWatch = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val appGraph: AppGraph by lazy { AppGraph.get(this) }
     override fun onCreate() {
         super.onCreate()
         com.oriva.app.api.LegacyStorageMigration.migrateIfNeeded(this)
@@ -48,7 +49,8 @@ class OrivaApplication : Application() {
         BackdropStore.load(this)
         ThemeStyleStore.load(this)
         val configurations = PluginConfigurationStore(this)
-        val sync = AppSync.get(this)
+        val sync = appGraph.sync
+        val store = appGraph.recordStore
         val platform by lazy { PluginPlatform.get(this) }
         TokenStore.setBeforeDataScopeChange { scope -> platform.setActiveScope(scope) }
         PluginHostQueries.provider = CachedPluginQueries(this)
@@ -119,10 +121,9 @@ class OrivaApplication : Application() {
         }
         // Saving/disabling a currently occurring plan must work while the idle service is absent.
         executionWatch.launch {
-            val store = com.oriva.app.record.RecordStore(this@OrivaApplication)
             combine(TokenStore.state.map { it.dataScope }.distinctUntilChanged(), store.localRevision) { _, _ -> Unit }
                 .collect {
-                    try { AppSync.get(this@OrivaApplication).withLocalMutation { ExecutionService.reconcile(this@OrivaApplication) } }
+                    try { sync.withLocalMutation { ExecutionService.reconcile(this@OrivaApplication) } }
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (error: Exception) { android.util.Log.w("OrivaExecution", "Execution state refresh failed", error) }
                 }

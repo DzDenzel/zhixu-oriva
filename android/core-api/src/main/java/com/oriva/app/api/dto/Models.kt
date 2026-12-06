@@ -1,5 +1,6 @@
 package com.oriva.app.api.dto
 
+import com.oriva.app.api.RelocationProofDocument
 import kotlinx.serialization.Serializable
 
 /** 统一响应体（对应后端 ApiResponse）。 */
@@ -67,7 +68,26 @@ data class MeResponse(
     val deploymentEnabled: Boolean = false,
     val version: String? = null,
     val securityQuestion: String? = null,
+    val instanceId: String? = null,
+    val relocationPublicKey: String? = null,
 )
+
+@Serializable
+data class InstanceIdentityResponse(
+    val instanceId: String? = null,
+    val relocationPublicKey: String? = null,
+    val initialized: Boolean = false,
+    val instanceLabel: String? = null,
+    val challengeNonce: String? = null,
+    val challengeSignature: String? = null,
+)
+
+@Serializable
+data class RelocationProofRequest(
+    val targetOrigin: String,
+)
+
+typealias RelocationProofResponse = RelocationProofDocument
 
 @Serializable
 data class DeviceDto(

@@ -10,6 +10,7 @@ import com.oriva.app.api.dto.BackupPasswordSetRequest
 import com.oriva.app.api.dto.DeviceDto
 import com.oriva.app.api.dto.DeviceRegisterRequest
 import com.oriva.app.api.dto.ExecutionRecordRequest
+import com.oriva.app.api.dto.InstanceIdentityResponse
 import com.oriva.app.api.dto.JournalDto
 import com.oriva.app.api.dto.JournalUpsertRequest
 import com.oriva.app.api.dto.LoginRequest
@@ -19,6 +20,8 @@ import com.oriva.app.api.dto.PlanDto
 import com.oriva.app.api.dto.PlanUpsertRequest
 import com.oriva.app.api.dto.PluginCacheSyncRequest
 import com.oriva.app.api.dto.PluginCacheSyncResponse
+import com.oriva.app.api.dto.RelocationProofRequest
+import com.oriva.app.api.dto.RelocationProofResponse
 import com.oriva.app.api.dto.ScheduleDto
 import com.oriva.app.api.dto.ScheduleUpsertRequest
 import com.oriva.app.api.dto.RegisterRequest
@@ -38,6 +41,11 @@ import com.oriva.app.api.dto.UnlockRecordRequest
 import com.oriva.app.api.dto.ViolationRecordRequest
 import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.ByteString.Companion.toByteString
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
 
 /**
  * 开发期 mock 实现：契约一致，返回固定数据，供 UI 并行开发。
@@ -45,6 +53,16 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 class MockApi : OrivaApi {
 
     private val token = AuthResponse(token = "mock-token", userId = 1L, deviceId = 1L, guestUserId = null)
+
+    private val mockInstanceId = "00000000-0000-4000-8000-000000000001"
+    private val mockKeyPair: KeyPair by lazy {
+        val generator = KeyPairGenerator.getInstance("EC")
+        generator.initialize(ECGenParameterSpec("secp256r1"))
+        generator.generateKeyPair()
+    }
+    private val mockPublicKeyBase64: String by lazy {
+        mockKeyPair.public.encoded.toByteString().base64()
+    }
 
     private var nextPlanId = 1000L
     private var nextScheduleId = 2000L
@@ -359,4 +377,31 @@ class MockApi : OrivaApi {
                 downloadUrl = "/api/v1/plugins/artifacts/${req.sourceId}/${req.pluginId}.pljs",
             ),
         )
+
+    override suspend fun instanceIdentity(nonce: String?): ApiResponse<InstanceIdentityResponse> {
+        val challengeSig = nonce?.let { nonEmptyNonce ->
+            val msg = com.oriva.app.api.RelocationVerifier.canonicalIdentityChallengeMessage(
+                mockInstanceId,
+                nonEmptyNonce,
+                mockPublicKeyBase64,
+            )
+            Signature.getInstance("SHA256withECDSA").apply {
+                initSign(mockKeyPair.private)
+                update(msg)
+            }.sign().toByteString().base64()
+        }
+        return ApiResponse(
+            0,
+            "ok",
+            InstanceIdentityResponse(
+                instanceId = mockInstanceId,
+                relocationPublicKey = mockPublicKeyBase64,
+                challengeNonce = nonce,
+                challengeSignature = challengeSig,
+            ),
+        )
+    }
+
+    override suspend fun issueRelocationProof(req: RelocationProofRequest): ApiResponse<RelocationProofResponse> =
+        ApiResponse(1001, "未初始化或模拟环境不支持签发迁移证明")
 }

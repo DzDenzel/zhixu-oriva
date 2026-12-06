@@ -6,8 +6,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 
-data class ConnectionState(val config: ConnectionConfig?, val revision: Long = 0) {
+data class ConnectionState(
+    val config: ConnectionConfig?,
+    val revision: Long = 0,
+    val namespaceId: String? = null,
+    val boundInstanceId: String? = null,
+    val relocationPublicKey: String? = null,
+    val identityVerified: Boolean = false,
+) {
     val instanceId: String? get() = config?.instanceId
+    val effectiveScopeKey: String?
+        get() = namespaceId?.takeIf { identityVerified && it.isNotBlank() } ?: instanceId
 }
 
 data class ConnectionReachability(
@@ -28,7 +37,14 @@ object ConnectionStore {
     suspend fun restore(store: DataStore<Preferences>) {
         val prefs = store.data.first()
         val config = restoredConfig(prefs, ConnectionConfig.initial)
-        publish(config)
+        val trusted = if (config != null) TokenStore.restoredTrustedNamespace(prefs, config.apiBaseUrl) else null
+        publish(
+            config = config,
+            namespaceId = trusted?.namespaceId,
+            boundInstanceId = trusted?.trustedInstanceUuid,
+            relocationPublicKey = trusted?.trustedPublicKey,
+            identityVerified = trusted?.verified == true,
+        )
     }
 
     internal fun restoredConfig(prefs: Preferences, initial: ConnectionConfig?): ConnectionConfig? = when {
@@ -60,10 +76,32 @@ object ConnectionStore {
         mutableReachability.value = ConnectionReachability(apiBaseUrl, reachable, checkedAtMs)
     }
 
-    internal fun publish(config: ConnectionConfig?) {
+    internal fun publish(
+        config: ConnectionConfig?,
+        namespaceId: String? = null,
+        boundInstanceId: String? = null,
+        relocationPublicKey: String? = null,
+        identityVerified: Boolean = false,
+    ) {
         val previous = mutableState.value
-        if (config != previous.config) {
-            mutableState.value = ConnectionState(config, previous.revision + 1)
+        val effectiveNs = if (config != null) namespaceId?.takeIf { it.isNotBlank() } else null
+        val effectiveBoundId = if (config != null) boundInstanceId?.takeIf { it.isNotBlank() } else null
+        val effectiveKey = if (config != null) relocationPublicKey?.takeIf { it.isNotBlank() } else null
+        val effectiveVerified = config != null && identityVerified && effectiveNs != null && effectiveBoundId != null && effectiveKey != null
+        if (config != previous.config ||
+            effectiveNs != previous.namespaceId ||
+            effectiveBoundId != previous.boundInstanceId ||
+            effectiveKey != previous.relocationPublicKey ||
+            effectiveVerified != previous.identityVerified
+        ) {
+            mutableState.value = ConnectionState(
+                config = config,
+                revision = previous.revision + 1,
+                namespaceId = effectiveNs,
+                boundInstanceId = effectiveBoundId,
+                relocationPublicKey = effectiveKey,
+                identityVerified = effectiveVerified,
+            )
             if (config?.apiBaseUrl != previous.config?.apiBaseUrl) {
                 mutableReachability.value = ConnectionReachability(apiBaseUrl = config?.apiBaseUrl)
             }

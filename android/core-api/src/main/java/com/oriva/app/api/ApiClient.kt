@@ -31,6 +31,18 @@ object ApiClient {
     }
     private val json get() = wireJson
     @Volatile private var cached: Pair<ConnectionState, OrivaApi>? = null
+    private val activeClients = java.util.Collections.synchronizedSet(
+        java.util.Collections.newSetFromMap(java.util.WeakHashMap<OkHttpClient, Boolean>())
+    )
+
+    fun cancelAllRequests() {
+        val snapshot = synchronized(activeClients) { activeClients.toList() }
+        snapshot.forEach { client ->
+            runCatching { client.dispatcher.cancelAll() }
+            runCatching { client.connectionPool.evictAll() }
+        }
+        synchronized(this) { cached = null }
+    }
 
     private fun bound(config: ConnectionConfig, snapshot: ConnectionState): OrivaApi = synchronized(this) {
         cached?.takeIf { it.first == snapshot }?.second ?: createBound(config, snapshot).also { cached = snapshot to it }
@@ -73,6 +85,7 @@ object ApiClient {
             .addInterceptor(logging)
             .apply { transport.interceptors.forEach { addInterceptor(it) } }
             .build()
+        activeClients += client
 
         return Retrofit.Builder()
             .baseUrl(config.apiBaseUrl)
@@ -84,11 +97,19 @@ object ApiClient {
 }
 
 internal fun authorizedRequest(request: Request): Request {
-    if (TokenStore.state.value.ownershipMismatch && !publicAuthRequest(request)) {
+    val authState = TokenStore.state.value
+    if (authState.ownershipMismatch && !publicAuthRequest(request)) {
         throw java.io.IOException("本机数据属于原账号，网络写入已暂停，请登录原账号")
     }
+    if (authState.provisional && !provisionalPermittedRequest(request)) {
+        throw java.io.IOException("实例密码学身份校验尚未完成，已阻止同步或数据请求")
+    }
     val token = TokenStore.token
-    return if (token.isNullOrBlank()) request else request.newBuilder().header("Authorization", "Bearer $token").build()
+    return if (token.isNullOrBlank() || (authState.provisional && publicAuthRequest(request))) {
+        request
+    } else {
+        request.newBuilder().header("Authorization", "Bearer $token").build()
+    }
 }
 
 /** Observe the existing exchange; never retry or consume the response body. */
@@ -100,6 +121,14 @@ internal fun observeAuthResponse(request: Request, response: Response) {
         Json.parseToJsonElement(response.peekBody(65_536).string()).jsonObject["code"]?.jsonPrimitive?.intOrNull
     } catch (_: Exception) { null }
     TokenStore.observeResponse(requestToken, response.code, code)
+}
+
+private fun provisionalPermittedRequest(request: Request): Boolean {
+    if (publicAuthRequest(request)) return true
+    val path = request.url.encodedPath
+    return path.endsWith("/api/v1/instance/identity") ||
+        path.endsWith("/api/v1/auth/me") ||
+        path.endsWith("/api/v1/me")
 }
 
 private fun publicAuthRequest(request: Request): Boolean {

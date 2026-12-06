@@ -2,7 +2,6 @@ package com.oriva.app.migration
 
 import android.content.ContentProvider
 import android.content.ContentValues
-import android.content.pm.PackageManager
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
@@ -52,10 +51,11 @@ class LegacyBridgeContentProvider : ContentProvider() {
                 apiBaseUrl = conn?.apiBaseUrl,
                 pluginsCatalogUrl = conn?.pluginsCatalogUrl,
                 lanAllowed = conn?.lanAllowed ?: false,
-                token = auth.session.token,
-                userId = auth.session.userId,
-                deviceId = auth.session.deviceId,
-                guestUserId = auth.session.guestUserId,
+                // Never export reusable bearer tokens or account identifiers across IPC.
+                token = null,
+                userId = null,
+                deviceId = null,
+                guestUserId = null,
                 signedIn = auth.session.signedIn,
                 pendingRecordCount = store.pending().size,
                 planCount = store.plans().size,
@@ -70,20 +70,44 @@ class LegacyBridgeContentProvider : ContentProvider() {
 
     private fun verifyCallerSignature(ctx: android.content.Context) {
         val callingUid = Binder.getCallingUid()
-        if (callingUid == android.os.Process.myUid()) return
         val pm = ctx.packageManager
-        val callerPackages = pm.getPackagesForUid(callingUid).orEmpty()
-        val matched = callerPackages.any { pkg ->
-            @Suppress("DEPRECATION")
-            pm.checkSignatures(ctx.packageName, pkg) == PackageManager.SIGNATURE_MATCH
-        }
-        if (!matched) {
-            throw SecurityException("Caller UID $callingUid signature does not match ${ctx.packageName}")
-        }
+        val callerPackages = pm.getPackagesForUid(callingUid)
+        verifyBridgeCaller(
+            callingUid = callingUid,
+            myUid = android.os.Process.myUid(),
+            callingPackage = callingPackage,
+            callerPackages = callerPackages,
+            signatureMatches = { pkg ->
+                LegacyBridgeContract.signingLineageMatches(pm, ctx.packageName, pkg)
+            },
+        )
     }
 
     override fun getType(uri: Uri): String = "vnd.android.cursor.item/vnd.com.planlock.app.migration.bridge"
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
     override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+}
+
+/**
+ * Enforces non-null exact package identity (`com.oriva.app`), exclusive single-package UID ownership
+ * (rejecting shared-UID ambiguity and unattributed same-UID callers), and signing lineage match.
+ */
+internal fun verifyBridgeCaller(
+    callingUid: Int,
+    myUid: Int,
+    callingPackage: String?,
+    callerPackages: Array<out String>?,
+    signatureMatches: (String) -> Boolean,
+) {
+    if (callingPackage != LegacyBridgeContract.NEW_PACKAGE) {
+        throw SecurityException("Caller package $callingPackage is not authorized (uid=$callingUid, myUid=$myUid)")
+    }
+    val packages = callerPackages.orEmpty()
+    if (packages.size != 1 || packages[0] != LegacyBridgeContract.NEW_PACKAGE) {
+        throw SecurityException("Caller UID $callingUid does not exclusively own ${LegacyBridgeContract.NEW_PACKAGE}")
+    }
+    if (!signatureMatches(LegacyBridgeContract.NEW_PACKAGE)) {
+        throw SecurityException("Caller ${LegacyBridgeContract.NEW_PACKAGE} signature does not match bridge provider")
+    }
 }
