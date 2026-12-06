@@ -1,5 +1,5 @@
 import { render } from 'preact';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, createApiClient, type ApiClient } from '../src/api/client';
 import { InkDatePicker } from '../src/components/InkDatePicker';
 import { JournalPage } from '../src/pages/JournalPage';
@@ -22,6 +22,9 @@ describe('Lunar InkDatePicker and SchedulesPage coordinates, repeatRule normaliz
   let container: HTMLDivElement;
   beforeEach(() => {
     container = getContainer();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('preserves mobile locationLat and locationLon when editing a schedule on SchedulesPage', async () => {
@@ -604,6 +607,7 @@ describe('Lunar InkDatePicker and SchedulesPage coordinates, repeatRule normaliz
   ])('retries a 1409 conflict after changing $edit with the latest version and unedited times', async ({
     chooseSingle, retryStart, retryEnd,
   }) => {
+    vi.setSystemTime(new Date(2026, 10, 29, 12));
     const updateSchedule = vi.fn<ApiClient['updateSchedule']>()
       .mockRejectedValueOnce(new ApiError(1409, '版本冲突'))
       .mockResolvedValue(latestSchedule);
