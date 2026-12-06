@@ -243,7 +243,7 @@ internal class JournalLocalStore(
         val localIsDeleted = current == null || current.status == 0
         val needsRemoteDelete = localIsDeleted && when (remoteStatus) {
             0 -> false
-            null -> queued.item.status != 0
+            null -> queued.item.id == null || queued.item.status != 0
             else -> true
         }
         if (queued.localId != serverId) journalDao.delete(serverId)

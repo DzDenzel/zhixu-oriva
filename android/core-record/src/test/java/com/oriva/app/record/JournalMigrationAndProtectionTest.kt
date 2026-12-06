@@ -258,4 +258,52 @@ class JournalMigrationAndProtectionTest {
         harness.store.acknowledgeJournal(sent = followUp, serverId = 99L, version = 2L, remoteStatus = 0)
         assertTrue(harness.pending.none { it.type == "journal_upsert" })
     }
+
+    @Test
+    fun `acknowledging id-less tombstone with null remoteStatus enqueues one canonical delete then drains cleanly`() = runBlocking {
+        val scope = "ns:test\n42"
+        val harness = FakeJournalHarness(scope)
+        harness.journals += JournalSnapshotEntity(
+            id = -15L,
+            userId = 42L,
+            clientId = "j-cid-idless-tombstone",
+            entryDate = "2026-12-06",
+            content = "无ID墓碑确认测试",
+            status = 0,
+            version = 0L,
+            scope = scope,
+        )
+        val idlessTombstone = SyncJournalItem(
+            id = null,
+            baseVersion = null,
+            clientId = "j-cid-idless-tombstone",
+            entryDate = "2026-12-06",
+            content = "无ID墓碑确认测试",
+            status = 0,
+        )
+        val sent = PendingRecordEntity(
+            id = 4L,
+            type = "journal_upsert",
+            planId = null,
+            clientId = "journal-delete-4",
+            payload = Json.encodeToString(JournalPendingUpsert(-15L, null, idlessTombstone)),
+            scope = scope,
+        )
+        harness.pending += sent
+
+        // Status-omitting server returns remoteStatus = null for id-less tombstone -> MUST enqueue canonical delete (id=101, status=0)
+        harness.store.acknowledgeJournal(sent = sent, serverId = 101L, version = 1L, remoteStatus = null)
+
+        val canonicalFollowUp = harness.pending.filter { it.type == "journal_upsert" }.single()
+        val followUpPayload = Json.decodeFromString<JournalPendingUpsert>(canonicalFollowUp.payload!!)
+        assertEquals(101L, followUpPayload.localId)
+        assertEquals(1L, followUpPayload.baseVersion)
+        assertEquals(101L, followUpPayload.item.id)
+        assertEquals(1L, followUpPayload.item.baseVersion)
+        assertEquals(0, followUpPayload.item.status)
+
+        // When canonical delete (id=101, status=0) gets remoteStatus = null, outbox drains with no loop
+        harness.store.acknowledgeJournal(sent = canonicalFollowUp, serverId = 101L, version = 2L, remoteStatus = null)
+        assertTrue(harness.pending.none { it.type == "journal_upsert" })
+    }
 }
