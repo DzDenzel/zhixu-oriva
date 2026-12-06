@@ -100,6 +100,7 @@ class GuestMergeJournal(private val preferences: DataStore<Preferences>) {
             offer.guestId?.let { gid ->
                 if (isOpaqueNamespaceId(namespaceId)) {
                     prefs.remove(guestProofKey(namespaceId, gid))
+                    prefs.remove(proofKey("$namespaceId\n$gid"))
                 }
                 prefs.remove(legacyGuestProofByIdKey(gid))
             }

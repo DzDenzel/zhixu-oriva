@@ -313,8 +313,9 @@ class AppSyncSecurityTest {
             assertEquals("tok-A", retainedRelogin.guestToken)
             assertTrue(isAllowedGuestMergeOffer(retainedRelogin))
 
-            // Clearing offer & proofs removes ALL copies (accountScope offer, proofKey, guestProofKey)
-            mergeJournal.clearOfferAndProofs(retainedRelogin)
+            // Clearing offer & proofs removes ALL copies (accountScope offer, proofKey, guestProofKey),
+            // even if the offer's sourceScopes only contained local\nlocal
+            mergeJournal.clearOfferAndProofs(retainedRelogin.copy(sourceScopes = listOf("local\nlocal")))
             assertNull(mergeJournal.read("ns-1\n99"))
             assertNull(mergeJournal.proof("ns-1\n7"))
             assertNull(mergeJournal.guestProof("ns-1", 7L))

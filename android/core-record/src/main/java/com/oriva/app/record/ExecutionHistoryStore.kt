@@ -159,11 +159,15 @@ internal class ExecutionHistoryStore(
                 if ((row.pluginId to row.recordKey) !in destRecords) pluginRecordDao.upsertAll(listOf(row.copy(scope = destination)))
             }
             database.pluginRecordDao().deleteScope(source)
-            check(sourcePlans.none { row -> planDao.all().any { it.id == row.id } } &&
-                sourceSchedules.none { row -> scheduleDao.all().any { it.id == row.id } }) { "合并身份冲突，游客内容已保留" }
+            val destPlanIds = planDao.all().mapTo(mutableSetOf()) { it.id }
+            val destScheduleIds = scheduleDao.all().mapTo(mutableSetOf()) { it.id }
+            check(sourcePlans.none { it.id > 0 && it.id in destPlanIds } &&
+                sourceSchedules.none { it.id > 0 && it.id in destScheduleIds }) { "合并身份冲突，游客内容已保留" }
             val sql = database.openHelper.writableDatabase
             OrivaDatabase.remapCollidingNegativeIds(sql, source, destination)
             OrivaDatabase.updateSyncConflictScopes(sql, source, destination)
+            check(database.planSnapshotDao().all(source).none { it.id in destPlanIds } &&
+                database.scheduleSnapshotDao().all(source).none { it.id in destScheduleIds }) { "合并身份冲突，游客内容已保留" }
             reconcileGuestJournalsBeforeMove(source)
             moveGuestTables(sql, source, destination, owner)
             historyDao.all(source).forEach { historyDao.insert(it.copy(scope = destination)) }
