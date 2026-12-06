@@ -15,6 +15,7 @@ import com.oriva.app.record.BehaviorHistoryMigration
 import com.oriva.app.record.JournalMigration
 import com.oriva.app.record.OrivaDatabase
 import com.oriva.app.record.PlanTypeMigration
+import com.oriva.app.record.PluginSyncMigration
 import com.oriva.app.record.RecordStore
 import com.oriva.app.record.ScheduleLocationMigration
 import com.oriva.app.record.SyncConfirmation
@@ -72,6 +73,7 @@ class JournalMigrationInstrumentedTest {
                 BehaviorHistoryMigration,
                 ScheduleLocationMigration,
                 JournalMigration,
+                PluginSyncMigration,
             )
             .build()
         try {
