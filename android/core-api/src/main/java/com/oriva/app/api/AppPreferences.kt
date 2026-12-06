@@ -189,15 +189,41 @@ object TokenStore {
     suspend fun restore(store: DataStore<Preferences>): AuthValidity = lock.withLock {
         ConnectionStore.restore(store)
         val savedPreferences = store.data.first()
-        val p = if (savedPreferences[legacyOwnerCapturedKey] == true) savedPreferences
+        val initialPrefs = if (savedPreferences[legacyOwnerCapturedKey] == true) savedPreferences
             else store.edit { captureLegacyOwner(it) }
-        val pendingJournal = decodeJournal(p[pendingRelocationJournalKey])
-        val saved = AuthSession(p[tokenKey], p[userKey], p[deviceKey], p[guestKey], p[signedInKey] ?: false)
+        val pendingJournal = decodeJournal(initialPrefs[pendingRelocationJournalKey])
+        val saved = AuthSession(
+            initialPrefs[tokenKey],
+            initialPrefs[userKey],
+            initialPrefs[deviceKey],
+            initialPrefs[guestKey],
+            initialPrefs[signedInKey] ?: false,
+        )
         val connState = ConnectionStore.state.value
-        val activeRecord = if (connState.config != null) restoredTrustedNamespace(p, connState.config.apiBaseUrl) else null
+        val quarantined = pendingJournal != null
+        var activeRecord = if (connState.config != null) restoredTrustedNamespace(initialPrefs, connState.config.apiBaseUrl) else null
+        val p = if (saved.usable && !quarantined && connState.config != null && activeRecord == null) {
+            val freshId = newNamespaceId()
+            val namespaces = decodeNamespaces(initialPrefs[trustedNamespacesKey]).toMutableMap()
+            val created = TrustedNamespaceRecord(
+                namespaceId = freshId,
+                apiBaseUrl = connState.config.apiBaseUrl,
+                userId = saved.userId,
+                verified = false,
+            )
+            namespaces[freshId] = created
+            activeRecord = created
+            store.edit { prefs ->
+                prefs[provisionalKey] = true
+                prefs[activeNamespaceIdKey] = freshId
+                prefs[trustedNamespacesKey] = encodeNamespaces(namespaces)
+                saved.userId?.let { prefs[dataOwnerInstanceKey] = freshId }
+            }
+        } else {
+            initialPrefs
+        }
         synchronized(stateLock) {
             val previous = state.value
-            val quarantined = pendingJournal != null
             val restored = if (saved.usable && !quarantined) saved else AuthSession(guestUserId = saved.guestUserId)
             val validity = when {
                 quarantined -> AuthValidity.UNKNOWN
@@ -208,6 +234,15 @@ object TokenStore {
             }
             val verifiedPin = activeRecord?.verified == true
             val isProvisional = quarantined || (restored.usable && (p[provisionalKey] == true || !verifiedPin))
+            if (connState.config != null && activeRecord != null && connState.namespaceId != activeRecord.namespaceId) {
+                ConnectionStore.publish(
+                    config = connState.config,
+                    namespaceId = activeRecord.namespaceId,
+                    boundInstanceId = activeRecord.trustedInstanceUuid,
+                    relocationPublicKey = activeRecord.trustedPublicKey,
+                    identityVerified = verifiedPin,
+                )
+            }
             publishIdentity(
                 AuthState(
                     session = restored,
@@ -864,7 +899,8 @@ object TokenStore {
         writerFence.incrementAndGet()
         ApiClient.cancelAllRequests()
         val validatedConfig = ConnectionConfig.decode(journal.targetConfigJson)
-        recoverRoom(journal.sourceScope, journal.destinationScope, journal.boundInstanceId, journal.nonce)
+        val effectiveSourceScope = journal.sourceScope?.takeIf { src -> src.startsWith("${journal.namespaceId}\n") }
+        recoverRoom(effectiveSourceScope, journal.destinationScope, journal.boundInstanceId, journal.nonce)
         val namespaces = decodeNamespaces(p[trustedNamespacesKey]).toMutableMap()
         val persistedNonces = decodeNonces(p[consumedRelocationNoncesKey])
         finalizeRelocationLocked(store, journal, validatedConfig, namespaces, persistedNonces)

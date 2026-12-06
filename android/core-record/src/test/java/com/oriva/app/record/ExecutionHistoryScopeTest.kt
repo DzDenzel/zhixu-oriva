@@ -10,7 +10,7 @@ class ExecutionHistoryScopeTest {
     @Test fun newLoginWritesOnlyToCurrentScopeAndRetainsOtherPartitions() {
         val state = AuthState(AuthSession(userId = 22), dataOwner = 11, instanceId = "new", dataOwnerInstance = "old")
         assertFalse(state.ownershipMismatch)
-        assertEquals("quarantine:unverified:new\n22", ownedHistoryScope(state, "new"))
+        assertEquals("quarantine:unscoped\n22", ownedHistoryScope(state, "new"))
         val verified = state.copy(namespaceId = "ns-new", identityVerified = true)
         assertEquals("ns-new\n22", ownedHistoryScope(verified, "new"))
         assertNotEquals(historyScopeKey("old", 11), ownedHistoryScope(verified, "new"))

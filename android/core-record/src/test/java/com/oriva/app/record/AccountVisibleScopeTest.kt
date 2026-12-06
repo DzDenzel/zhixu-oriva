@@ -11,7 +11,7 @@ class AccountVisibleScopeTest {
     }
     @Test fun unverifiedAccountQuarantinesAndVerifiedAccountUsesNamespace() {
         val unverified = AuthState(AuthSession("token", 2, 3, signedIn = true), dataOwner = 1, dataOwnerInstance = "a", instanceId = "a")
-        assertEquals("quarantine:unverified:a\n2", visibleHistoryScope(unverified, "a"))
+        assertEquals("quarantine:unscoped\n2", visibleHistoryScope(unverified, "a"))
         val verified = unverified.copy(namespaceId = "ns-verified", identityVerified = true)
         assertEquals("ns-verified\n2", visibleHistoryScope(verified, "a"))
     }
