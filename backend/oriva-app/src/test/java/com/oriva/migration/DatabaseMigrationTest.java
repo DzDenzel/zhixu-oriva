@@ -137,7 +137,7 @@ class DatabaseMigrationTest {
             try (var app = start(schema)) {
                 assertThat(app.isActive()).isTrue();
                 assertBusinessStructure(schema);
-                assertThat(history(schema)).containsExactly("1|SQL|1", "2|SQL|1", "3|SQL|1", "4|SQL|1", "5|SQL|1", "6|SQL|1", "7|SQL|1", "8|SQL|1", "9|SQL|1", "10|SQL|1", "11|SQL|1");
+                assertThat(history(schema)).containsExactly("1|SQL|1", "2|SQL|1", "3|SQL|1", "4|SQL|1", "5|SQL|1", "6|SQL|1", "7|SQL|1", "8|SQL|1", "9|SQL|1", "10|SQL|1", "11|SQL|1", "12|SQL|1");
                 snapshot(schema, "empty");
             }
         }
@@ -160,7 +160,7 @@ class DatabaseMigrationTest {
             try (var app = start(schema, "--spring.flyway.baseline-on-migrate=true", "--spring.flyway.baseline-version=2")) {
                 assertThat(app.isActive()).isTrue();
                 assertBusinessStructure(schema);
-                assertThat(history(schema)).containsExactly("2|BASELINE|1", "3|SQL|1", "4|SQL|1", "5|SQL|1", "6|SQL|1", "7|SQL|1", "8|SQL|1", "9|SQL|1", "10|SQL|1", "11|SQL|1");
+                assertThat(history(schema)).containsExactly("2|BASELINE|1", "3|SQL|1", "4|SQL|1", "5|SQL|1", "6|SQL|1", "7|SQL|1", "8|SQL|1", "9|SQL|1", "10|SQL|1", "11|SQL|1", "12|SQL|1");
                 after = snapshot(schema, "existing");
                 assertCreationIdentityStructure(schema);
                 assertThat(schema.query("SELECT name,ended_occurrence_date,status_log FROM plans WHERE id=9001"))
@@ -169,7 +169,7 @@ class DatabaseMigrationTest {
             }
             try (var app = start(schema)) {
                 assertThat(app.isActive()).isTrue();
-                assertThat(history(schema)).containsExactly("2|BASELINE|1", "3|SQL|1", "4|SQL|1", "5|SQL|1", "6|SQL|1", "7|SQL|1", "8|SQL|1", "9|SQL|1", "10|SQL|1", "11|SQL|1");
+                assertThat(history(schema)).containsExactly("2|BASELINE|1", "3|SQL|1", "4|SQL|1", "5|SQL|1", "6|SQL|1", "7|SQL|1", "8|SQL|1", "9|SQL|1", "10|SQL|1", "11|SQL|1", "12|SQL|1");
                 assertThat(snapshot(schema, "restart")).isEqualTo(after);
                 assertThat(rowCounts(schema)).isEqualTo(dataBefore);
                 assertThat(schema.query("SELECT email FROM users WHERE id=9001")).containsExactly("f37-sentinel@example.invalid");
@@ -178,7 +178,7 @@ class DatabaseMigrationTest {
                 try (var app = start(fresh)) {
                     assertBusinessStructure(fresh);
                     assertThat(snapshot(fresh, "comparison-empty")).isEqualTo(after);
-                    evidence("structure-diff.txt", "fresh V11 == upgraded existing V2 == restart; difference: []\n");
+                    evidence("structure-diff.txt", "fresh V12 == upgraded existing V2 == restart; difference: []\n");
                 }
             }
         }
@@ -198,7 +198,7 @@ class DatabaseMigrationTest {
             }
             try (var app = start(schema)) {
                 assertThat(app.isActive()).isTrue();
-                assertThat(history(schema).getLast()).isEqualTo("11|SQL|1");
+                assertThat(history(schema)).endsWith("10|SQL|1", "11|SQL|1", "12|SQL|1");
                 assertThat(schema.query("SELECT record_key,payload_json,version_num,updated_at FROM plugin_records ORDER BY id"))
                         .containsExactly("removed|{}|12|2026-10-30 01:02:03", "active|[4,5,6]|8|2026-10-30 01:02:03");
                 assertThat(schema.query("SELECT config_json,version_num,updated_at FROM user_plugins"))
@@ -211,9 +211,9 @@ class DatabaseMigrationTest {
     void brokenMigrationStopsApplicationStartupWithFailedHistoryEntry() throws Exception {
         try (Schema schema = new Schema("broken")) {
             assertThatThrownBy(() -> start(schema, "--spring.flyway.locations=classpath:db/migration,classpath:db/f37-broken"))
-                    .hasStackTraceContaining("V12__intentional_syntax_error.sql")
+                    .hasStackTraceContaining("V13__intentional_syntax_error.sql")
                     .hasStackTraceContaining("SQL State");
-            assertThat(history(schema)).containsExactly("1|SQL|1", "2|SQL|1", "3|SQL|1", "4|SQL|1", "5|SQL|1", "6|SQL|1", "7|SQL|1", "8|SQL|1", "9|SQL|1", "10|SQL|1", "11|SQL|1", "12|SQL|0");
+            assertThat(history(schema)).containsExactly("1|SQL|1", "2|SQL|1", "3|SQL|1", "4|SQL|1", "5|SQL|1", "6|SQL|1", "7|SQL|1", "8|SQL|1", "9|SQL|1", "10|SQL|1", "11|SQL|1", "12|SQL|1", "13|SQL|0");
             assertBusinessStructure(schema);
             snapshot(schema, "broken");
         }
@@ -225,8 +225,8 @@ class DatabaseMigrationTest {
             try (var app = start(schema, "--spring.flyway.baseline-on-migrate=true", "--spring.flyway.baseline-version=2")) {
                 assertThat(app.isActive()).isTrue();
                 assertBusinessStructure(schema);
-                assertThat(history(schema)).containsExactly("1|SQL|1", "2|SQL|1", "3|SQL|1", "4|SQL|1", "5|SQL|1", "6|SQL|1", "7|SQL|1", "8|SQL|1", "9|SQL|1", "10|SQL|1", "11|SQL|1");
-                evidence("baseline-empty.txt", "Completely empty schema: V1 through V11 executed despite baseline override.\n");
+                assertThat(history(schema)).containsExactly("1|SQL|1", "2|SQL|1", "3|SQL|1", "4|SQL|1", "5|SQL|1", "6|SQL|1", "7|SQL|1", "8|SQL|1", "9|SQL|1", "10|SQL|1", "11|SQL|1", "12|SQL|1");
+                evidence("baseline-empty.txt", "Completely empty schema: V1 through V12 executed despite baseline override.\n");
             }
         }
     }
