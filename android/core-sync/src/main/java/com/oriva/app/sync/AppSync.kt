@@ -520,17 +520,9 @@ class AppSync private constructor(context: Context) {
         recoverPendingRelocationIfNeeded()
         val previous = TokenStore.state.value
         val guestId = auth.guestUserId ?: previous.session.guestUserId
-        val scopePrefix = connection.effectiveScopeKey
-        val sources = buildList {
-            add("local\nlocal")
-            if (!previous.session.signedIn) add(previous.dataScope)
-            if (guestId != null && scopePrefix != null) add("$scopePrefix\n$guestId")
-            if (guestId != null && connection.instanceId != null && connection.instanceId != scopePrefix) {
-                add("${connection.instanceId}\n$guestId")
-            }
-        }.distinct()
+        val sources = selectLoginGuestMergeSources(previous, connection)
         val count = records.guestContentCount(sources)
-        val sourceScope = guestId?.let { "${scopePrefix ?: connection.instanceId}\n$it" }
+        val sourceScope = if (sources.size > 1) sources.last() else null
         val proof = if (!previous.session.signedIn && previous.session.userId == guestId) previous.session.token else sourceScope?.let { mergeJournal.proof(it) }
         if (sourceScope != null && proof != null) mergeJournal.saveProof(sourceScope, proof)
 
@@ -851,6 +843,21 @@ class AppSync private constructor(context: Context) {
         }
     }
 }
+
+internal fun selectLoginGuestMergeSources(
+    previous: AuthState,
+    connection: ConnectionState,
+): List<String> = buildList {
+    add("local\nlocal")
+    if (!previous.session.signedIn &&
+        previous.identityVerified &&
+        !previous.provisional &&
+        !previous.namespaceId.isNullOrBlank() &&
+        previous.namespaceId == connection.namespaceId
+    ) {
+        add(previous.dataScope)
+    }
+}.distinct()
 
 internal suspend fun verifyExistingSessionOrClearProvisional(
     store: androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>,

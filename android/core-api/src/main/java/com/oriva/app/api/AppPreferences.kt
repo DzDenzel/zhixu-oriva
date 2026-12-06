@@ -206,7 +206,8 @@ object TokenStore {
                 previous.session.token == restored.token -> previous.validity
                 else -> AuthValidity.UNKNOWN
             }
-            val isProvisional = quarantined || (p[provisionalKey] == true && restored.usable)
+            val verifiedPin = activeRecord?.verified == true
+            val isProvisional = quarantined || (restored.usable && (p[provisionalKey] == true || !verifiedPin))
             publishIdentity(
                 AuthState(
                     session = restored,
@@ -218,7 +219,7 @@ object TokenStore {
                     hasSignedInBefore = p[everSignedInKey] ?: saved.signedIn,
                     namespaceId = activeRecord?.namespaceId,
                     boundInstanceId = activeRecord?.trustedInstanceUuid,
-                    identityVerified = activeRecord?.verified == true,
+                    identityVerified = verifiedPin,
                     provisional = isProvisional,
                 )
             )
@@ -548,15 +549,11 @@ object TokenStore {
             if (existingRecord != null && existingRecord.verified) {
                 if (existingRecord.trustedInstanceUuid == instanceUuid && existingRecord.trustedPublicKey == publicKey) {
                     val wasProvisional = p[provisionalKey] == true
-                    val activeUserId = p[userKey].takeUnless { p[signedOutKey] == true }
-                    val didMoveOutOfQuarantine = if (activeUserId != null) {
-                        migrateScope("quarantine:${existingRecord.namespaceId}\n$activeUserId", "${existingRecord.namespaceId}\n$activeUserId")
-                        migrateScope("quarantine:pending\n$activeUserId", "${existingRecord.namespaceId}\n$activeUserId")
-                        true
-                    } else {
-                        false
-                    }
-                    if (wasProvisional || didMoveOutOfQuarantine || !currentConn.identityVerified) {
+                    if (wasProvisional || !currentConn.identityVerified) {
+                        val activeUserId = p[userKey].takeUnless { p[signedOutKey] == true }
+                        if (activeUserId != null) {
+                            migrateScope("quarantine:${existingRecord.namespaceId}\n$activeUserId", "${existingRecord.namespaceId}\n$activeUserId")
+                        }
                         val updated = existingRecord.copy(userId = activeUserId ?: existingRecord.userId)
                         namespaces[existingRecord.namespaceId] = updated
                         val committed = store.edit { prefs ->
@@ -639,7 +636,6 @@ object TokenStore {
             val activeUrl = currentConn.config.apiBaseUrl
             if (activeUserId != null) {
                 migrateScope("quarantine:$targetNsId\n$activeUserId", "$targetNsId\n$activeUserId")
-                migrateScope("quarantine:pending\n$activeUserId", "$targetNsId\n$activeUserId")
             }
 
             val pinnedRecord = TrustedNamespaceRecord(
@@ -774,15 +770,13 @@ object TokenStore {
             val boundId = checkNotNull(pinnedId)
             val boundKey = checkNotNull(pinnedKey)
             val validatedConfig = nextConfig.validated()
-            val previousUrl = currentConn.config?.apiBaseUrl
             val activeUserId = p[userKey] ?: p[dataOwnerKey] ?: boundRecord.userId
-            val sourceScope = if (previousUrl != null && activeUserId != null) "$previousUrl\n$activeUserId" else null
             val destScope = if (activeUserId != null) "${boundRecord.namespaceId}\n$activeUserId" else null
 
             val journal = PendingRelocationJournal(
                 journalId = UUID.randomUUID().toString(),
                 namespaceId = boundRecord.namespaceId,
-                sourceScope = sourceScope,
+                sourceScope = null,
                 destinationScope = destScope,
                 targetConfigJson = validatedConfig.encode(),
                 boundInstanceId = boundId,
@@ -822,9 +816,9 @@ object TokenStore {
                 )
             }
 
-            // Phase 2: single BEGIN IMMEDIATE Room migration + nonce spend.
+            // Phase 2: single BEGIN IMMEDIATE Room nonce spend (pinned namespace scope is already URL-invariant).
             try {
-                migrateAndConsume(sourceScope, destScope, boundId, payload.nonce)
+                migrateAndConsume(null, destScope, boundId, payload.nonce)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (e: Exception) {

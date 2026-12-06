@@ -21,6 +21,9 @@ import org.junit.Test
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.security.KeyPairGenerator
+import java.security.spec.ECGenParameterSpec
+import java.util.Base64
 
 class SessionPersistenceTest {
     @Test fun identitySurvivesReopenAndFailedWritesDoNotPublish() = runBlocking {
@@ -48,10 +51,19 @@ class SessionPersistenceTest {
                 it[OrivaPreferenceKeys.basicToolsEnabled] = false
             }
             TokenStore.save(store, AuthSession("test-only-token", 42, 8, 7, true))
+            val kp = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+            val pubB64 = Base64.getEncoder().encodeToString(kp.public.encoded)
+            TokenStore.enrollInstanceIdentity(
+                store = store,
+                expectedConnection = ConnectionStore.state.value,
+                instanceUuid = "00000000-0000-4000-8000-000000000042",
+                publicKey = pubB64,
+            ) { _, _ -> }
             job.cancelAndJoin()
             job = SupervisorJob()
             store = open()
             TokenStore.restore(store)
+            assertFalse(TokenStore.state.value.provisional)
             assertTrue(TokenStore.signedIn)
             assertEquals(42L, TokenStore.userId)
             assertEquals(8L, TokenStore.deviceId)

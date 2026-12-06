@@ -28,7 +28,7 @@ data class AuthState(
     val dataScope get() = when {
         localDataUserId == null -> "local\nlocal"
         identityVerified && !provisional && !namespaceId.isNullOrBlank() -> "$namespaceId\n$localDataUserId"
-        else -> "quarantine:${namespaceId ?: "pending"}\n$localDataUserId"
+        else -> "quarantine:${namespaceId ?: "unverified:${instanceId ?: "local"}"}\n$localDataUserId"
     }
 }
 

@@ -514,4 +514,55 @@ class MigrateScopeConflictTest {
         assertEquals("src", state.plans.first { it.name == "Src Server Plan" }.scope)
         assertEquals("dst", state.plans.first { it.name == "Dst Server Plan" }.scope)
     }
+
+    @Test
+    fun planIdentityAliasPayloadIsRemappedWhenCollidingWithDestinationLivePlan() {
+        val state = FakeDbState().apply {
+            // Destination holds an active unsynced plan with id = -1
+            plans += PlanRow("dst", -1L, "Dest Unsynced Local Plan")
+
+            // Source holds acknowledged plan_identity mapping old local id -1 -> serverId 9001
+            pending += PendingRow(
+                scope = "src",
+                id = 50L,
+                type = "plan_identity",
+                planId = 9001L,
+                clientId = "plan-identity--1",
+                payload = "-1",
+            )
+            // Source also had a pending reference to that alias in a schedule_upsert
+            pending += PendingRow(
+                scope = "src",
+                id = 51L,
+                type = "schedule_upsert",
+                planId = null,
+                clientId = "sched-ref",
+                payload = Json.encodeToString(
+                    SchedulePendingUpsert(
+                        localId = -10L,
+                        baseVersion = null,
+                        request = ScheduleUpsertRequest(
+                            title = "Linked to migrated alias",
+                            startDate = "2026-12-06",
+                            endDate = "2026-12-06",
+                            linkedPlanId = -1L,
+                            clientId = "sched-ref",
+                        ),
+                    )
+                ),
+            )
+        }
+
+        val db = state.asSupportDb()
+        OrivaDatabase.migrateScopeOnDatabase(db, sourceScope = "src", destinationScope = "dst")
+
+        val aliasRow = state.pending.first { it.id == 50L }
+        assertEquals(9001L, aliasRow.planId)
+        val newNegId = aliasRow.payload!!.toLong()
+        assertTrue(newNegId < -10L)
+        assertEquals("plan-identity-$newNegId", aliasRow.clientId)
+
+        val schedRef = Json.decodeFromString<SchedulePendingUpsert>(state.pending.first { it.id == 51L }.payload!!)
+        assertEquals(newNegId, schedRef.request.linkedPlanId)
+    }
 }
