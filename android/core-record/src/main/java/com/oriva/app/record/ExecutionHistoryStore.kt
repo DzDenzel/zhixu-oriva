@@ -67,7 +67,11 @@ internal class ExecutionHistoryStore(
         behaviorHistoryDao.all(runner.dataScope()).map { Json.decodeFromString<RhythmBehavior>(it.payload) }
     }
 
-    suspend fun historyCursor() = historyDao.cursor(runner.dataScope()) ?: RecordHistoryCursor(runner.dataScope())
+    suspend fun historyCursor(): RecordHistoryCursor = sampleHistoryCursor(
+        scopedTransaction = { block -> runner.scopedTransaction { block() } },
+        dataScope = runner::dataScope,
+        loadCursor = historyDao::cursor,
+    )
 
     suspend fun mergeHistory(page: RecordHistoryPage) = runner.scopedTransaction {
         val scope = runner.dataScope()
@@ -519,6 +523,15 @@ internal class ExecutionHistoryStore(
     }
 
     companion object {
+        internal suspend fun sampleHistoryCursor(
+            scopedTransaction: suspend (suspend () -> com.oriva.app.record.entity.RecordHistoryCursor) -> com.oriva.app.record.entity.RecordHistoryCursor,
+            dataScope: () -> String,
+            loadCursor: suspend (String) -> com.oriva.app.record.entity.RecordHistoryCursor?,
+        ): com.oriva.app.record.entity.RecordHistoryCursor = scopedTransaction {
+            val scope = dataScope()
+            loadCursor(scope) ?: com.oriva.app.record.entity.RecordHistoryCursor(scope)
+        }
+
         private val METADATA_TYPES = setOf(
             "plan_identity", "schedule_identity", "journal_identity", "journal_attempted",
             "local_confirmation", "sync_conflict", "bulk_delete",

@@ -78,6 +78,8 @@ data class InstanceIdentityResponse(
     val relocationPublicKey: String? = null,
     val initialized: Boolean = false,
     val instanceLabel: String? = null,
+    val challengeNonce: String? = null,
+    val challengeSignature: String? = null,
 )
 
 @Serializable

@@ -125,6 +125,39 @@ class RelocationVerifier {
             return text.toByteArray(Charsets.UTF_8)
         }
 
+        fun canonicalIdentityChallengeMessage(
+            instanceId: String,
+            nonce: String,
+            publicKeyBase64: String,
+        ): ByteArray = "oriva-identity-challenge-v1\n$instanceId\n$nonce\n$publicKeyBase64".toByteArray(Charsets.UTF_8)
+
+        fun generateIdentityChallengeNonce(): String {
+            val bytes = ByteArray(24)
+            java.security.SecureRandom().nextBytes(bytes)
+            return okio.ByteString.of(*bytes).base64Url().trimEnd('=')
+        }
+
+        fun verifyIdentityChallenge(
+            expectedInstanceId: String,
+            expectedNonce: String,
+            expectedPublicKeyBase64: String,
+            challengeNonce: String?,
+            challengeSignatureBase64: String?,
+        ): Boolean {
+            if (expectedInstanceId.isBlank() || expectedNonce.isBlank() || expectedPublicKeyBase64.isBlank()) return false
+            if (challengeNonce != expectedNonce || challengeSignatureBase64.isNullOrBlank()) return false
+            return try {
+                val publicKey = decodeP256PublicKey(expectedPublicKeyBase64)
+                val sigBytes = decodeBase64(challengeSignatureBase64)
+                val sig = Signature.getInstance("SHA256withECDSA")
+                sig.initVerify(publicKey)
+                sig.update(canonicalIdentityChallengeMessage(expectedInstanceId, expectedNonce, expectedPublicKeyBase64))
+                sig.verify(sigBytes)
+            } catch (_: Exception) {
+                false
+            }
+        }
+
         fun canonicalOrigin(rawUrl: String): String {
             val trimmed = rawUrl.trim()
             require(trimmed.length in 1..2048 && trimmed.none { it.isWhitespace() || it.isISOControl() || it == '\\' })

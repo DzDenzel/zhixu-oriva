@@ -191,7 +191,9 @@ class RelocationVerifierTest {
 
         assertEquals(TokenStore.EnrollmentResult.ENROLLED, enrolled)
         assertTrue(migratedOnEnroll.contains("quarantine:$nsA\n42" to "$nsA\n42"))
-        assertTrue(migratedOnEnroll.contains("https://old.example.com/api/v1/\n42" to "$nsA\n42"))
+        assertTrue(migratedOnEnroll.contains("quarantine:pending\n42" to "$nsA\n42"))
+        // Finding #1 fix: never sweep legacy activeUrl scopes on first-time bind without proof!
+        assertFalse(migratedOnEnroll.any { it.first == "https://old.example.com/api/v1/\n42" })
         assertTrue(TokenStore.canSync)
         assertEquals("$nsA\n42", TokenStore.state.value.dataScope)
         assertEquals(instanceUuid, ConnectionStore.state.value.boundInstanceId)
@@ -293,5 +295,59 @@ class RelocationVerifierTest {
         assertTrue(replay.isFailure)
         assertFalse(TokenStore.hasSession)
         assertNull(ConnectionStore.state.value.boundInstanceId)
+
+        // Unverified restored session NEVER falls back to raw URL in dataScope!
+        val unverifiedState = AuthState(
+            session = AuthSession("tok-unverified", 77L, 1L, signedIn = true),
+            instanceId = "https://old.example.com/api/v1/",
+            namespaceId = "ns-123",
+            identityVerified = false,
+            provisional = false,
+        )
+        assertEquals("quarantine:ns-123\n77", unverifiedState.dataScope)
+
+        // Relocation Phase 2 Room failure clears BOTH on-disk AND in-memory TokenStore.token + increments writerFence!
+        TokenStore.changeConnection(store, configA)
+        val epochBeforeSave = TokenStore.currentFenceEpoch()
+        TokenStore.save(store, AuthSession("tok-room-fail", 42L, 11L, signedIn = true), provisional = true)
+        TokenStore.enrollInstanceIdentity(store, ConnectionStore.state.value, instanceUuid, pubB64) { _, _ -> }
+        // Stale fence epoch must be rejected
+        assertTrue(runCatching {
+            TokenStore.save(store, AuthSession("tok-stale", 42L, 12L, signedIn = true), expectedFenceEpoch = epochBeforeSave - 1L)
+        }.isFailure)
+
+        val failProof = signProof(pair, instanceUuid, "https://new.example.com", nonce = "reloc-fail-room-1")
+        val roomFailure = TokenStore.relocateConnection(
+            store = store,
+            nextConfig = configC,
+            proofDoc = failProof,
+            verifier = verifier,
+            nowMs = nowMs,
+        ) { _, _, _, _ -> throw IllegalStateException("Room constraint abort") }
+        assertTrue(roomFailure.isFailure)
+        assertNull(TokenStore.token)
+        assertFalse(TokenStore.hasSession)
+        assertTrue(TokenStore.state.value.signedOut)
+        assertFalse(TokenStore.state.value.provisional)
+    }
+
+    @Test
+    fun verifyIdentityChallengeEnforcesLiveNonceAndP256PrivateKeyPossession() {
+        val pair = generateEcKeyPair("secp256r1")
+        val otherPair = generateEcKeyPair("secp256r1")
+        val pubB64 = Base64.getEncoder().encodeToString(pair.public.encoded)
+        val otherPubB64 = Base64.getEncoder().encodeToString(otherPair.public.encoded)
+        val instanceUuid = "2c6f9664-1c46-4b9f-9710-cac1de5e389d"
+        val nonce = RelocationVerifier.generateIdentityChallengeNonce()
+        val msg = RelocationVerifier.canonicalIdentityChallengeMessage(instanceUuid, nonce, pubB64)
+        val sigB64 = Signature.getInstance("SHA256withECDSA").apply {
+            initSign(pair.private)
+            update(msg)
+        }.sign().let { Base64.getEncoder().encodeToString(it) }
+
+        assertTrue(RelocationVerifier.verifyIdentityChallenge(instanceUuid, nonce, pubB64, nonce, sigB64))
+        assertFalse(RelocationVerifier.verifyIdentityChallenge(instanceUuid, nonce, pubB64, "wrong-nonce", sigB64))
+        assertFalse(RelocationVerifier.verifyIdentityChallenge(instanceUuid, nonce, otherPubB64, nonce, sigB64))
+        assertFalse(RelocationVerifier.verifyIdentityChallenge("other-uuid", nonce, pubB64, nonce, sigB64))
     }
 }

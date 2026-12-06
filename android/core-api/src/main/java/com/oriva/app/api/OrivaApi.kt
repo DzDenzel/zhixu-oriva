@@ -181,7 +181,7 @@ interface OrivaApi {
     suspend fun cachePlugin(@Body req: PluginCacheSyncRequest): ApiResponse<PluginCacheSyncResponse>
 
     @GET("instance/identity")
-    suspend fun instanceIdentity(): ApiResponse<InstanceIdentityResponse>
+    suspend fun instanceIdentity(@Query("nonce") nonce: String? = null): ApiResponse<InstanceIdentityResponse>
 
     @POST("instance/relocation-proof")
     suspend fun issueRelocationProof(@Body req: RelocationProofRequest): ApiResponse<RelocationProofResponse>

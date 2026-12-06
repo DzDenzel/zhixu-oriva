@@ -10,6 +10,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -32,7 +33,9 @@ public class InstanceIdentityController {
             String instanceId,
             String relocationPublicKey,
             boolean initialized,
-            String instanceLabel
+            String instanceLabel,
+            String challengeNonce,
+            String challengeSignature
     ) {}
 
     public record RelocationProofRequest(String targetOrigin) {}
@@ -43,13 +46,17 @@ public class InstanceIdentityController {
     ) {}
 
     @GetMapping("/identity")
-    public ResponseEntity<ApiResponse<InstanceIdentityView>> identity() {
-        var identity = identityService.ensureIdentity();
+    public ResponseEntity<ApiResponse<InstanceIdentityView>> identity(
+            @RequestParam(value = "nonce", required = false) String nonce) {
+        var result = identityService.ensureIdentityWithChallenge(nonce);
+        var identity = result.identity();
         var view = new InstanceIdentityView(
                 identity.instanceId(),
                 identity.relocationPublicKey(),
                 identity.initialized(),
-                identity.instanceLabel()
+                identity.instanceLabel(),
+                result.challengeNonce(),
+                result.challengeSignature()
         );
         return ResponseEntity.ok()
                 .contentType(MediaType.APPLICATION_JSON)

@@ -171,20 +171,50 @@ abstract class OrivaDatabase : RoomDatabase() {
             }
         }
 
+        private class ScopeNegativeIds(
+            val plans: MutableSet<Long> = mutableSetOf(),
+            val strategies: MutableSet<Long> = mutableSetOf(),
+            val schedules: MutableSet<Long> = mutableSetOf(),
+            val journals: MutableSet<Long> = mutableSetOf(),
+        ) {
+            fun minOrZero(): Long {
+                val all = listOfNotNull(
+                    plans.minOrNull(),
+                    strategies.minOrNull(),
+                    schedules.minOrNull(),
+                    journals.minOrNull(),
+                )
+                return all.minOrNull()?.coerceAtMost(0L) ?: 0L
+            }
+        }
+
         private fun remapCollidingNegativeIds(
             db: SupportSQLiteDatabase,
             sourceScope: String,
             destinationScope: String,
         ) {
-            var nextNegId = minNegativeIdAcrossDatabase(db) - 1L
+            val srcNeg = collectScopeNegativeIds(db, sourceScope)
+            val dstNeg = collectScopeNegativeIds(db, destinationScope)
+
+            val collidingPlans = srcNeg.plans.intersect(dstNeg.plans)
+            val collidingStrategies = srcNeg.strategies.intersect(dstNeg.strategies)
+            val collidingSchedules = srcNeg.schedules.intersect(dstNeg.schedules)
+            val collidingJournals = srcNeg.journals.intersect(dstNeg.journals)
+
+            if (collidingPlans.isEmpty() && collidingStrategies.isEmpty() && collidingSchedules.isEmpty() && collidingJournals.isEmpty()) return
+
+            var nextNegId = minOf(
+                minNegativeIdAcrossDatabase(db),
+                srcNeg.minOrZero(),
+                dstNeg.minOrZero(),
+                0L,
+            ) - 1L
             fun alloc(): Long = nextNegId--
 
-            val planMap = collidingNegativeIds(db, "plan_snapshot", sourceScope, destinationScope).associateWith { alloc() }
-            val strategyMap = collidingNegativeIds(db, "strategy_snapshot", sourceScope, destinationScope).associateWith { alloc() }
-            val scheduleMap = collidingNegativeIds(db, "schedule_snapshot", sourceScope, destinationScope).associateWith { alloc() }
-            val journalMap = collidingNegativeIds(db, "journal_snapshot", sourceScope, destinationScope).associateWith { alloc() }
-
-            if (planMap.isEmpty() && strategyMap.isEmpty() && scheduleMap.isEmpty() && journalMap.isEmpty()) return
+            val planMap = collidingPlans.sorted().associateWith { alloc() }
+            val strategyMap = collidingStrategies.sorted().associateWith { alloc() }
+            val scheduleMap = collidingSchedules.sorted().associateWith { alloc() }
+            val journalMap = collidingJournals.sorted().associateWith { alloc() }
 
             planMap.forEach { (oldId, newId) ->
                 db.execSQL("UPDATE plan_snapshot SET id = ? WHERE scope = ? AND id = ?", arrayOf(newId, sourceScope, oldId))
@@ -225,7 +255,7 @@ abstract class OrivaDatabase : RoomDatabase() {
             }
 
             db.query(
-                "SELECT id, type, planId, clientId, payload FROM pending_record WHERE scope = ?",
+                "SELECT id, type, planId, clientId, payload, localSnapshot FROM pending_record WHERE scope = ?",
                 arrayOf(sourceScope),
             ).use { cursor ->
                 while (cursor.moveToNext()) {
@@ -234,17 +264,19 @@ abstract class OrivaDatabase : RoomDatabase() {
                     val planId = if (cursor.isNull(2)) null else cursor.getLong(2)
                     val clientId = cursor.getString(3)
                     val payload = if (cursor.isNull(4)) null else cursor.getString(4)
+                    val localSnapshot = if (cursor.isNull(5)) null else cursor.getString(5)
 
                     var nextPlanId = planId
                     var nextClientId = clientId
                     var nextPayload = payload
+                    var nextLocalSnapshot = localSnapshot
 
                     when (type) {
                         "plan_upsert" -> {
                             planId?.let { planMap[it] }?.let { nextPlanId = it }
                             payload?.let {
                                 val parsed = Json.decodeFromString<SyncPlanItem>(it)
-                                val remapped = planMap[parsed.id]
+                                val remapped = parsed.id?.let { id -> planMap[id] }
                                 if (remapped != null) nextPayload = Json.encodeToString(parsed.copy(id = remapped))
                             }
                         }
@@ -256,7 +288,11 @@ abstract class OrivaDatabase : RoomDatabase() {
                                 if (remapped != null) nextPayload = Json.encodeToString(parsed.copy(planId = remapped))
                             }
                         }
-                        "plan_delete", SnapshotProtection.LOCAL_PLAN_CHANGE, "execution", "violation", "unlock", "plan_restoration", "plan_identity" -> {
+                        "plan_delete" -> {
+                            planId?.let { planMap[it] }?.let { nextPlanId = it }
+                            payload?.toLongOrNull()?.let { planMap[it] }?.let { nextPayload = it.toString() }
+                        }
+                        SnapshotProtection.LOCAL_PLAN_CHANGE, "execution", "violation", "unlock", "plan_restoration", "plan_identity" -> {
                             planId?.let { planMap[it] }?.let { nextPlanId = it }
                         }
                         "schedule_restoration", "schedule_identity" -> {
@@ -283,6 +319,7 @@ abstract class OrivaDatabase : RoomDatabase() {
                                 nextPayload = Json.encodeToString(parsed.copy(localId = newLocal))
                             }
                         }
+                        "journal_delete" -> payload?.toLongOrNull()?.let { journalMap[it] }?.let { nextPayload = it.toString() }
                         "local_confirmation" -> payload?.let {
                             val kind = Json.decodeFromString<LocalConfirmation>(it).kind
                             val mappedId = when (kind) {
@@ -332,10 +369,33 @@ abstract class OrivaDatabase : RoomDatabase() {
                         }
                     }
 
-                    if (nextPlanId != planId || nextClientId != clientId || nextPayload != payload) {
+                    if (!localSnapshot.isNullOrBlank()) {
+                        runCatching { Json.decodeFromString<DeletedSnapshot>(localSnapshot) }.getOrNull()?.let { snap ->
+                            val updatedSnap = snap.copy(
+                                plan = snap.plan?.let { p -> planMap[p.id]?.let { nid -> p.copy(id = nid) } ?: p },
+                                strategy = snap.strategy?.let { st ->
+                                    st.copy(
+                                        id = strategyMap[st.id] ?: st.id,
+                                        planId = planMap[st.planId] ?: st.planId,
+                                    )
+                                },
+                                schedule = snap.schedule?.let { sc ->
+                                    sc.copy(
+                                        id = scheduleMap[sc.id] ?: sc.id,
+                                        linkedPlanId = sc.linkedPlanId?.let { lp -> planMap[lp] ?: lp },
+                                    )
+                                },
+                            )
+                            if (updatedSnap != snap) {
+                                nextLocalSnapshot = Json.encodeToString(updatedSnap)
+                            }
+                        }
+                    }
+
+                    if (nextPlanId != planId || nextClientId != clientId || nextPayload != payload || nextLocalSnapshot != localSnapshot) {
                         db.execSQL(
-                            "UPDATE pending_record SET planId = ?, clientId = ?, payload = ? WHERE id = ?",
-                            arrayOf(nextPlanId, nextClientId, nextPayload, rowId),
+                            "UPDATE pending_record SET planId = ?, clientId = ?, payload = ?, localSnapshot = ? WHERE id = ?",
+                            arrayOf(nextPlanId, nextClientId, nextPayload, nextLocalSnapshot, rowId),
                         )
                     }
                 }
@@ -364,22 +424,155 @@ abstract class OrivaDatabase : RoomDatabase() {
             }
         }
 
-        private fun collidingNegativeIds(
+        private fun collectScopeNegativeIds(
             db: SupportSQLiteDatabase,
-            table: String,
-            sourceScope: String,
-            destinationScope: String,
-        ): List<Long> = buildList {
-            db.query(
-                "SELECT s.id FROM $table s INNER JOIN $table d ON d.id = s.id WHERE s.scope = ? AND d.scope = ? AND s.id < 0",
-                arrayOf(sourceScope, destinationScope),
-            ).use { cursor ->
-                while (cursor.moveToNext()) add(cursor.getLong(0))
+            scope: String,
+        ): ScopeNegativeIds {
+            val out = ScopeNegativeIds()
+            db.query("SELECT id FROM plan_snapshot WHERE scope = ? AND id < 0", arrayOf(scope)).use { c ->
+                while (c.moveToNext()) out.plans += c.getLong(0)
+            }
+            db.query("SELECT id, planId FROM strategy_snapshot WHERE scope = ? AND (id < 0 OR planId < 0)", arrayOf(scope)).use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getLong(0)
+                    val planId = c.getLong(1)
+                    if (id < 0) out.strategies += id
+                    if (planId < 0) out.plans += planId
+                }
+            }
+            db.query("SELECT id, linkedPlanId FROM schedule_snapshot WHERE scope = ? AND (id < 0 OR linkedPlanId < 0)", arrayOf(scope)).use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getLong(0)
+                    if (id < 0) out.schedules += id
+                    if (!c.isNull(1)) {
+                        val linked = c.getLong(1)
+                        if (linked < 0) out.plans += linked
+                    }
+                }
+            }
+            db.query("SELECT id FROM journal_snapshot WHERE scope = ? AND id < 0", arrayOf(scope)).use { c ->
+                while (c.moveToNext()) out.journals += c.getLong(0)
+            }
+            db.query("SELECT planId FROM behavior_aggregate WHERE scope = ? AND planId < 0", arrayOf(scope)).use { c ->
+                while (c.moveToNext()) out.plans += c.getLong(0)
+            }
+            db.query("SELECT planId FROM execution_history WHERE scope = ? AND planId < 0", arrayOf(scope)).use { c ->
+                while (c.moveToNext()) out.plans += c.getLong(0)
+            }
+            db.query("SELECT planId FROM behavior_history WHERE scope = ? AND planId < 0", arrayOf(scope)).use { c ->
+                while (c.moveToNext()) out.plans += c.getLong(0)
+            }
+            collectPendingNegativeIds(db, scope, out)
+            return out
+        }
+
+        private fun collectPendingNegativeIds(
+            db: SupportSQLiteDatabase,
+            scope: String?,
+            out: ScopeNegativeIds,
+        ) {
+            val cursor = if (scope != null) {
+                db.query("SELECT type, planId, payload, localSnapshot FROM pending_record WHERE scope = ?", arrayOf(scope))
+            } else {
+                db.query("SELECT type, planId, payload, localSnapshot FROM pending_record")
+            }
+            cursor.use { c ->
+                while (c.moveToNext()) {
+                    val type = c.getString(0)
+                    val planId = if (c.isNull(1)) null else c.getLong(1)
+                    val payload = if (c.isNull(2)) null else c.getString(2)
+                    val localSnapshot = if (c.isNull(3)) null else c.getString(3)
+
+                    when (type) {
+                        "plan_upsert" -> {
+                            planId?.takeIf { it < 0 }?.let { out.plans += it }
+                            payload?.let {
+                                runCatching { Json.decodeFromString<SyncPlanItem>(it) }.getOrNull()?.id?.takeIf { id -> id < 0 }?.let { out.plans += it }
+                            }
+                        }
+                        "strategy_upsert" -> {
+                            planId?.takeIf { it < 0 }?.let { out.plans += it }
+                            payload?.let {
+                                runCatching { Json.decodeFromString<SyncStrategyItem>(it) }.getOrNull()?.planId?.takeIf { id -> id < 0 }?.let { out.plans += it }
+                            }
+                        }
+                        "plan_delete" -> {
+                            planId?.takeIf { it < 0 }?.let { out.plans += it }
+                            payload?.toLongOrNull()?.takeIf { it < 0 }?.let { out.plans += it }
+                        }
+                        SnapshotProtection.LOCAL_PLAN_CHANGE, "execution", "violation", "unlock", "plan_restoration", "plan_identity" -> {
+                            planId?.takeIf { it < 0 }?.let { out.plans += it }
+                        }
+                        "schedule_restoration", "schedule_identity" -> {
+                            planId?.takeIf { it < 0 }?.let { out.schedules += it }
+                        }
+                        "journal_identity" -> {
+                            planId?.takeIf { it < 0 }?.let { out.journals += it }
+                        }
+                        "schedule_upsert" -> payload?.let {
+                            runCatching { Json.decodeFromString<SchedulePendingUpsert>(it) }.getOrNull()?.let { parsed ->
+                                if (parsed.localId < 0) out.schedules += parsed.localId
+                                parsed.request.linkedPlanId?.takeIf { lp -> lp < 0 }?.let { out.plans += it }
+                            }
+                        }
+                        "schedule_delete" -> payload?.toLongOrNull()?.takeIf { it < 0 }?.let { out.schedules += it }
+                        "journal_upsert" -> payload?.let {
+                            runCatching { Json.decodeFromString<JournalPendingUpsert>(it) }.getOrNull()?.localId?.takeIf { it < 0 }?.let { out.journals += it }
+                        }
+                        "journal_delete" -> payload?.toLongOrNull()?.takeIf { it < 0 }?.let { out.journals += it }
+                        "local_confirmation" -> payload?.let {
+                            val kind = runCatching { Json.decodeFromString<LocalConfirmation>(it).kind }.getOrNull()
+                            val negId = planId?.takeIf { v -> v < 0 }
+                            if (negId != null) {
+                                when (kind) {
+                                    "plan", "strategy" -> out.plans += negId
+                                    "schedule" -> out.schedules += negId
+                                    "journal" -> out.journals += negId
+                                }
+                            }
+                        }
+                        "sync_conflict" -> payload?.let {
+                            runCatching { Json.decodeFromString<SyncConfirmation>(it) }.getOrNull()?.let { conf ->
+                                if (conf.id < 0) {
+                                    when (conf.kind) {
+                                        "plan", "strategy" -> out.plans += conf.id
+                                        "schedule" -> out.schedules += conf.id
+                                        "journal" -> out.journals += conf.id
+                                    }
+                                }
+                                conf.localPlan?.id?.takeIf { id -> id < 0 }?.let { out.plans += it }
+                                conf.localStrategy?.let { st ->
+                                    if (st.id < 0) out.strategies += st.id
+                                    if (st.planId < 0) out.plans += st.planId
+                                }
+                                conf.localSchedule?.let { sc ->
+                                    if (sc.id < 0) out.schedules += sc.id
+                                    sc.linkedPlanId?.takeIf { lp -> lp < 0 }?.let { out.plans += it }
+                                }
+                                conf.localJournal?.id?.takeIf { id -> id < 0 }?.let { out.journals += it }
+                            }
+                        }
+                    }
+
+                    if (!localSnapshot.isNullOrBlank()) {
+                        runCatching { Json.decodeFromString<DeletedSnapshot>(localSnapshot) }.getOrNull()?.let { snap ->
+                            snap.plan?.id?.takeIf { it < 0 }?.let { out.plans += it }
+                            snap.strategy?.let { st ->
+                                if (st.id < 0) out.strategies += st.id
+                                if (st.planId < 0) out.plans += st.planId
+                            }
+                            snap.schedule?.let { sc ->
+                                if (sc.id < 0) out.schedules += sc.id
+                                sc.linkedPlanId?.takeIf { lp -> lp < 0 }?.let { out.plans += it }
+                            }
+                        }
+                    }
+                }
             }
         }
 
         private fun minNegativeIdAcrossDatabase(db: SupportSQLiteDatabase): Long {
-            db.query(
+            val sqlMin = db.query(
                 """
                 SELECT MIN(v) FROM (
                     SELECT id AS v FROM plan_snapshot WHERE id < 0
@@ -390,9 +583,11 @@ abstract class OrivaDatabase : RoomDatabase() {
                 )
                 """.trimIndent()
             ).use { cursor ->
-                if (!cursor.moveToFirst() || cursor.isNull(0)) return 0L
-                return cursor.getLong(0).coerceAtMost(0L)
+                if (!cursor.moveToFirst() || cursor.isNull(0)) 0L else cursor.getLong(0).coerceAtMost(0L)
             }
+            val pendingNeg = ScopeNegativeIds()
+            collectPendingNegativeIds(db, scope = null, out = pendingNeg)
+            return minOf(sqlMin, pendingNeg.minOrZero(), 0L)
         }
 
         private val SCOPED_TABLES = listOf(

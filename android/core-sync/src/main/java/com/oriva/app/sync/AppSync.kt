@@ -500,13 +500,11 @@ class AppSync private constructor(context: Context) {
 
     private suspend fun verifyAndEnrollInstanceIdentityStrict(
         expectedConnection: ConnectionState = ConnectionStore.state.value,
-        meData: MeResponse? = null,
     ) {
         verifyAndEnrollInstanceIdentity(
             store = app.orivaPreferences,
             expectedConnection = expectedConnection,
-            meData = meData,
-            fetchIdentity = { withTimeout(5_000) { api.instanceIdentity() } },
+            fetchIdentity = { nonce -> withTimeout(5_000) { api.instanceIdentity(nonce) } },
             migrateScope = { sourceScope, destinationScope ->
                 records.migrateScopeAtomically(sourceScope = sourceScope, destinationScope = destinationScope)
             },
@@ -514,7 +512,11 @@ class AppSync private constructor(context: Context) {
         )
     }
 
-    suspend fun commitLogin(auth: AuthResponse, connection: ConnectionState): Long? = withSessionChange {
+    suspend fun commitLogin(
+        auth: AuthResponse,
+        connection: ConnectionState,
+        expectedFenceEpoch: Long = TokenStore.currentFenceEpoch(),
+    ): Long? = withSessionChange {
         recoverPendingRelocationIfNeeded()
         val previous = TokenStore.state.value
         val guestId = auth.guestUserId ?: previous.session.guestUserId
@@ -532,13 +534,14 @@ class AppSync private constructor(context: Context) {
         val proof = if (!previous.session.signedIn && previous.session.userId == guestId) previous.session.token else sourceScope?.let { mergeJournal.proof(it) }
         if (sourceScope != null && proof != null) mergeJournal.saveProof(sourceScope, proof)
 
-        // Commit session in quarantine first (provisional = true) and fail closed unless backend
-        // cryptographic identity verification completes without mismatch or transport failure.
+        // Commit session in quarantine first (provisional = true) guarded by expectedFenceEpoch, and
+        // fail closed unless backend ECDSA challenge-response verification succeeds.
         TokenStore.save(
             store = app.orivaPreferences,
             value = AuthSession(auth.token, auth.userId, auth.deviceId, guestId, true),
             expectedConnection = connection,
             provisional = true,
+            expectedFenceEpoch = expectedFenceEpoch,
         )
         try {
             verifyAndEnrollInstanceIdentityStrict(ConnectionStore.state.value)
@@ -629,14 +632,18 @@ class AppSync private constructor(context: Context) {
             if (!TokenStore.hasSession) {
                 requireAutomaticRegistration(TokenStore.canRegisterDevice, TokenStore.state.value)
                 val uid = Settings.Secure.getString(app.contentResolver, Settings.Secure.ANDROID_ID) ?: "android-dev"
-                val auth = registrationGate.register(ConnectionStore.state.value) {
+                val capturedFenceEpoch = TokenStore.currentFenceEpoch()
+                val registerConnection = ConnectionStore.state.value
+                val auth = registrationGate.register(registerConnection) {
                     api.deviceRegister(DeviceRegisterRequest(uid, currentAndroidDeviceName(), "android"))
                 }
                 localIdentityLock.withLock {
                     TokenStore.save(
                         store = app.orivaPreferences,
                         value = AuthSession(auth.token, auth.userId, auth.deviceId, auth.userId),
+                        expectedConnection = registerConnection,
                         provisional = true,
+                        expectedFenceEpoch = capturedFenceEpoch,
                     )
                     try {
                         verifyAndEnrollInstanceIdentityStrict(ConnectionStore.state.value)
@@ -649,7 +656,10 @@ class AppSync private constructor(context: Context) {
                     records.acceptGuestData(listOf("local\nlocal"))
                 }
             } else {
-                verifyAndEnrollInstanceIdentityStrict(ConnectionStore.state.value)
+                verifyExistingSessionOrClearProvisional(
+                    store = app.orivaPreferences,
+                    verify = { verifyAndEnrollInstanceIdentityStrict(ConnectionStore.state.value) },
+                )
             }
             check(TokenStore.canSync) { "本机数据属于原账号，自动同步已暂停，请登录原账号" }
             check(TokenStore.state.value.validity != AuthValidity.REJECTED) { "登录已过期，请重新登录" }
@@ -769,7 +779,7 @@ class AppSync private constructor(context: Context) {
         try {
             val me = withTimeout(5_000) { api.me() }
             if (me.code == 0 && me.data != null) {
-                verifyAndEnrollInstanceIdentityStrict(ConnectionStore.state.value, me.data)
+                verifyAndEnrollInstanceIdentityStrict(ConnectionStore.state.value)
                 overview = overview.copy(
                     accountLabel = me.data?.accountMasked ?: overview.accountLabel,
                     instanceLabel = me.data?.instanceLabel ?: overview.instanceLabel,
@@ -842,36 +852,67 @@ class AppSync private constructor(context: Context) {
     }
 }
 
+internal suspend fun verifyExistingSessionOrClearProvisional(
+    store: androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>,
+    verify: suspend () -> Unit,
+) {
+    val restoredWasProvisional = TokenStore.state.value.provisional
+    try {
+        verify()
+    } catch (t: Throwable) {
+        if (restoredWasProvisional) {
+            withContext(NonCancellable) {
+                TokenStore.clearProvisionalSession(store)
+            }
+        }
+        throw t
+    }
+}
+
 internal suspend fun verifyAndEnrollInstanceIdentity(
     store: androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>,
     expectedConnection: ConnectionState,
-    meData: MeResponse? = null,
-    fetchIdentity: suspend () -> ApiResponse<InstanceIdentityResponse>,
+    fetchIdentity: suspend (nonce: String) -> ApiResponse<InstanceIdentityResponse>,
     migrateScope: suspend (String, String) -> Unit,
     onMismatchCleared: () -> Unit = {},
 ) {
     if (expectedConnection.config == null || !TokenStore.hasSession) return
-    val fromMe = meData?.let { profile ->
-        val id = profile.instanceId?.takeIf { it.isNotBlank() }
-        val key = profile.relocationPublicKey?.takeIf { it.isNotBlank() }
-        if (id != null && key != null) id to key else null
+    val challengeNonce = RelocationVerifier.generateIdentityChallengeNonce()
+    val resp = fetchIdentity(challengeNonce)
+    if (resp.code != 0) {
+        throw SecurityException("获取实例身份失败 (code=${resp.code})")
     }
-    val (instanceUuid, publicKey) = if (fromMe != null) {
-        fromMe
-    } else {
-        val resp = fetchIdentity()
-        if (resp.code != 0) {
-            throw SecurityException("获取实例身份失败 (code=${resp.code})")
-        }
-        val data = resp.data ?: throw SecurityException("实例身份响应为空")
-        val id = data.instanceId?.takeIf { it.isNotBlank() }
-            ?: throw SecurityException("实例未返回 instanceId")
-        val key = data.relocationPublicKey?.takeIf { it.isNotBlank() }
-            ?: throw SecurityException("实例未返回 relocationPublicKey")
-        id to key
-    }
+    val data = resp.data ?: throw SecurityException("实例身份响应为空")
+    val instanceUuid = data.instanceId?.takeIf { it.isNotBlank() }
+        ?: throw SecurityException("实例未返回 instanceId")
+    val publicKey = data.relocationPublicKey?.takeIf { it.isNotBlank() }
+        ?: throw SecurityException("实例未返回 relocationPublicKey")
     if (!RelocationVerifier.isValidPublicKey(publicKey)) {
         throw SecurityException("实例返回的 relocationPublicKey 不是合法的 P-256 公钥")
+    }
+    if (!RelocationVerifier.verifyIdentityChallenge(
+            expectedInstanceId = instanceUuid,
+            expectedNonce = challengeNonce,
+            expectedPublicKeyBase64 = publicKey,
+            challengeNonce = data.challengeNonce,
+            challengeSignatureBase64 = data.challengeSignature,
+        )
+    ) {
+        throw SecurityException("实例未通过 P-256 私钥持有质询校验")
+    }
+    val pinnedId = expectedConnection.boundInstanceId
+    val pinnedKey = expectedConnection.relocationPublicKey
+    if (expectedConnection.identityVerified && !pinnedId.isNullOrBlank() && !pinnedKey.isNullOrBlank()) {
+        val pinnedVerified = RelocationVerifier.verifyIdentityChallenge(
+            expectedInstanceId = pinnedId,
+            expectedNonce = challengeNonce,
+            expectedPublicKeyBase64 = pinnedKey,
+            challengeNonce = data.challengeNonce,
+            challengeSignatureBase64 = data.challengeSignature,
+        )
+        if (!pinnedVerified && instanceUuid == pinnedId && publicKey == pinnedKey) {
+            throw SecurityException("实例未能用已钉扎公钥对应的私钥完成质询签名")
+        }
     }
     val outcome = TokenStore.enrollInstanceIdentity(
         store = store,

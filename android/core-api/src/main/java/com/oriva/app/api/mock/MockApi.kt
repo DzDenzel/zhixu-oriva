@@ -42,7 +42,9 @@ import com.oriva.app.api.dto.ViolationRecordRequest
 import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.ByteString.Companion.toByteString
+import java.security.KeyPair
 import java.security.KeyPairGenerator
+import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 
 /**
@@ -53,10 +55,13 @@ class MockApi : OrivaApi {
     private val token = AuthResponse(token = "mock-token", userId = 1L, deviceId = 1L, guestUserId = null)
 
     private val mockInstanceId = "00000000-0000-4000-8000-000000000001"
-    private val mockPublicKeyBase64: String by lazy {
+    private val mockKeyPair: KeyPair by lazy {
         val generator = KeyPairGenerator.getInstance("EC")
         generator.initialize(ECGenParameterSpec("secp256r1"))
-        generator.generateKeyPair().public.encoded.toByteString().base64()
+        generator.generateKeyPair()
+    }
+    private val mockPublicKeyBase64: String by lazy {
+        mockKeyPair.public.encoded.toByteString().base64()
     }
 
     private var nextPlanId = 1000L
@@ -373,15 +378,29 @@ class MockApi : OrivaApi {
             ),
         )
 
-    override suspend fun instanceIdentity(): ApiResponse<InstanceIdentityResponse> =
-        ApiResponse(
+    override suspend fun instanceIdentity(nonce: String?): ApiResponse<InstanceIdentityResponse> {
+        val challengeSig = nonce?.let { nonEmptyNonce ->
+            val msg = com.oriva.app.api.RelocationVerifier.canonicalIdentityChallengeMessage(
+                mockInstanceId,
+                nonEmptyNonce,
+                mockPublicKeyBase64,
+            )
+            Signature.getInstance("SHA256withECDSA").apply {
+                initSign(mockKeyPair.private)
+                update(msg)
+            }.sign().toByteString().base64()
+        }
+        return ApiResponse(
             0,
             "ok",
             InstanceIdentityResponse(
                 instanceId = mockInstanceId,
                 relocationPublicKey = mockPublicKeyBase64,
+                challengeNonce = nonce,
+                challengeSignature = challengeSig,
             ),
         )
+    }
 
     override suspend fun issueRelocationProof(req: RelocationProofRequest): ApiResponse<RelocationProofResponse> =
         ApiResponse(1001, "未初始化或模拟环境不支持签发迁移证明")

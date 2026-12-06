@@ -77,13 +77,23 @@ public class InstanceIdentityService {
             RelocationProofPayload payload
     ) {}
 
+    public record IdentityChallengeResult(
+            InstanceIdentity identity,
+            String challengeNonce,
+            String challengeSignature
+    ) {}
+
     public record VerificationResult(
             boolean valid,
             String reason
     ) {}
 
+    private static final java.util.regex.Pattern CHALLENGE_NONCE_PATTERN =
+            java.util.regex.Pattern.compile("^[A-Za-z0-9_-]{16,128}$");
+
     /**
      * 读取并在缺失时惰性生成 ECDSA P-256 密钥对，兼容从旧版本升级而来的数据库。
+     * 仅当公钥与私钥列均为 SQL NULL 时生成新密钥对；任何部分缺失/空串/损坏状态均 fail-closed。
      */
     public synchronized InstanceIdentity ensureIdentity() {
         Map<String, Object> row = jdbc.queryForMap(
@@ -93,17 +103,16 @@ public class InstanceIdentityService {
         if (instanceId == null) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "实例标识不可用");
         }
-        String rawPublicKey = asNonBlankString(row.get("relocation_public_key"));
-        String rawPrivateKey = asNonBlankString(row.get("relocation_private_key"));
+        Object rawPublicObj = row.get("relocation_public_key");
+        Object rawPrivateObj = row.get("relocation_private_key");
         String publicKey;
-        if (rawPublicKey == null && rawPrivateKey == null) {
+        if (rawPublicObj == null && rawPrivateObj == null) {
             KeyPair pair = generateP256KeyPair();
             String generatedPub = Base64.getEncoder().encodeToString(pair.getPublic().getEncoded());
             String generatedPriv = Base64.getEncoder().encodeToString(pair.getPrivate().getEncoded());
             jdbc.update(
                     "UPDATE deployment_instance SET relocation_public_key = ?, relocation_private_key = ? "
-                            + "WHERE id = 1 AND (relocation_public_key IS NULL OR relocation_public_key = '') "
-                            + "AND (relocation_private_key IS NULL OR relocation_private_key = '')",
+                            + "WHERE id = 1 AND relocation_public_key IS NULL AND relocation_private_key IS NULL",
                     generatedPub, generatedPriv);
             Map<String, Object> refreshed = jdbc.queryForMap(
                     "SELECT relocation_public_key, relocation_private_key FROM deployment_instance WHERE id = 1");
@@ -114,6 +123,8 @@ public class InstanceIdentityService {
             }
             publicKey = persistedPub;
         } else {
+            String rawPublicKey = asNonBlankString(rawPublicObj);
+            String rawPrivateKey = asNonBlankString(rawPrivateObj);
             if (!isValidKeyPair(rawPublicKey, rawPrivateKey)) {
                 throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "实例迁移密钥对已损坏或不匹配");
             }
@@ -249,6 +260,31 @@ public class InstanceIdentityService {
         }
     }
 
+    public synchronized IdentityChallengeResult ensureIdentityWithChallenge(String nonce) {
+        if (nonce != null && !CHALLENGE_NONCE_PATTERN.matcher(nonce).matches()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "身份校验随机数无效");
+        }
+        InstanceIdentity identity = ensureIdentity();
+        if (nonce == null) {
+            return new IdentityChallengeResult(identity, null, null);
+        }
+        Map<String, Object> keyRow = jdbc.queryForMap(
+                "SELECT relocation_private_key FROM deployment_instance WHERE id = 1");
+        String privateKeyB64 = asNonBlankString(keyRow.get("relocation_private_key"));
+        PrivateKey privateKey = decodePrivateKey(privateKeyB64);
+        String signature = signMessage(
+                privateKey,
+                canonicalIdentityChallengeMessage(identity.instanceId(), nonce, identity.relocationPublicKey()),
+                "无法签发身份质询签名"
+        );
+        return new IdentityChallengeResult(identity, nonce, signature);
+    }
+
+    public static byte[] canonicalIdentityChallengeMessage(String instanceId, String nonce, String relocationPublicKey) {
+        String canonical = "oriva-identity-challenge-v1\n" + instanceId + "\n" + nonce + "\n" + relocationPublicKey;
+        return canonical.getBytes(StandardCharsets.UTF_8);
+    }
+
     public static byte[] canonicalSigningMessage(RelocationProofPayload payload) {
         String canonical = "oriva-relocation-v1\n"
                 + payload.protocolVersion() + "\n"
@@ -261,13 +297,17 @@ public class InstanceIdentityService {
     }
 
     private static String signCanonicalPayload(PrivateKey privateKey, RelocationProofPayload payload) {
+        return signMessage(privateKey, canonicalSigningMessage(payload), "无法签发迁移证明");
+    }
+
+    private static String signMessage(PrivateKey privateKey, byte[] message, String errorMessage) {
         try {
             Signature signature = Signature.getInstance("SHA256withECDSA");
             signature.initSign(privateKey);
-            signature.update(canonicalSigningMessage(payload));
+            signature.update(message);
             return Base64.getEncoder().encodeToString(signature.sign());
         } catch (Exception e) {
-            throw new IllegalStateException("无法签发迁移证明", e);
+            throw new IllegalStateException(errorMessage, e);
         }
     }
 

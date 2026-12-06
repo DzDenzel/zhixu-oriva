@@ -185,6 +185,58 @@ class InstanceIdentityTest {
         row.put("relocation_private_key", Base64.getEncoder().encodeToString(kpB.getPrivate().getEncoded()));
         assertThatThrownBy(() -> service.ensureIdentity())
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+
+        // 4. Empty string paired with SQL NULL (e.g. ("", NULL) or (NULL, "")) must fail closed without overwriting!
+        row.put("relocation_public_key", "");
+        row.put("relocation_private_key", null);
+        assertThatThrownBy(() -> service.ensureIdentity())
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThat(row.get("relocation_public_key")).isEqualTo("");
+        assertThat(row.get("relocation_private_key")).isNull();
+
+        row.put("relocation_public_key", null);
+        row.put("relocation_private_key", "   ");
+        assertThatThrownBy(() -> service.ensureIdentity())
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThat(row.get("relocation_public_key")).isNull();
+        assertThat(row.get("relocation_private_key")).isEqualTo("   ");
+    }
+
+    @Test
+    void identityChallengeSignsFreshNonceWithPrivateKeyAndRejectsInvalidNonces() throws Exception {
+        String ownerToken = jwtUtil.generate(1L, 10L);
+        String challengeNonce = "AbCdEf0123456789_-abcdef";
+        String body = mvc.perform(get("/api/v1/instance/identity")
+                        .param("nonce", challengeNonce)
+                        .header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.challengeNonce").value(challengeNonce))
+                .andExpect(jsonPath("$.data.challengeSignature").isNotEmpty())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+
+        var root = new com.fasterxml.jackson.databind.ObjectMapper().readTree(body).get("data");
+        String pubB64 = root.get("relocationPublicKey").asText();
+        String sigB64 = root.get("challengeSignature").asText();
+        byte[] pubBytes = Base64.getDecoder().decode(pubB64);
+        var pubKey = KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(pubBytes));
+        var verifier = Signature.getInstance("SHA256withECDSA");
+        verifier.initVerify(pubKey);
+        verifier.update(InstanceIdentityService.canonicalIdentityChallengeMessage(
+                "2c6f9664-1c46-4b9f-9710-cac1de5e389d",
+                challengeNonce,
+                pubB64
+        ));
+        assertThat(verifier.verify(Base64.getDecoder().decode(sigB64))).isTrue();
+
+        for (String badNonce : List.of("", "too-short", "bad nonce with space", "bad\nnewline-12345678")) {
+            mvc.perform(get("/api/v1/instance/identity")
+                            .param("nonce", badNonce)
+                            .header("Authorization", "Bearer " + ownerToken))
+                    .andExpect(status().isBadRequest());
+        }
     }
 
     @Test

@@ -91,6 +91,8 @@ object TokenStore {
 
     val writerFenceEpoch: Long get() = writerFence.get()
 
+    fun currentFenceEpoch(): Long = writerFence.get()
+
     fun setBeforeDataScopeChange(listener: (String) -> Unit) = synchronized(stateLock) {
         beforeDataScopeChange = listener
         committedScope.value?.let { listener(it.scope) }
@@ -546,15 +548,20 @@ object TokenStore {
             if (existingRecord != null && existingRecord.verified) {
                 if (existingRecord.trustedInstanceUuid == instanceUuid && existingRecord.trustedPublicKey == publicKey) {
                     val wasProvisional = p[provisionalKey] == true
-                    if (wasProvisional) {
-                        val activeUserId = p[userKey].takeUnless { p[signedOutKey] == true }
-                        if (activeUserId != null) {
-                            migrateScope("quarantine:${existingRecord.namespaceId}\n$activeUserId", "${existingRecord.namespaceId}\n$activeUserId")
-                        }
+                    val activeUserId = p[userKey].takeUnless { p[signedOutKey] == true }
+                    val didMoveOutOfQuarantine = if (activeUserId != null) {
+                        migrateScope("quarantine:${existingRecord.namespaceId}\n$activeUserId", "${existingRecord.namespaceId}\n$activeUserId")
+                        migrateScope("quarantine:pending\n$activeUserId", "${existingRecord.namespaceId}\n$activeUserId")
+                        true
+                    } else {
+                        false
+                    }
+                    if (wasProvisional || didMoveOutOfQuarantine || !currentConn.identityVerified) {
                         val updated = existingRecord.copy(userId = activeUserId ?: existingRecord.userId)
                         namespaces[existingRecord.namespaceId] = updated
                         val committed = store.edit { prefs ->
                             prefs[provisionalKey] = false
+                            prefs[activeNamespaceIdKey] = existingRecord.namespaceId
                             prefs[trustedNamespacesKey] = encodeNamespaces(namespaces)
                             if (activeUserId != null) prefs[dataOwnerInstanceKey] = existingRecord.namespaceId
                         }
@@ -625,21 +632,14 @@ object TokenStore {
             }
 
             // First-time binding for this namespace.
+            // Never sweep pre-existing legacy URL/user or URL/guest scopes unconditionally:
+            // unverified sessions operate in quarantine and only promote this session's own quarantine data.
             val targetNsId = existingRecord?.namespaceId ?: newNamespaceId()
             val activeUserId = p[userKey].takeUnless { p[signedOutKey] == true }
             val activeUrl = currentConn.config.apiBaseUrl
-            val wasProvisional = p[provisionalKey] == true
-            val destUserId = activeUserId
-            if (destUserId != null) {
-                if (wasProvisional) {
-                    migrateScope("quarantine:$targetNsId\n$destUserId", "$targetNsId\n$destUserId")
-                    migrateScope("quarantine:pending\n$destUserId", "$targetNsId\n$destUserId")
-                }
-                migrateScope("$activeUrl\n$destUserId", "$targetNsId\n$destUserId")
-            }
-            val guestId = p[guestKey]
-            if (guestId != null && guestId != activeUserId) {
-                migrateScope("$activeUrl\n$guestId", "$targetNsId\n$guestId")
+            if (activeUserId != null) {
+                migrateScope("quarantine:$targetNsId\n$activeUserId", "$targetNsId\n$activeUserId")
+                migrateScope("quarantine:pending\n$activeUserId", "$targetNsId\n$activeUserId")
             }
 
             val pinnedRecord = TrustedNamespaceRecord(
@@ -791,8 +791,11 @@ object TokenStore {
                 committedAtMs = nowMs,
             )
 
-            // Phase 1: durably record relocation intent & quarantine/clear credentials before Room write.
-            store.edit { prefs ->
+            // Phase 1: durably record relocation intent, clear credentials both on disk and in memory,
+            // and quarantine active process state before touching Room.
+            writerFence.incrementAndGet()
+            ApiClient.cancelAllRequests()
+            val phase1Committed = store.edit { prefs ->
                 captureLegacyOwner(prefs)
                 if (activeUserId != null) {
                     prefs[dataOwnerKey] = activeUserId
@@ -803,6 +806,21 @@ object TokenStore {
                 prefs[signedOutKey] = true
                 prefs[pendingRelocationJournalKey] = Json.encodeToString(journal)
             }
+            synchronized(stateLock) {
+                publishIdentity(
+                    AuthState(
+                        signedOut = true,
+                        dataOwner = phase1Committed[dataOwnerKey],
+                        instanceId = currentConn.instanceId,
+                        dataOwnerInstance = phase1Committed[dataOwnerInstanceKey],
+                        hasSignedInBefore = phase1Committed[everSignedInKey] ?: state.value.hasSignedInBefore,
+                        namespaceId = boundRecord.namespaceId,
+                        boundInstanceId = boundId,
+                        identityVerified = false,
+                        provisional = true,
+                    )
+                )
+            }
 
             // Phase 2: single BEGIN IMMEDIATE Room migration + nonce spend.
             try {
@@ -810,11 +828,28 @@ object TokenStore {
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                // Room transaction rolled back cleanly; clear pending journal while keeping auth cleared.
-                store.edit { prefs ->
+                // Room transaction rolled back cleanly; clear pending journal & publish cleared in-memory auth.
+                writerFence.incrementAndGet()
+                ApiClient.cancelAllRequests()
+                val clearedCommitted = store.edit { prefs ->
                     prefs.remove(pendingRelocationJournalKey)
                     prefs.remove(provisionalKey)
                     prefs[signedOutKey] = true
+                }
+                synchronized(stateLock) {
+                    publishIdentity(
+                        AuthState(
+                            signedOut = true,
+                            dataOwner = clearedCommitted[dataOwnerKey],
+                            instanceId = currentConn.instanceId,
+                            dataOwnerInstance = clearedCommitted[dataOwnerInstanceKey],
+                            hasSignedInBefore = clearedCommitted[everSignedInKey] ?: state.value.hasSignedInBefore,
+                            namespaceId = boundRecord.namespaceId,
+                            boundInstanceId = boundId,
+                            identityVerified = boundRecord.verified,
+                            provisional = false,
+                        )
+                    )
                 }
                 return@withLock Result.failure(e)
             }

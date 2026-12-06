@@ -7,6 +7,9 @@ import com.oriva.app.api.dto.ScheduleUpsertRequest
 import com.oriva.app.api.dto.SyncJournalItem
 import com.oriva.app.api.dto.SyncPlanItem
 import com.oriva.app.api.dto.SyncStrategyItem
+import com.oriva.app.record.entity.PlanSnapshotEntity
+import com.oriva.app.record.entity.ScheduleSnapshotEntity
+import com.oriva.app.record.entity.StrategySnapshotEntity
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -25,7 +28,15 @@ class MigrateScopeConflictTest {
     private data class AggregateRow(var scope: String, var planId: Long, val pkg: String, val src: String, val duration: Long)
     private data class HistoryRow(var scope: String, val key: String, var planId: Long)
     private data class BehaviorHistoryRow(var scope: String, val key: String, var planId: Long, var payload: String)
-    private data class PendingRow(var scope: String, val id: Long, val type: String, var planId: Long?, var clientId: String, var payload: String?)
+    private data class PendingRow(
+        var scope: String,
+        val id: Long,
+        val type: String,
+        var planId: Long?,
+        var clientId: String,
+        var payload: String?,
+        var localSnapshot: String? = null,
+    )
     private data class TypeRow(var scope: String, val typeKey: String)
     private data class CursorRow(var scope: String)
     private data class UserPluginRow(var scope: String, val pluginId: String)
@@ -173,26 +184,40 @@ class MigrateScopeConflictTest {
                             )
                             cursorFor(listOf(listOf(mins.minOrNull())))
                         }
-                        sql.startsWith("SELECT s.id FROM ") -> {
-                            val table = sql.removePrefix("SELECT s.id FROM ").substringBefore(" s INNER JOIN").trim()
-                            val src = bind[0] as String
-                            val dst = bind[1] as String
-                            val ids = when (table) {
-                                "plan_snapshot" -> plans.filter { it.scope == src && it.id < 0 }.map { it.id }.intersect(plans.filter { it.scope == dst && it.id < 0 }.map { it.id }.toSet()).toList()
-                                "strategy_snapshot" -> strategies.filter { it.scope == src && it.id < 0 }.map { it.id }.intersect(strategies.filter { it.scope == dst && it.id < 0 }.map { it.id }.toSet()).toList()
-                                "schedule_snapshot" -> schedules.filter { it.scope == src && it.id < 0 }.map { it.id }.intersect(schedules.filter { it.scope == dst && it.id < 0 }.map { it.id }.toSet()).toList()
-                                "journal_snapshot" -> journals.filter { it.scope == src && it.id < 0 }.map { it.id }.intersect(journals.filter { it.scope == dst && it.id < 0 }.map { it.id }.toSet()).toList()
-                                else -> emptyList()
-                            }
-                            cursorFor(ids.map { listOf(it) })
+                        sql == "SELECT id FROM plan_snapshot WHERE scope = ? AND id < 0" -> {
+                            cursorFor(plans.filter { it.scope == bind[0] && it.id < 0 }.map { listOf(it.id) })
+                        }
+                        sql == "SELECT id, planId FROM strategy_snapshot WHERE scope = ? AND (id < 0 OR planId < 0)" -> {
+                            cursorFor(strategies.filter { it.scope == bind[0] && (it.id < 0 || it.planId < 0) }.map { listOf(it.id, it.planId) })
+                        }
+                        sql == "SELECT id, linkedPlanId FROM schedule_snapshot WHERE scope = ? AND (id < 0 OR linkedPlanId < 0)" -> {
+                            cursorFor(schedules.filter { it.scope == bind[0] && (it.id < 0 || (it.linkedPlanId ?: 0L) < 0) }.map { listOf(it.id, it.linkedPlanId) })
+                        }
+                        sql == "SELECT id FROM journal_snapshot WHERE scope = ? AND id < 0" -> {
+                            cursorFor(journals.filter { it.scope == bind[0] && it.id < 0 }.map { listOf(it.id) })
+                        }
+                        sql == "SELECT planId FROM behavior_aggregate WHERE scope = ? AND planId < 0" -> {
+                            cursorFor(aggregates.filter { it.scope == bind[0] && it.planId < 0 }.map { listOf(it.planId) })
+                        }
+                        sql == "SELECT planId FROM execution_history WHERE scope = ? AND planId < 0" -> {
+                            cursorFor(histories.filter { it.scope == bind[0] && it.planId < 0 }.map { listOf(it.planId) })
+                        }
+                        sql == "SELECT planId FROM behavior_history WHERE scope = ? AND planId < 0" -> {
+                            cursorFor(behaviorHistories.filter { it.scope == bind[0] && it.planId < 0 }.map { listOf(it.planId) })
+                        }
+                        sql == "SELECT type, planId, payload, localSnapshot FROM pending_record WHERE scope = ?" -> {
+                            cursorFor(pending.filter { it.scope == bind[0] }.map { listOf(it.type, it.planId, it.payload, it.localSnapshot) })
+                        }
+                        sql == "SELECT type, planId, payload, localSnapshot FROM pending_record" -> {
+                            cursorFor(pending.map { listOf(it.type, it.planId, it.payload, it.localSnapshot) })
                         }
                         sql.startsWith("SELECT key, planId, payload FROM behavior_history") -> {
                             val src = bind[0] as String
                             cursorFor(behaviorHistories.filter { it.scope == src && it.planId < 0 }.map { listOf(it.key, it.planId, it.payload) })
                         }
-                        sql.startsWith("SELECT id, type, planId, clientId, payload FROM pending_record") -> {
+                        sql == "SELECT id, type, planId, clientId, payload, localSnapshot FROM pending_record WHERE scope = ?" -> {
                             val src = bind[0] as String
-                            cursorFor(pending.filter { it.scope == src }.map { listOf(it.id, it.type, it.planId, it.clientId, it.payload) })
+                            cursorFor(pending.filter { it.scope == src }.map { listOf(it.id, it.type, it.planId, it.clientId, it.payload, it.localSnapshot) })
                         }
                         sql.startsWith("SELECT id, payload FROM pending_record WHERE scope = ? AND type = 'sync_conflict'") -> {
                             val src = bind[0] as String
@@ -241,11 +266,12 @@ class MigrateScopeConflictTest {
                                 it.payload = bind[1] as String
                             }
                         }
-                        sql == "UPDATE pending_record SET planId = ?, clientId = ?, payload = ? WHERE id = ?" -> {
-                            pending.filter { it.id == (bind[3] as Number).toLong() }.forEach {
+                        sql == "UPDATE pending_record SET planId = ?, clientId = ?, payload = ?, localSnapshot = ? WHERE id = ?" -> {
+                            pending.filter { it.id == (bind[4] as Number).toLong() }.forEach {
                                 it.planId = (bind[0] as Number?)?.toLong()
                                 it.clientId = bind[1] as String
                                 it.payload = bind[2] as String?
+                                it.localSnapshot = bind[3] as String?
                             }
                         }
                         sql == "UPDATE pending_record SET payload = ? WHERE id = ?" -> {
@@ -337,7 +363,6 @@ class MigrateScopeConflictTest {
             nowMs = 1000L,
         )
 
-        // All rows moved cleanly to "dst"; both original "dst" (-1L) and remapped "src" (-2L, ...) survive!
         assertEquals(2, state.plans.count { it.scope == "dst" })
         assertTrue(state.plans.any { it.scope == "dst" && it.id == -1L && it.name == "Dest Plan" })
         val remappedPlanId = state.plans.first { it.scope == "dst" && it.name == "Source Plan" }.id
@@ -354,14 +379,116 @@ class MigrateScopeConflictTest {
         assertEquals("conflict:plan:$remappedPlanId", state.pending.first { it.type == "sync_conflict" }.clientId)
         assertEquals(1, state.nonces.size)
 
-        // Replay of the same nonce without allowIdempotentNonce rejects & rolls back
         val replayFailed = runCatching {
             OrivaDatabase.migrateScopeOnDatabase(db, null, null, "nonce-ok", "inst-1", 1001L, allowIdempotentNonce = false)
         }.isFailure
         assertTrue(replayFailed)
 
-        // Idempotent WAL recovery with matching instanceId succeeds
         OrivaDatabase.migrateScopeOnDatabase(db, null, null, "nonce-ok", "inst-1", 1002L, allowIdempotentNonce = true)
+    }
+
+    @Test
+    fun tombstoneOnlyNegativeIdsAndLocalSnapshotScheduleAreRemappedWithoutCollisions() {
+        val deletedSchedule = ScheduleSnapshotEntity(
+            id = -7L,
+            userId = 1L,
+            title = "Deleted Schedule",
+            startDate = "2026-12-06",
+            startTime = null,
+            endDate = "2026-12-06",
+            endTime = null,
+            allDay = true,
+            location = null,
+            note = null,
+            remindAdvanceMin = null,
+            repeatRule = null,
+            linkedPlanId = -8L,
+            tzId = "Asia/Shanghai",
+            status = 1,
+            version = 0L,
+            scope = "src",
+        )
+        val deletedPlan = PlanSnapshotEntity(
+            id = -8L,
+            userId = 1L,
+            name = "Deleted Plan",
+            type = "学习",
+            startTime = null,
+            endTime = null,
+            repeatRule = null,
+            color = null,
+            icon = null,
+            remindAdvanceMin = null,
+            remindMethods = null,
+            status = 1,
+            version = 0L,
+            scope = "src",
+        )
+        val deletedStrategy = StrategySnapshotEntity(
+            id = -9L,
+            planId = -8L,
+            blacklistApps = null,
+            whitelistApps = null,
+            autoDnd = false,
+            notifySilence = false,
+            version = 0L,
+            scope = "src",
+        )
+
+        val state = FakeDbState().apply {
+            // Destination has live or tombstone -7, -8, -9
+            schedules += ScheduleRow("dst", -7L, -8L)
+            plans += PlanRow("dst", -8L, "Dst Existing Plan")
+            pending += PendingRow(
+                scope = "dst",
+                id = 10L,
+                type = "plan_delete",
+                planId = -8L,
+                clientId = "dst-plan-del",
+                payload = "-8",
+                localSnapshot = Json.encodeToString(deletedStrategy.let { DeletedSnapshot(strategy = it.copy(scope = "dst")) }),
+            )
+
+            // Source has ONLY tombstones with -7 (schedule_delete + localSnapshot) and -8 (plan_delete + localSnapshot)
+            pending += PendingRow(
+                scope = "src",
+                id = 1L,
+                type = "schedule_delete",
+                planId = null,
+                clientId = "src-sched-del",
+                payload = "-7",
+                localSnapshot = Json.encodeToString(DeletedSnapshot(schedule = deletedSchedule)),
+            )
+            pending += PendingRow(
+                scope = "src",
+                id = 2L,
+                type = "plan_delete",
+                planId = -8L,
+                clientId = "src-plan-del",
+                payload = "-8",
+                localSnapshot = Json.encodeToString(DeletedSnapshot(plan = deletedPlan, strategy = deletedStrategy)),
+            )
+        }
+
+        val db = state.asSupportDb()
+        OrivaDatabase.migrateScopeOnDatabase(db, sourceScope = "src", destinationScope = "dst")
+
+        val migratedSchedTombstone = state.pending.first { it.clientId == "src-sched-del" }
+        val newSchedId = migratedSchedTombstone.payload!!.toLong()
+        assertTrue(newSchedId < -9L)
+        val migratedSchedSnap = Json.decodeFromString<DeletedSnapshot>(migratedSchedTombstone.localSnapshot!!)
+        assertEquals(newSchedId, migratedSchedSnap.schedule!!.id)
+
+        val migratedPlanTombstone = state.pending.first { it.clientId == "src-plan-del" }
+        val newPlanId = migratedPlanTombstone.planId!!
+        assertTrue(newPlanId < -9L)
+        assertEquals(newPlanId.toString(), migratedPlanTombstone.payload)
+        assertEquals(newPlanId, migratedSchedSnap.schedule!!.linkedPlanId)
+
+        val migratedPlanSnap = Json.decodeFromString<DeletedSnapshot>(migratedPlanTombstone.localSnapshot!!)
+        assertEquals(newPlanId, migratedPlanSnap.plan!!.id)
+        assertEquals(newPlanId, migratedPlanSnap.strategy!!.planId)
+        assertTrue(migratedPlanSnap.strategy!!.id < -9L)
     }
 
     @Test
@@ -383,7 +510,6 @@ class MigrateScopeConflictTest {
         }.isFailure
 
         assertTrue(failed)
-        // Complete rollback: nonce was NOT persisted, and both plans stay untouched in their own scopes!
         assertTrue(state.nonces.isEmpty())
         assertEquals("src", state.plans.first { it.name == "Src Server Plan" }.scope)
         assertEquals("dst", state.plans.first { it.name == "Dst Server Plan" }.scope)

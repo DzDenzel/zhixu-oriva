@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.PreferencesSerializer
 import com.oriva.app.api.AuthSession
 import com.oriva.app.api.ConnectionConfig
 import com.oriva.app.api.ConnectionStore
+import com.oriva.app.api.RelocationVerifier
 import com.oriva.app.api.TokenStore
 import com.oriva.app.api.dto.ApiResponse
 import com.oriva.app.api.dto.InstanceIdentityResponse
@@ -20,20 +21,51 @@ import okio.FileSystem
 import okio.Path.Companion.toPath
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
+import java.security.KeyPair
 import java.security.KeyPairGenerator
+import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 
 class AppSyncSecurityTest {
 
-    private fun generateP256PublicKeyBase64(): String {
+    private fun generateEcKeyPair(): KeyPair {
         val gen = KeyPairGenerator.getInstance("EC")
         gen.initialize(ECGenParameterSpec("secp256r1"))
-        return Base64.getEncoder().encodeToString(gen.generateKeyPair().public.encoded)
+        return gen.generateKeyPair()
+    }
+
+    private fun publicKeyBase64(pair: KeyPair): String =
+        Base64.getEncoder().encodeToString(pair.public.encoded)
+
+    private fun signedIdentityResponse(
+        instanceUuid: String,
+        pair: KeyPair,
+        nonce: String,
+        overridePubB64: String = publicKeyBase64(pair),
+    ): ApiResponse<InstanceIdentityResponse> {
+        val pubB64 = overridePubB64
+        val msg = RelocationVerifier.canonicalIdentityChallengeMessage(instanceUuid, nonce, pubB64)
+        val sig = Signature.getInstance("SHA256withECDSA").apply {
+            initSign(pair.private)
+            update(msg)
+        }.sign().let { Base64.getEncoder().encodeToString(it) }
+        return ApiResponse(
+            0,
+            "ok",
+            InstanceIdentityResponse(
+                instanceId = instanceUuid,
+                relocationPublicKey = pubB64,
+                challengeNonce = nonce,
+                challengeSignature = sig,
+            ),
+        )
     }
 
     private fun withTempStore(block: suspend (DataStore<Preferences>) -> Unit) = runBlocking {
@@ -61,24 +93,46 @@ class AppSyncSecurityTest {
     }
 
     @Test
-    fun verifyIdentityFailsClosedOnNetworkErrorOrInvalidKeyAndPreservesPriorPinnedNamespace() = withTempStore { store ->
+    fun verifyIdentityRequiresPrivateKeyPossessionBlocksProvisionalSyncAndClearsRestoredProvisional() = withTempStore { store ->
         val configA = ConnectionConfig(
             instanceLabel = "Server A",
             apiBaseUrl = "https://a.example.com/api/v1/",
             pluginsCatalogUrl = "https://a.example.com/api/v1/plugins/catalog/",
             lanAllowed = false,
         )
-        val pubA = generateP256PublicKeyBase64()
-        val pubB = generateP256PublicKeyBase64()
+        val kpA = generateEcKeyPair()
+        val kpB = generateEcKeyPair()
+        val pubA = publicKeyBase64(kpA)
+        val pubB = publicKeyBase64(kpB)
         val uuidA = "11111111-1111-4111-8111-111111111111"
 
         TokenStore.restore(store)
         TokenStore.changeConnection(store, configA)
         TokenStore.save(store, AuthSession("tok-a", 10L, 1L, signedIn = true), provisional = true)
+        assertFalse(TokenStore.canSync)
+        assertTrue(TokenStore.state.value.dataScope.startsWith("quarantine:"))
+
+        // Endpoint knowing only pubA (wrong private key / invalid challenge signature) MUST fail closed!
+        var rejectedMissingPossession = false
+        try {
+            verifyAndEnrollInstanceIdentity(
+                store = store,
+                expectedConnection = ConnectionStore.state.value,
+                fetchIdentity = { nonce ->
+                    signedIdentityResponse(uuidA, kpB, nonce, overridePubB64 = pubA)
+                },
+                migrateScope = { _, _ -> error("Must not migrate without private-key proof") },
+            )
+        } catch (_: SecurityException) {
+            rejectedMissingPossession = true
+        }
+        assertTrue(rejectedMissingPossession)
+
+        // Valid live challenge promotes cleanly out of quarantine
         verifyAndEnrollInstanceIdentity(
             store = store,
             expectedConnection = ConnectionStore.state.value,
-            fetchIdentity = { ApiResponse(0, "ok", InstanceIdentityResponse(uuidA, pubA)) },
+            fetchIdentity = { nonce -> signedIdentityResponse(uuidA, kpA, nonce) },
             migrateScope = { _, _ -> },
         )
         val nsA = requireNotNull(ConnectionStore.state.value.namespaceId)
@@ -97,25 +151,37 @@ class AppSyncSecurityTest {
         assertFalse(TokenStore.canSync)
         assertTrue(TokenStore.state.value.dataScope.startsWith("quarantine:"))
 
+        // Simulate process death & restore while provisional: verifyExistingSessionOrClearProvisional MUST clear provisional token on failure!
+        ConnectionStore.restore(store)
+        TokenStore.restore(store)
+        assertTrue(TokenStore.state.value.provisional)
+        assertEquals("tok-b", TokenStore.token)
+
         var threwOnIo = false
         try {
-            verifyAndEnrollInstanceIdentity(
-                store = store,
-                expectedConnection = ConnectionStore.state.value,
-                fetchIdentity = { throw java.io.IOException("timeout") },
-                migrateScope = { _, _ -> error("Must not migrate on failure") },
-            )
-        } catch (_: java.io.IOException) {
+            verifyExistingSessionOrClearProvisional(store) {
+                verifyAndEnrollInstanceIdentity(
+                    store = store,
+                    expectedConnection = ConnectionStore.state.value,
+                    fetchIdentity = { throw IOException("timeout") },
+                    migrateScope = { _, _ -> error("Must not migrate on failure") },
+                )
+            }
+        } catch (_: IOException) {
             threwOnIo = true
         }
         assertTrue(threwOnIo)
-        assertFalse(TokenStore.canSync)
+        assertNull(TokenStore.token)
+        assertFalse(TokenStore.hasSession)
+        assertFalse(TokenStore.state.value.provisional)
 
         // Blank key / non-zero code / malformed key MUST fail closed with SecurityException!
+        TokenStore.save(store, AuthSession("tok-b2", 10L, 3L, signedIn = true), provisional = true)
         for (badResp in listOf(
             ApiResponse<InstanceIdentityResponse>(500, "err", null),
             ApiResponse(0, "ok", InstanceIdentityResponse(instanceId = uuidA, relocationPublicKey = "")),
             ApiResponse(0, "ok", InstanceIdentityResponse(instanceId = uuidA, relocationPublicKey = "not-ec-p256")),
+            ApiResponse(0, "ok", InstanceIdentityResponse(instanceId = uuidA, relocationPublicKey = pubB)),
         )) {
             var secEx = false
             try {
@@ -130,9 +196,7 @@ class AppSyncSecurityTest {
             }
             assertTrue(secEx)
         }
-
         TokenStore.clearProvisionalSession(store)
-        assertFalse(TokenStore.hasSession)
 
         // Returning to configA still preserves nsA's pinned trust and detects mismatching key!
         TokenStore.changeConnection(store, configA)
@@ -143,7 +207,7 @@ class AppSyncSecurityTest {
             verifyAndEnrollInstanceIdentity(
                 store = store,
                 expectedConnection = ConnectionStore.state.value,
-                fetchIdentity = { ApiResponse(0, "ok", InstanceIdentityResponse(uuidA, pubB)) },
+                fetchIdentity = { nonce -> signedIdentityResponse(uuidA, kpB, nonce) },
                 migrateScope = { _, _ -> error("Must not migrate on mismatch") },
                 onMismatchCleared = { mismatchCleared = true },
             )
