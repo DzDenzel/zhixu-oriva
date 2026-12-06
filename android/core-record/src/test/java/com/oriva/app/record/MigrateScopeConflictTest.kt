@@ -1,15 +1,20 @@
 package com.oriva.app.record
 
 import android.database.Cursor
+import androidx.room.DatabaseConfiguration
+import androidx.room.InvalidationTracker
 import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
 import com.oriva.app.api.dto.RhythmBehavior
 import com.oriva.app.api.dto.ScheduleUpsertRequest
 import com.oriva.app.api.dto.SyncJournalItem
 import com.oriva.app.api.dto.SyncPlanItem
 import com.oriva.app.api.dto.SyncStrategyItem
-import com.oriva.app.record.entity.PlanSnapshotEntity
-import com.oriva.app.record.entity.ScheduleSnapshotEntity
-import com.oriva.app.record.entity.StrategySnapshotEntity
+import com.oriva.app.record.dao.*
+import com.oriva.app.record.entity.*
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -629,6 +634,224 @@ class MigrateScopeConflictTest {
 
         val schedRef = Json.decodeFromString<SchedulePendingUpsert>(state.pending.first { it.id == 61L }.payload!!)
         assertEquals(remappedId, schedRef.request.linkedPlanId)
+        assertEquals(-1L, state.plans.first { it.scope == "ns:dst\n42" }.id)
+    }
+
+    @Test
+    fun acceptGuestDataEndToEndRemapsCollidingNegativeIdsBeforeJournalReconcile() = runBlocking {
+        val state = FakeDbState().apply {
+            // Destination holds an unsynced live plan -1 and an acknowledged journal_identity(-1 -> 9002)
+            plans += PlanRow("ns:dst\n42", -1L, "Destination Unsynced Plan")
+            pending += PendingRow(
+                scope = "ns:dst\n42",
+                id = 10L,
+                type = "journal_identity",
+                planId = 9002L,
+                clientId = "journal-identity--1",
+                payload = "-1",
+            )
+
+            // Guest source ("local\nlocal") holds BOTH journal_identity(-1 -> 9001) and plan_identity(-1 -> 9001)
+            journals += JournalRow("local\nlocal", -1L, "Guest Offline Journal")
+            pending += PendingRow(
+                scope = "local\nlocal",
+                id = 60L,
+                type = "journal_identity",
+                planId = 9001L,
+                clientId = "journal-identity--1",
+                payload = "-1",
+            )
+            pending += PendingRow(
+                scope = "local\nlocal",
+                id = 61L,
+                type = "plan_identity",
+                planId = 9001L,
+                clientId = "plan-identity--1",
+                payload = "-1",
+            )
+        }
+
+        val supportDb = state.asSupportDb()
+        val helper = Proxy.newProxyInstance(
+            SupportSQLiteOpenHelper::class.java.classLoader,
+            arrayOf(SupportSQLiteOpenHelper::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "getWritableDatabase", "getReadableDatabase" -> supportDb
+                "close" -> Unit
+                else -> error("Unexpected OpenHelper call: ${method.name}")
+            }
+        } as SupportSQLiteOpenHelper
+
+        val fakeRoomDb = object : OrivaDatabase() {
+            override val openHelper: SupportSQLiteOpenHelper get() = helper
+            override fun createOpenHelper(config: DatabaseConfiguration): SupportSQLiteOpenHelper = helper
+            override fun createInvalidationTracker(): InvalidationTracker = InvalidationTracker(this, "plan_snapshot")
+            override fun clearAllTables() = Unit
+
+            override fun planSnapshotDao() = object : PlanSnapshotDao {
+                override suspend fun upsertAll(plans: List<PlanSnapshotEntity>) = Unit
+                override suspend fun all(scope: String) = state.plans.filter { it.scope == scope }.map {
+                    PlanSnapshotEntity(it.id, 0L, it.name, "学习", null, null, null, null, null, null, null, 1, 1L, scope = it.scope)
+                }
+                override suspend fun clear(scope: String) = Unit
+                override suspend fun replaceId(scope: String, oldId: Long, newId: Long) = Unit
+                override suspend fun updateVersion(scope: String, id: Long, version: Long) = Unit
+                override suspend fun byId(scope: String, id: Long): PlanSnapshotEntity? = null
+                override suspend fun delete(scope: String, id: Long) = Unit
+            }
+
+            override fun scheduleSnapshotDao() = object : ScheduleSnapshotDao {
+                override suspend fun replaceLinkedPlanId(scope: String, oldId: Long, newId: Long) = Unit
+                override suspend fun upsertAll(items: List<ScheduleSnapshotEntity>) = Unit
+                override suspend fun all(scope: String) = emptyList<ScheduleSnapshotEntity>()
+                override suspend fun byId(scope: String, id: Long): ScheduleSnapshotEntity? = null
+                override suspend fun delete(scope: String, id: Long) = Unit
+                override suspend fun markPlanDeleted(scope: String, planId: Long) = Unit
+                override suspend fun replaceId(scope: String, localId: Long, serverId: Long) = Unit
+            }
+
+            override fun journalSnapshotDao() = object : JournalSnapshotDao {
+                override suspend fun upsertAll(items: List<JournalSnapshotEntity>) = items.forEach { item ->
+                    state.journals.removeAll { it.scope == item.scope && it.id == item.id }
+                    state.journals += JournalRow(item.scope, item.id, item.content)
+                }
+                override suspend fun active(scope: String) = all(scope)
+                override suspend fun all(scope: String) = state.journals.filter { it.scope == scope }.map {
+                    JournalSnapshotEntity(it.id, 0L, null, "2026-12-06", content = it.content, scope = it.scope)
+                }
+                override suspend fun byId(scope: String, id: Long): JournalSnapshotEntity? = null
+                override suspend fun delete(scope: String, id: Long) {
+                    state.journals.removeAll { it.scope == scope && it.id == id }
+                }
+                override suspend fun replaceId(scope: String, localId: Long, serverId: Long) = Unit
+            }
+
+            override fun pendingRecordDao() = object : PendingRecordDao {
+                override fun observeConfirmations(scope: String): Flow<List<PendingRecordEntity>> = emptyFlow()
+                override suspend fun update(record: PendingRecordEntity) {
+                    val idx = state.pending.indexOfFirst { it.id == record.id }
+                    if (idx >= 0) {
+                        state.pending[idx] = PendingRow(record.scope, record.id, record.type, record.planId, record.clientId, record.payload, record.localSnapshot)
+                    }
+                }
+                override suspend fun insert(record: PendingRecordEntity) {
+                    state.pending += PendingRow(record.scope, (state.pending.maxOfOrNull { it.id } ?: 0L) + 1L, record.type, record.planId, record.clientId, record.payload, record.localSnapshot)
+                }
+                override suspend fun countByClientId(scope: String, clientId: String) = state.pending.count { it.scope == scope && it.clientId == clientId }
+                override suspend fun all(scope: String) = state.pending.filter { it.scope == scope }.map {
+                    PendingRecordEntity(id = it.id, type = it.type, planId = it.planId, clientId = it.clientId, payload = it.payload, localSnapshot = it.localSnapshot, scope = it.scope)
+                }
+                override suspend fun byClientId(scope: String, clientId: String) = all(scope).firstOrNull { it.clientId == clientId }
+                override suspend fun byId(scope: String, id: Long) = all(scope).firstOrNull { it.id == id }
+                override suspend fun delete(scope: String, ids: List<Long>) {
+                    state.pending.removeAll { it.scope == scope && it.id in ids }
+                }
+                override suspend fun deleteByClientId(scope: String, clientId: String) = Unit
+                override suspend fun replaceProtectedPlanId(scope: String, oldId: Long, newId: Long) = Unit
+                override suspend fun behaviorDetails(scope: String) = emptyList<PendingRecordEntity>()
+            }
+
+            override fun planTypeSnapshotDao() = object : PlanTypeSnapshotDao {
+                override suspend fun all(scope: String) = emptyList<PlanTypeSnapshotEntity>()
+                override suspend fun upsert(rows: List<PlanTypeSnapshotEntity>) = Unit
+                override suspend fun clear(scope: String) = Unit
+            }
+
+            override fun userPluginDao() = object : UserPluginDao {
+                override suspend fun upsertAll(items: List<UserPluginEntity>) = Unit
+                override suspend fun active(scope: String) = emptyList<UserPluginEntity>()
+                override suspend fun all(scope: String) = emptyList<UserPluginEntity>()
+                override suspend fun byPluginId(scope: String, pluginId: String): UserPluginEntity? = null
+                override suspend fun delete(scope: String, pluginId: String) = Unit
+                override suspend fun deleteScope(scope: String) = Unit
+            }
+
+            override fun pluginRecordDao() = object : PluginRecordDao {
+                override suspend fun upsertAll(items: List<PluginRecordEntity>) = Unit
+                override suspend fun all(scope: String) = emptyList<PluginRecordEntity>()
+                override suspend fun allForPlugin(scope: String, pluginId: String) = emptyList<PluginRecordEntity>()
+                override suspend fun activeForPlugin(scope: String, pluginId: String) = emptyList<PluginRecordEntity>()
+                override suspend fun byKey(scope: String, pluginId: String, recordKey: String): PluginRecordEntity? = null
+                override suspend fun countActiveForPlugin(scope: String, pluginId: String) = 0
+                override suspend fun delete(scope: String, pluginId: String, recordKey: String) = Unit
+                override suspend fun deleteScope(scope: String) = Unit
+            }
+
+            override fun executionHistoryDao() = object : ExecutionHistoryDao {
+                override suspend fun all(scope: String) = emptyList<ExecutionHistoryEntity>()
+                override suspend fun forDates(scope: String, fromDate: String, throughDate: String) = emptyList<ExecutionHistoryEntity>()
+                override suspend fun upsert(rows: List<ExecutionHistoryEntity>) = Unit
+                override suspend fun insert(row: ExecutionHistoryEntity) = Unit
+                override suspend fun mapPlan(scope: String, oldId: Long, newId: Long) = Unit
+                override suspend fun deleteScope(scope: String) = Unit
+                override suspend fun cursor(scope: String): RecordHistoryCursor? = null
+                override suspend fun saveCursor(value: RecordHistoryCursor) = Unit
+            }
+
+            override fun behaviorHistoryDao() = object : BehaviorHistoryDao {
+                override suspend fun all(scope: String) = emptyList<BehaviorHistoryEntity>()
+                override suspend fun upsert(rows: List<BehaviorHistoryEntity>) = Unit
+                override suspend fun insert(row: BehaviorHistoryEntity) = Unit
+                override suspend fun deleteScope(scope: String) = Unit
+            }
+
+            override fun behaviorAggregateDao() = object : BehaviorAggregateDao {
+                override suspend fun upsertAll(items: List<BehaviorAggregateEntity>) = Unit
+                override suspend fun deleteByPlanId(scope: String, id: Long) = Unit
+                override suspend fun add(scope: String, planId: Long, packageName: String, sourceLevel: String, durationMs: Long, endedAt: String?) = Unit
+                override suspend fun all(scope: String) = emptyList<BehaviorAggregateEntity>()
+            }
+
+            override fun strategySnapshotDao() = object : StrategySnapshotDao {
+                override suspend fun upsertAll(strategies: List<StrategySnapshotEntity>) = Unit
+                override suspend fun upsertRemote(strategies: List<StrategySnapshotEntity>) = Unit
+                override suspend fun all(scope: String) = emptyList<StrategySnapshotEntity>()
+                override suspend fun clear(scope: String) = Unit
+                override suspend fun replacePlanId(scope: String, oldPlanId: Long, newPlanId: Long) = Unit
+                override suspend fun updateVersion(scope: String, planId: Long, version: Long) = Unit
+                override suspend fun byPlanId(scope: String, planId: Long): StrategySnapshotEntity? = null
+                override suspend fun deleteByPlanId(scope: String, planId: Long) = Unit
+            }
+
+            override fun relocationNonceDao() = object : RelocationNonceDao {
+                override suspend fun isConsumed(nonce: String) = false
+                override suspend fun allNonces() = emptyList<String>()
+                override suspend fun insert(entity: ConsumedRelocationNonceEntity) = Unit
+            }
+        }
+
+        val runner = RecordScopeRunner(
+            database = fakeRoomDb,
+            historyScope = { "ns:dst\n42" },
+            txRunner = { block ->
+                supportDb.beginTransaction()
+                try {
+                    val result = block()
+                    supportDb.setTransactionSuccessful()
+                    result
+                } finally {
+                    supportDb.endTransaction()
+                }
+            },
+        )
+        val historyStore = ExecutionHistoryStore(runner, PlanStrategyLocalStore(runner))
+        historyStore.acceptGuestData(listOf("local\nlocal"))
+
+        val dstJournalIdentities = state.pending.filter { it.scope == "ns:dst\n42" && it.type == "journal_identity" }
+        assertEquals(setOf(9001L, 9002L), dstJournalIdentities.mapNotNull { it.planId }.toSet())
+        val migratedGuestJournalIdentity = dstJournalIdentities.first { it.planId == 9001L }
+        assertTrue(migratedGuestJournalIdentity.payload!!.toLong() < -1L)
+        assertEquals("journal-identity-${migratedGuestJournalIdentity.payload}", migratedGuestJournalIdentity.clientId)
+
+        val migratedGuestJournalRow = state.journals.first { it.content == "Guest Offline Journal" }
+        assertEquals("ns:dst\n42", migratedGuestJournalRow.scope)
+        assertEquals(migratedGuestJournalIdentity.payload!!.toLong(), migratedGuestJournalRow.id)
+
+        val migratedPlanIdentity = state.pending.first { it.scope == "ns:dst\n42" && it.type == "plan_identity" }
+        assertEquals(9001L, migratedPlanIdentity.planId)
+        assertTrue(migratedPlanIdentity.payload!!.toLong() < -1L)
+        assertEquals("plan-identity-${migratedPlanIdentity.payload}", migratedPlanIdentity.clientId)
         assertEquals(-1L, state.plans.first { it.scope == "ns:dst\n42" }.id)
     }
 }

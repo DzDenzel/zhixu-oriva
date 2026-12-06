@@ -462,4 +462,63 @@ class RelocationVerifierTest {
         assertEquals(listOf(null to "ns:trusted-1\n42"), recovered)
         assertNull(store.data.first()[stringPreferencesKey("pending_relocation_journal_v1")])
     }
+
+    @Test
+    fun clearProvisionalSessionPreservesUnverifiedNamespaceSoRetryPromotesOfflineWrites() = withTempStore { store ->
+        val pair = generateEcKeyPair("secp256r1")
+        val pubB64 = Base64.getEncoder().encodeToString(pair.public.encoded)
+        val instanceUuid = "2c6f9664-1c46-4b9f-9710-cac1de5e389d"
+        val configA = ConnectionConfig(
+            instanceLabel = "PreNsRetry",
+            apiBaseUrl = "https://retry-prens.example.com/api/v1/",
+            pluginsCatalogUrl = "https://retry-prens.example.com/api/v1/plugins/catalog/",
+            lanAllowed = false,
+        )
+        TokenStore.restore(store)
+        TokenStore.changeConnection(store, configA)
+        store.edit { p ->
+            p.remove(stringPreferencesKey("active_namespace_id_v1"))
+            p.remove(stringPreferencesKey("trusted_namespaces_v1"))
+            p.remove(booleanPreferencesKey("auth_provisional_v1"))
+            p[stringPreferencesKey("token")] = "legacy-pre-ns-tok"
+            p[longPreferencesKey("user_id")] = 55L
+            p[longPreferencesKey("device_id")] = 9L
+            p[booleanPreferencesKey("signed_in")] = true
+            p[booleanPreferencesKey("auth_signed_out")] = false
+        }
+
+        // 1. Pre-namespace restore allocates durable nsA and quarantines offline writes in quarantine:nsA\n55
+        ConnectionStore.restore(store)
+        TokenStore.restore(store)
+        val nsA = requireNotNull(TokenStore.state.value.namespaceId)
+        val offlineWriteScope = TokenStore.state.value.dataScope
+        assertEquals("quarantine:$nsA\n55", offlineWriteScope)
+
+        // 2. Offline verification fails -> clearProvisionalSession clears auth but keeps nsA intact
+        TokenStore.clearProvisionalSession(store)
+        assertFalse(TokenStore.hasSession)
+        assertTrue(TokenStore.state.value.signedOut)
+        assertEquals(nsA, ConnectionStore.state.value.namespaceId)
+
+        // 3. User retries login on the same URL and enrollInstanceIdentity succeeds -> promotes quarantine:nsA\n55!
+        TokenStore.save(
+            store = store,
+            value = AuthSession("tok-retry", 55L, 9L, signedIn = true),
+            expectedConnection = ConnectionStore.state.value,
+            provisional = true,
+        )
+        assertEquals(nsA, ConnectionStore.state.value.namespaceId)
+        assertEquals(offlineWriteScope, TokenStore.state.value.dataScope)
+
+        val migrated = mutableListOf<Pair<String, String>>()
+        val enrolled = TokenStore.enrollInstanceIdentity(
+            store = store,
+            expectedConnection = ConnectionStore.state.value,
+            instanceUuid = instanceUuid,
+            publicKey = pubB64,
+        ) { src, dst -> migrated += src to dst }
+        assertEquals(TokenStore.EnrollmentResult.ENROLLED, enrolled)
+        assertEquals(listOf(offlineWriteScope to "$nsA\n55"), migrated)
+        assertEquals("$nsA\n55", TokenStore.state.value.dataScope)
+    }
 }

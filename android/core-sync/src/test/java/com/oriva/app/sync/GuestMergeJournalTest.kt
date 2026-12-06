@@ -4,6 +4,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -38,13 +39,42 @@ class GuestMergeJournalTest {
         assertNull(journal.read("ns:123\n9"))
         assertTrue(disk.data.value.asMap().isEmpty())
 
+        val wrongUserSameNsOffer = GuestMergeOffer(listOf("local\nlocal", "ns:123\n999"), 7, 3, "ns:123\n42", "tok-7")
+        journal.save(wrongUserSameNsOffer)
+        assertNull(journal.read("ns:123\n42"))
+        assertTrue(disk.data.value.asMap().isEmpty())
+
         val validOffer = GuestMergeOffer(listOf("local\nlocal", "ns:123\n7"), 7, 4, "ns:123\n9", "tok-7")
         journal.save(validOffer)
         assertEquals(validOffer, journal.read("ns:123\n9"))
 
-        journal.saveGuestProof(7L, "tok-7")
-        assertEquals("tok-7", journal.guestProof(7L))
-        journal.clearGuestProof(7L)
-        assertNull(journal.guestProof(7L))
+        journal.saveGuestProof("ns:123", 7L, "tok-7")
+        assertEquals("tok-7", journal.guestProof("ns:123", 7L))
+        assertNull(journal.guestProof("ns:other", 7L))
+        journal.clearGuestProof("ns:123", 7L)
+        assertNull(journal.guestProof("ns:123", 7L))
+    }
+
+    @Test fun concurrentReadCleanupPreservesNewerValidOffer() = runBlocking {
+        val k = stringPreferencesKey("pending_guest_merge:ns:123\n9")
+        val staleBadOffer = GuestMergeOffer(listOf("https://evil.example\n7"), 7, 1, "ns:123\n9", "stale-tok")
+        val freshValidOffer = GuestMergeOffer(listOf("local\nlocal", "ns:123\n7"), 7, 2, "ns:123\n9", "fresh-tok")
+        val freshRaw = kotlinx.serialization.json.Json.encodeToString(freshValidOffer)
+        var injected = false
+        val racingDisk = object : DataStore<Preferences> {
+            override val data = MutableStateFlow<Preferences>(emptyPreferences())
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+                if (!injected && data.value[k]?.contains("evil.example") == true) {
+                    // Simulate another writer persisting freshValidOffer after read() observed staleBadOffer
+                    injected = true
+                    data.value = data.value.toMutablePreferences().apply { this[k] = freshRaw }
+                }
+                return transform(data.value).also { data.value = it }
+            }
+        }
+        val journal = GuestMergeJournal(racingDisk)
+        journal.save(staleBadOffer)
+        assertNull(journal.read("ns:123\n9"))
+        assertEquals(freshValidOffer, journal.read("ns:123\n9"))
     }
 }

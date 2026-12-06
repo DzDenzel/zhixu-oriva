@@ -14,6 +14,7 @@ import kotlinx.serialization.json.Json
 internal class RecordScopeRunner(
     val database: OrivaDatabase,
     private val historyScope: () -> String = ::currentHistoryScope,
+    private val txRunner: (suspend (suspend () -> Any?) -> Any?)? = null,
 ) {
     private val boundScope = ThreadLocal<String?>()
 
@@ -33,8 +34,12 @@ internal class RecordScopeRunner(
 
     fun dataScope(): String = boundScope.get() ?: historyScope()
 
+    @Suppress("UNCHECKED_CAST")
     suspend fun <T> scopedTransaction(block: suspend () -> T): T =
-        withContext(boundScope.asContextElement(dataScope())) { database.withTransaction { block() } }
+        withContext(boundScope.asContextElement(dataScope())) {
+            if (txRunner != null) txRunner.invoke { block() } as T
+            else database.withTransaction { block() }
+        }
 
     suspend fun seedLegacyHistory() {
         if (pendingDao.byClientId("history-migration-v7") != null) return

@@ -520,13 +520,27 @@ class AppSync private constructor(context: Context) {
         recoverPendingRelocationIfNeeded()
         val previous = TokenStore.state.value
         val guestId = auth.guestUserId ?: previous.session.guestUserId
-        val sources = selectLoginGuestMergeSources(previous, connection)
+        val sources = selectLoginGuestMergeSources(previous, connection, guestId)
         val count = records.guestContentCount(sources)
         val sourceScope = if (sources.size > 1) sources.last() else null
-        val proof = if (!previous.session.signedIn && previous.session.userId == guestId) previous.session.token else sourceScope?.let { mergeJournal.proof(it) }
-        if (proof != null) {
+        val previousVerifiedNs = previous.namespaceId?.takeIf {
+            !previous.session.signedIn &&
+                previous.identityVerified &&
+                !previous.provisional &&
+                isOpaqueNamespaceId(it) &&
+                it == connection.namespaceId &&
+                guestId != null &&
+                previous.session.userId == guestId &&
+                previous.dataScope == "$it\n$guestId"
+        }
+        val proof = if (previousVerifiedNs != null) {
+            previous.session.token ?: sourceScope?.let { mergeJournal.proof(it) }
+        } else {
+            null
+        }
+        if (proof != null && previousVerifiedNs != null && guestId != null) {
             if (sourceScope != null) mergeJournal.saveProof(sourceScope, proof)
-            if (guestId != null) mergeJournal.saveGuestProof(guestId, proof)
+            mergeJournal.saveGuestProof(previousVerifiedNs, guestId, proof)
         }
 
         // Commit session in quarantine first (provisional = true) guarded by expectedFenceEpoch, and
@@ -548,7 +562,14 @@ class AppSync private constructor(context: Context) {
             throw t
         }
 
-        val accountScope = TokenStore.state.value.dataScope
+        val enrolledState = TokenStore.state.value
+        val enrolledNs = enrolledState.namespaceId?.takeIf {
+            enrolledState.identityVerified && !enrolledState.provisional && isOpaqueNamespaceId(it)
+        }
+        if (proof != null && enrolledNs != null && guestId != null && enrolledNs == previousVerifiedNs) {
+            mergeJournal.saveGuestProof(enrolledNs, guestId, proof)
+        }
+        val accountScope = enrolledState.dataScope
         val offer = resolveRetainedGuestMergeOffer(
             mergeJournal = mergeJournal,
             sources = sources,
@@ -556,6 +577,7 @@ class AppSync private constructor(context: Context) {
             count = count,
             accountScope = accountScope,
             directProof = proof,
+            enrolledNamespaceId = enrolledNs,
         )
         // Write before switching identity so a process death cannot hide the pending decision.
         if (offer.count > 0 || guestId != null) mergeJournal.save(offer)
@@ -570,15 +592,24 @@ class AppSync private constructor(context: Context) {
 
     suspend fun chooseGuestMerge(merge: Boolean) = withSessionChange {
         val offer = mergeOffer.value ?: return@withSessionChange
+        if (!isAllowedGuestMergeOffer(offer)) {
+            mergeJournal.clearOfferAndProofs(offer)
+            mergeOffer.value = null
+            throw IllegalArgumentException("拒绝合并来源未校验或包含历史 URL 作用域的游客数据")
+        }
         check(offer.accountScope == records.currentScope()) { "登录账号已变化" }
-        if (merge) mergeGuest(offer) else { mergeJournal.clear(offer.accountScope); mergeOffer.value = null }
+        if (merge) mergeGuest(offer) else { mergeJournal.clearOfferAndProofs(offer); mergeOffer.value = null }
     }
 
     private suspend fun mergeGuest(offer: GuestMergeOffer): Long {
+        if (!isAllowedGuestMergeOffer(offer)) {
+            mergeJournal.clearOfferAndProofs(offer)
+            mergeOffer.value = null
+            throw IllegalArgumentException("拒绝合并来源未校验或包含历史 URL 作用域的游客数据")
+        }
         check(TokenStore.canSync && !TokenStore.state.value.provisional && TokenStore.state.value.identityVerified) {
             "实例身份尚未完成校验，无法合并游客数据"
         }
-        require(isAllowedGuestMergeOffer(offer)) { "拒绝合并来源未校验或包含历史 URL 作用域的游客数据" }
         val response = api.merge(MergeRequest(offer.guestId, offer.guestToken))
         check(response.code == 0 && response.data != null) { "游客合并未确认，内容已保留" }
         records.acceptGuestData(offer.sourceScopes)
@@ -586,8 +617,7 @@ class AppSync private constructor(context: Context) {
         val reminders = com.oriva.app.record.ScheduleReminderScheduler(app)
         records.schedules().forEach { reminders.schedule(it) }
         try { client.pull() } catch (c: CancellationException) { throw c } catch (_: Exception) {}
-        mergeJournal.clear(offer.accountScope)
-        offer.guestId?.let { mergeJournal.clearGuestProof(it) }
+        mergeJournal.clearOfferAndProofs(offer)
         mergeOffer.value = null
         return offer.count.toLong()
     }
@@ -863,15 +893,21 @@ internal suspend fun resolveRetainedGuestMergeOffer(
     count: Int,
     accountScope: String,
     directProof: String?,
+    enrolledNamespaceId: String? = null,
 ): GuestMergeOffer {
+    val accountNs = accountScope.substringBefore('\n', "")
+    val verifiedNs = enrolledNamespaceId?.takeIf { isOpaqueNamespaceId(it) && it == accountNs }
     val existingOffer = mergeJournal.read(accountScope)?.takeIf { it.guestId == guestId }
     val combinedSources = buildList {
         addAll(sources)
         if (existingOffer != null) addAll(existingOffer.sourceScopes)
-    }.distinct()
+    }.distinct().filter { scope ->
+        scope == "local\nlocal" ||
+            (guestId != null && isOpaqueNamespaceId(accountNs) && scope == "$accountNs\n$guestId")
+    }
     val resolvedProof = directProof
         ?: existingOffer?.guestToken
-        ?: guestId?.let { mergeJournal.guestProof(it) }
+        ?: if (guestId != null && verifiedNs != null) mergeJournal.guestProof(verifiedNs, guestId) else null
     val resolvedCount = if (existingOffer != null) maxOf(count, existingOffer.count) else count
     return GuestMergeOffer(combinedSources, guestId, resolvedCount, accountScope, resolvedProof)
 }
@@ -879,13 +915,19 @@ internal suspend fun resolveRetainedGuestMergeOffer(
 internal fun selectLoginGuestMergeSources(
     previous: AuthState,
     connection: ConnectionState,
+    guestId: Long? = null,
 ): List<String> = buildList {
     add("local\nlocal")
+    val prevNs = previous.namespaceId
     if (!previous.session.signedIn &&
         previous.identityVerified &&
         !previous.provisional &&
-        !previous.namespaceId.isNullOrBlank() &&
-        previous.namespaceId == connection.namespaceId
+        prevNs != null &&
+        isOpaqueNamespaceId(prevNs) &&
+        prevNs == connection.namespaceId &&
+        guestId != null &&
+        previous.session.userId == guestId &&
+        previous.dataScope == "${connection.namespaceId}\n$guestId"
     ) {
         add(previous.dataScope)
     }
