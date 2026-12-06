@@ -245,6 +245,7 @@ fun SettingsDetailScreen(
                     dialogError = null
                     loginJob = scope.launch {
                         val loginConnection = ConnectionStore.state.value
+                        val loginFenceEpoch = TokenStore.currentFenceEpoch()
                         try {
                             val deviceUid = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) ?: "android-dev"
                             val result = try {
@@ -268,7 +269,7 @@ fun SettingsDetailScreen(
                             if (result.code == 0 && auth?.token != null) {
                                 try {
                                     if (!loginAttempts.isCurrent(attempt)) throw CancellationException("登录操作已取消")
-                                    val merged = sync.commitLogin(auth, loginConnection)
+                                    val merged = sync.commitLogin(auth, loginConnection, loginFenceEpoch)
                                     accountLabel = account
                                     feedback(if (merged != null) "登录成功，已合并 $merged 条本机内容" else "登录成功")
                                 } catch (e: CancellationException) { throw e }
