@@ -228,7 +228,7 @@ class AppSyncSecurityTest {
             identityVerified = false,
             provisional = true,
         )
-        assertEquals(listOf("local\nlocal"), selectLoginGuestMergeSources(unverifiedGuest, connState))
+        assertEquals(listOf("local\nlocal"), selectLoginGuestMergeSources(unverifiedGuest, connState, guestId = 77L))
 
         val sameVerifiedNamespaceGuest = com.oriva.app.api.AuthState(
             session = AuthSession("g-tok-ok", 77L, 5L, signedIn = false),
@@ -239,12 +239,16 @@ class AppSyncSecurityTest {
         )
         assertEquals(
             listOf("local\nlocal", "${connState.namespaceId}\n77"),
-            selectLoginGuestMergeSources(sameVerifiedNamespaceGuest, connState),
+            selectLoginGuestMergeSources(sameVerifiedNamespaceGuest, connState, guestId = 77L),
+        )
+        assertEquals(
+            listOf("local\nlocal"),
+            selectLoginGuestMergeSources(sameVerifiedNamespaceGuest, connState, guestId = 88L),
         )
     }
 
     @Test
-    fun signedOutGuestMergeProofSurvivesSignOutAndRejectsDisallowedSourceScopes() = runBlocking {
+    fun signedOutGuestMergeProofSurvivesSignOutWithinNamespaceAndNeverLeaksAcrossInstances() = runBlocking {
         val testRoot = File("build/sync-security-tests").apply { mkdirs() }
         val directory = Files.createTempDirectory(testRoot.toPath(), "oriva-sync-sec").toFile()
         val file = File(directory, "test.preferences_pb")
@@ -255,30 +259,44 @@ class AppSyncSecurityTest {
         )
         try {
             val mergeJournal = GuestMergeJournal(store)
-            mergeJournal.saveGuestProof(7L, "guest-proof-7")
-            mergeJournal.saveProof("ns-1\n7", "guest-proof-7")
+            mergeJournal.saveGuestProof("ns-1", 7L, "tok-A")
+            mergeJournal.saveProof("ns-1\n7", "tok-A")
 
-            // After explicit sign-out before re-login, guest proof is recovered by guestId even if directProof == null
-            val resolvedAfterSignOut = resolveRetainedGuestMergeOffer(
+            // After explicit sign-out before re-login on Instance A (verified ns-1), guest proof is recovered cleanly
+            val resolvedOnInstanceA = resolveRetainedGuestMergeOffer(
                 mergeJournal = mergeJournal,
                 sources = listOf("local\nlocal"),
                 guestId = 7L,
                 count = 2,
                 accountScope = "ns-1\n99",
                 directProof = null,
+                enrolledNamespaceId = "ns-1",
             )
-            assertEquals("guest-proof-7", resolvedAfterSignOut.guestToken)
-            assertEquals(listOf("local\nlocal"), resolvedAfterSignOut.sourceScopes)
-            assertTrue(isAllowedGuestMergeOffer(resolvedAfterSignOut))
+            assertEquals("tok-A", resolvedOnInstanceA.guestToken)
+            assertEquals(listOf("local\nlocal"), resolvedOnInstanceA.sourceScopes)
+            assertTrue(isAllowedGuestMergeOffer(resolvedOnInstanceA))
 
-            // Retaining prior pending offer preserves its namespace guest source & proof across re-login
+            // P0 regression: Switching to Instance B (verified ns-2) returning same guestId = 7 NEVER retrieves tok-A!
+            val resolvedOnInstanceB = resolveRetainedGuestMergeOffer(
+                mergeJournal = mergeJournal,
+                sources = listOf("local\nlocal"),
+                guestId = 7L,
+                count = 2,
+                accountScope = "ns-2\n99",
+                directProof = null,
+                enrolledNamespaceId = "ns-2",
+            )
+            assertNull(resolvedOnInstanceB.guestToken)
+            assertNull(mergeJournal.guestProof("ns-2", 7L))
+
+            // Retaining prior pending offer preserves its namespace guest source & proof across re-login on ns-1
             mergeJournal.save(
                 GuestMergeOffer(
                     sourceScopes = listOf("local\nlocal", "ns-1\n7"),
                     guestId = 7L,
                     count = 5,
                     accountScope = "ns-1\n99",
-                    guestToken = "guest-proof-7",
+                    guestToken = "tok-A",
                 ),
             )
             val retainedRelogin = resolveRetainedGuestMergeOffer(
@@ -288,13 +306,21 @@ class AppSyncSecurityTest {
                 count = 1,
                 accountScope = "ns-1\n99",
                 directProof = null,
+                enrolledNamespaceId = "ns-1",
             )
             assertEquals(listOf("local\nlocal", "ns-1\n7"), retainedRelogin.sourceScopes)
             assertEquals(5, retainedRelogin.count)
-            assertEquals("guest-proof-7", retainedRelogin.guestToken)
+            assertEquals("tok-A", retainedRelogin.guestToken)
             assertTrue(isAllowedGuestMergeOffer(retainedRelogin))
 
-            // URL & quarantine source scopes are strictly rejected by offer validation
+            // Clearing offer & proofs removes ALL copies (accountScope offer, proofKey, guestProofKey)
+            mergeJournal.clearOfferAndProofs(retainedRelogin)
+            assertNull(mergeJournal.read("ns-1\n99"))
+            assertNull(mergeJournal.proof("ns-1\n7"))
+            assertNull(mergeJournal.guestProof("ns-1", 7L))
+
+            // Wrong-user same-namespace, URL, and quarantine source scopes are strictly rejected
+            assertFalse(isAllowedGuestMergeOffer(GuestMergeOffer(listOf("local\nlocal", "ns-1\n999"), 7L, 1, "ns-1\n42", "tok")))
             assertFalse(isAllowedGuestMergeOffer(GuestMergeOffer(listOf("http://evil.example\n7"), 7L, 1, "ns-1\n99", "tok")))
             assertFalse(isAllowedGuestMergeOffer(GuestMergeOffer(listOf("https://evil.example\n7"), 7L, 1, "ns-1\n99", "tok")))
             assertFalse(isAllowedGuestMergeOffer(GuestMergeOffer(listOf("quarantine:pending\n7"), 7L, 1, "ns-1\n99", "tok")))

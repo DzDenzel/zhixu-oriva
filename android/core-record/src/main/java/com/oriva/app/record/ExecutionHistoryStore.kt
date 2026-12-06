@@ -161,9 +161,11 @@ internal class ExecutionHistoryStore(
             database.pluginRecordDao().deleteScope(source)
             check(sourcePlans.none { row -> planDao.all().any { it.id == row.id } } &&
                 sourceSchedules.none { row -> scheduleDao.all().any { it.id == row.id } }) { "合并身份冲突，游客内容已保留" }
-            reconcileGuestJournalsBeforeMove(source)
             val sql = database.openHelper.writableDatabase
-            remapAndMoveGuestTables(sql, source, destination, owner)
+            OrivaDatabase.remapCollidingNegativeIds(sql, source, destination)
+            OrivaDatabase.updateSyncConflictScopes(sql, source, destination)
+            reconcileGuestJournalsBeforeMove(source)
+            moveGuestTables(sql, source, destination, owner)
             historyDao.all(source).forEach { historyDao.insert(it.copy(scope = destination)) }
             historyDao.deleteScope(source)
             moveBehaviorScope(source, destination)
@@ -517,6 +519,20 @@ internal class ExecutionHistoryStore(
     }
 
     companion object {
+        internal fun moveGuestTables(
+            sql: androidx.sqlite.db.SupportSQLiteDatabase,
+            source: String,
+            destination: String,
+            owner: Long,
+        ) {
+            listOf("plan_snapshot", "schedule_snapshot", "journal_snapshot").forEach {
+                sql.execSQL("UPDATE $it SET scope=?,userId=? WHERE scope=?", arrayOf(destination, owner, source))
+            }
+            listOf("strategy_snapshot", "pending_record", "behavior_aggregate").forEach {
+                sql.execSQL("UPDATE $it SET scope=? WHERE scope=?", arrayOf(destination, source))
+            }
+        }
+
         internal fun remapAndMoveGuestTables(
             sql: androidx.sqlite.db.SupportSQLiteDatabase,
             source: String,
@@ -525,12 +541,7 @@ internal class ExecutionHistoryStore(
         ) {
             OrivaDatabase.remapCollidingNegativeIds(sql, source, destination)
             OrivaDatabase.updateSyncConflictScopes(sql, source, destination)
-            listOf("plan_snapshot", "schedule_snapshot", "journal_snapshot").forEach {
-                sql.execSQL("UPDATE $it SET scope=?,userId=? WHERE scope=?", arrayOf(destination, owner, source))
-            }
-            listOf("strategy_snapshot", "pending_record", "behavior_aggregate").forEach {
-                sql.execSQL("UPDATE $it SET scope=? WHERE scope=?", arrayOf(destination, source))
-            }
+            moveGuestTables(sql, source, destination, owner)
         }
 
         internal suspend fun sampleHistoryCursor(

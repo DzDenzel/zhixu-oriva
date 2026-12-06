@@ -335,23 +335,20 @@ object TokenStore {
         ApiClient.cancelAllRequests()
         writerFence.incrementAndGet()
         val conn = ConnectionStore.state.value
-        val activeNs = conn.namespaceId?.takeIf { conn.identityVerified }
+        val activeNs = conn.namespaceId
         val committed = store.edit { p ->
             captureLegacyOwner(p)
             p.remove(tokenKey); p.remove(userKey); p.remove(deviceKey); p.remove(guestKey); p.remove(signedInKey)
             p.remove(provisionalKey)
             p[signedOutKey] = true
-            if (!conn.identityVerified) {
-                p.remove(activeNamespaceIdKey)
-            }
         }
         synchronized(stateLock) {
             ConnectionStore.publish(
                 config = conn.config,
                 namespaceId = activeNs,
-                boundInstanceId = if (activeNs != null) conn.boundInstanceId else null,
-                relocationPublicKey = if (activeNs != null) conn.relocationPublicKey else null,
-                identityVerified = activeNs != null,
+                boundInstanceId = if (conn.identityVerified) conn.boundInstanceId else null,
+                relocationPublicKey = if (conn.identityVerified) conn.relocationPublicKey else null,
+                identityVerified = conn.identityVerified,
             )
             publishIdentity(
                 AuthState(
@@ -361,8 +358,8 @@ object TokenStore {
                     dataOwnerInstance = committed[dataOwnerInstanceKey],
                     hasSignedInBefore = committed[everSignedInKey] ?: state.value.hasSignedInBefore,
                     namespaceId = activeNs,
-                    boundInstanceId = if (activeNs != null) conn.boundInstanceId else null,
-                    identityVerified = activeNs != null,
+                    boundInstanceId = if (conn.identityVerified) conn.boundInstanceId else null,
+                    identityVerified = conn.identityVerified,
                     provisional = false,
                 )
             )
