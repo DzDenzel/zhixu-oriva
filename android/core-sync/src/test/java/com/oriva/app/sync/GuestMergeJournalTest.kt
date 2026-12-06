@@ -45,14 +45,72 @@ class GuestMergeJournalTest {
         assertTrue(disk.data.value.asMap().isEmpty())
 
         val validOffer = GuestMergeOffer(listOf("local\nlocal", "ns:123\n7"), 7, 4, "ns:123\n9", "tok-7")
+        journal.saveGuestProof("ns:123", 7L, "tok-7")
         journal.save(validOffer)
         assertEquals(validOffer, journal.read("ns:123\n9"))
 
-        journal.saveGuestProof("ns:123", 7L, "tok-7")
         assertEquals("tok-7", journal.guestProof("ns:123", 7L))
         assertNull(journal.guestProof("ns:other", 7L))
         journal.clearGuestProof("ns:123", 7L)
         assertNull(journal.guestProof("ns:123", 7L))
+    }
+
+    @Test fun readSanitizesUnprovenEmbeddedLegacyTokenWhilePreservingGuestChoice() = runBlocking {
+        val disk = object : DataStore<Preferences> {
+            override val data = MutableStateFlow<Preferences>(emptyPreferences())
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences) = transform(data.value).also { data.value = it }
+        }
+        val journal = GuestMergeJournal(disk)
+
+        // Pre-upgrade tainted state: Instance A proof exists for ns-A:7, while ns-B offer has copied "tok-A"
+        // with NO verified guestProof("ns-B", 7) on disk.
+        journal.saveGuestProof("ns-A", 7L, "tok-A")
+        val legacyTaintedOffer = GuestMergeOffer(
+            sourceScopes = listOf("local\nlocal"),
+            guestId = 7L,
+            count = 3,
+            accountScope = "ns-B\n42",
+            guestToken = "tok-A",
+        )
+        journal.save(legacyTaintedOffer)
+
+        val sanitized = journal.read("ns-B\n42")
+        assertEquals(
+            GuestMergeOffer(
+                sourceScopes = listOf("local\nlocal"),
+                guestId = 7L,
+                count = 3,
+                accountScope = "ns-B\n42",
+                guestToken = null,
+            ),
+            sanitized,
+        )
+        // Verify DataStore entry itself was sanitized and no longer contains tok-A
+        val rawAfter = disk.data.value[stringPreferencesKey("pending_guest_merge:ns-B\n42")]
+        assertNotNull(rawAfter)
+        assertFalse(rawAfter!!.contains("tok-A"))
+        assertEquals(sanitized, journal.read("ns-B\n42"))
+
+        // Concurrent write protection during legacy token sanitization
+        val k = stringPreferencesKey("pending_guest_merge:ns-B\n42")
+        val concurrentlyUpdatedOffer = GuestMergeOffer(listOf("local\nlocal"), 7L, 5, "ns-B\n42", "tok-B")
+        val concurrentRaw = kotlinx.serialization.json.Json.encodeToString(concurrentlyUpdatedOffer)
+        var simulatedRace = false
+        val racingDisk = object : DataStore<Preferences> {
+            override val data = MutableStateFlow<Preferences>(emptyPreferences())
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+                if (!simulatedRace && data.value[k]?.contains("tok-A") == true) {
+                    simulatedRace = true
+                    data.value = data.value.toMutablePreferences().apply { this[k] = concurrentRaw }
+                }
+                return transform(data.value).also { data.value = it }
+            }
+        }
+        val racingJournal = GuestMergeJournal(racingDisk)
+        racingJournal.saveGuestProof("ns-B", 7L, "tok-B")
+        racingJournal.save(legacyTaintedOffer)
+        assertNull(racingJournal.read("ns-B\n42")!!.guestToken)
+        assertEquals(concurrentlyUpdatedOffer, racingJournal.read("ns-B\n42"))
     }
 
     @Test fun concurrentReadCleanupPreservesNewerValidOffer() = runBlocking {
@@ -73,6 +131,7 @@ class GuestMergeJournalTest {
             }
         }
         val journal = GuestMergeJournal(racingDisk)
+        journal.saveGuestProof("ns:123", 7L, "fresh-tok")
         journal.save(staleBadOffer)
         assertNull(journal.read("ns:123\n9"))
         assertEquals(freshValidOffer, journal.read("ns:123\n9"))
