@@ -211,4 +211,51 @@ class JournalMigrationAndProtectionTest {
         assertEquals(1L, followUpPayload.item.baseVersion)
         assertEquals(0, followUpPayload.item.status)
     }
+
+    @Test
+    fun `acknowledging delete with live remoteStatus 1 enqueues follow-up delete while remoteStatus 0 clears outbox`() = runBlocking {
+        val scope = "ns:test\n42"
+        val harness = FakeJournalHarness(scope)
+        harness.journals += JournalSnapshotEntity(
+            id = -12L,
+            userId = 42L,
+            clientId = "j-cid-lost-create",
+            entryDate = "2026-12-06",
+            content = "丢失回执草稿已删",
+            status = 0,
+            version = 0L,
+            scope = scope,
+        )
+        val unackedDelete = SyncJournalItem(
+            id = null,
+            baseVersion = null,
+            clientId = "j-cid-lost-create",
+            entryDate = "2026-12-06",
+            content = "丢失回执草稿已删",
+            status = 0,
+        )
+        val sent = PendingRecordEntity(
+            id = 3L,
+            type = "journal_upsert",
+            planId = null,
+            clientId = "journal-delete-3",
+            payload = Json.encodeToString(JournalPendingUpsert(-12L, null, unackedDelete)),
+            scope = scope,
+        )
+        harness.pending += sent
+
+        // Server returns existing live status = 1 for lost-create clientId -> follow-up delete (id=99, status=0) IS required
+        harness.store.acknowledgeJournal(sent = sent, serverId = 99L, version = 1L, remoteStatus = 1)
+
+        val followUp = harness.pending.filter { it.type == "journal_upsert" }.single()
+        val followUpPayload = Json.decodeFromString<JournalPendingUpsert>(followUp.payload!!)
+        assertEquals(99L, followUpPayload.localId)
+        assertEquals(1L, followUpPayload.baseVersion)
+        assertEquals(99L, followUpPayload.item.id)
+        assertEquals(0, followUpPayload.item.status)
+
+        // When that follow-up delete is ACKed with remoteStatus = 0, outbox clears with zero further delete
+        harness.store.acknowledgeJournal(sent = followUp, serverId = 99L, version = 2L, remoteStatus = 0)
+        assertTrue(harness.pending.none { it.type == "journal_upsert" })
+    }
 }
