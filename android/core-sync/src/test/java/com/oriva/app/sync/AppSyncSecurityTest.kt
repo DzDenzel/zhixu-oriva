@@ -12,10 +12,12 @@ import com.oriva.app.api.RelocationVerifier
 import com.oriva.app.api.TokenStore
 import com.oriva.app.api.dto.ApiResponse
 import com.oriva.app.api.dto.InstanceIdentityResponse
+import com.oriva.app.api.dto.MergeRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import okio.FileSystem
 import okio.Path.Companion.toPath
@@ -326,6 +328,129 @@ class AppSyncSecurityTest {
             assertFalse(isAllowedGuestMergeOffer(GuestMergeOffer(listOf("https://evil.example\n7"), 7L, 1, "ns-1\n99", "tok")))
             assertFalse(isAllowedGuestMergeOffer(GuestMergeOffer(listOf("quarantine:pending\n7"), 7L, 1, "ns-1\n99", "tok")))
         } finally {
+            job.cancelAndJoin()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun legacyEmbeddedBearerFromInstanceANeverReachesInstanceBOnDirectRecoveryOrRelogin() = runBlocking {
+        val testRoot = File("build/sync-security-tests").apply { mkdirs() }
+        val directory = Files.createTempDirectory(testRoot.toPath(), "oriva-sync-p0").toFile()
+        val file = File(directory, "test.preferences_pb")
+        val job = SupervisorJob()
+        val store = PreferenceDataStoreFactory.create(
+            storage = OkioStorage(FileSystem.SYSTEM, PreferencesSerializer, producePath = { file.absolutePath.toPath() }),
+            scope = CoroutineScope(Dispatchers.IO + job),
+        )
+        try {
+            val kpB = generateEcKeyPair()
+            val uuidB = "2c6f9664-1c46-4b9f-9710-cac1de5e389b"
+            val configB = ConnectionConfig(
+                instanceLabel = "InstanceB",
+                apiBaseUrl = "https://b.example.com/api/v1/",
+                pluginsCatalogUrl = "https://b.example.com/api/v1/plugins/catalog/",
+                lanAllowed = false,
+            )
+            TokenStore.restore(store)
+            TokenStore.changeConnection(store, configB)
+            TokenStore.save(store, AuthSession("acct-b-tok", 99L, 2L, signedIn = true), provisional = true)
+            verifyAndEnrollInstanceIdentity(
+                store = store,
+                expectedConnection = ConnectionStore.state.value,
+                fetchIdentity = { nonce -> signedIdentityResponse(uuidB, kpB, nonce) },
+                migrateScope = { _, _ -> },
+            )
+            val nsB = requireNotNull(TokenStore.state.value.namespaceId)
+            val accountScopeB = "$nsB\n99"
+            assertEquals(accountScopeB, TokenStore.state.value.dataScope)
+
+            val mergeJournal = GuestMergeJournal(store)
+            // Seed Instance A proof AND a pre-upgrade legacy offer on Instance B containing "tok-A"
+            // with NO verified guestProof(nsB, 7L) on disk.
+            mergeJournal.saveGuestProof("ns-A", 7L, "tok-A")
+            val legacyTaintedOffer = GuestMergeOffer(
+                sourceScopes = listOf("local\nlocal"),
+                guestId = 7L,
+                count = 4,
+                accountScope = accountScopeB,
+                guestToken = "tok-A",
+            )
+            mergeJournal.save(legacyTaintedOffer)
+
+            // Path 1A: Direct recovery via read() preserves count/guestId/sourceScopes and strips tok-A
+            val recoveredOffer = mergeJournal.read(accountScopeB)
+            assertEquals(
+                GuestMergeOffer(listOf("local\nlocal"), 7L, 4, accountScopeB, null),
+                recoveredOffer,
+            )
+
+            // Path 1B: Direct merge execution (even if passed a tainted GuestMergeOffer directly) NEVER sends tok-A
+            val mergeOfferState = MutableStateFlow<GuestMergeOffer?>(legacyTaintedOffer)
+            val capturedRequests = mutableListOf<MergeRequest>()
+            val acceptedSources = mutableListOf<List<String>>()
+            executeVerifiedGuestMerge(
+                offer = legacyTaintedOffer,
+                authState = TokenStore.state.value,
+                canSync = TokenStore.canSync,
+                mergeJournal = mergeJournal,
+                mergeOfferState = mergeOfferState,
+                callMergeApi = { req ->
+                    capturedRequests += req
+                    ApiResponse(0, "ok", "merged")
+                },
+                onAccepted = { verifiedOffer -> acceptedSources += verifiedOffer.sourceScopes },
+            )
+            assertEquals(listOf(MergeRequest(7L, null)), capturedRequests)
+            assertEquals(listOf(listOf("local\nlocal")), acceptedSources)
+            assertNull(mergeOfferState.value)
+
+            // Path 2: Re-login via resolveRetainedGuestMergeOffer preserves offer choice with guestToken = null
+            mergeJournal.save(legacyTaintedOffer)
+            val reloginOffer = resolveRetainedGuestMergeOffer(
+                mergeJournal = mergeJournal,
+                sources = listOf("local\nlocal"),
+                guestId = 7L,
+                count = 1,
+                accountScope = accountScopeB,
+                directProof = null,
+                enrolledNamespaceId = nsB,
+            )
+            assertEquals(4, reloginOffer.count)
+            assertEquals(7L, reloginOffer.guestId)
+            assertEquals(listOf("local\nlocal"), reloginOffer.sourceScopes)
+            assertNull(reloginOffer.guestToken)
+
+            // Sanity check: verified proof under (nsB, 7) IS sent properly on same-namespace merge
+            mergeJournal.saveGuestProof(nsB, 7L, "tok-B")
+            val verifiedOfferB = GuestMergeOffer(listOf("local\nlocal", "$nsB\n7"), 7L, 2, accountScopeB, "tok-B")
+            mergeJournal.save(verifiedOfferB)
+            assertEquals(verifiedOfferB, mergeJournal.read(accountScopeB))
+            capturedRequests.clear()
+            executeVerifiedGuestMerge(
+                offer = verifiedOfferB,
+                authState = TokenStore.state.value,
+                canSync = TokenStore.canSync,
+                mergeJournal = mergeJournal,
+                mergeOfferState = MutableStateFlow(verifiedOfferB),
+                callMergeApi = { req ->
+                    capturedRequests += req
+                    ApiResponse(0, "ok", "merged")
+                },
+                onAccepted = {},
+            )
+            assertEquals(listOf(MergeRequest(7L, "tok-B")), capturedRequests)
+            assertNull(mergeJournal.guestProof(nsB, 7L))
+            // Instance A proof untouched
+            assertEquals("tok-A", mergeJournal.guestProof("ns-A", 7L))
+        } finally {
+            val cleanFile = File(directory, "clean.preferences_pb")
+            val cleanStore = PreferenceDataStoreFactory.create(
+                storage = OkioStorage(FileSystem.SYSTEM, PreferencesSerializer, producePath = { cleanFile.absolutePath.toPath() }),
+                scope = CoroutineScope(Dispatchers.IO + job),
+            )
+            ConnectionStore.restore(cleanStore)
+            TokenStore.restore(cleanStore)
             job.cancelAndJoin()
             directory.deleteRecursively()
         }

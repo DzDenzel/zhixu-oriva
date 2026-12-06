@@ -45,12 +45,27 @@ class GuestMergeJournal(private val preferences: DataStore<Preferences>) {
 
     suspend fun read(scope: String): GuestMergeOffer? = lock.withLock {
         val k = key(scope)
-        val raw = preferences.data.first()[k] ?: return@withLock null
+        val prefsSnapshot = preferences.data.first()
+        val raw = prefsSnapshot[k] ?: return@withLock null
         val parsed = runCatching { json.decodeFromString<GuestMergeOffer>(raw) }.getOrNull()
             ?.takeIf { offer -> offer.accountScope == scope && isAllowedGuestMergeOffer(offer) }
         if (parsed == null) {
             preferences.edit { prefs -> if (prefs[k] == raw) prefs.remove(k) }
             return@withLock null
+        }
+        if (parsed.guestToken != null) {
+            val accountNs = parsed.accountScope.substringBefore('\n', "")
+            val verifiedProof = if (parsed.guestId != null && isOpaqueNamespaceId(accountNs)) {
+                prefsSnapshot[guestProofKey(accountNs, parsed.guestId)]
+            } else {
+                null
+            }
+            if (verifiedProof == null || parsed.guestToken != verifiedProof) {
+                val sanitized = parsed.copy(guestToken = null)
+                val sanitizedRaw = json.encodeToString(sanitized)
+                preferences.edit { prefs -> if (prefs[k] == raw) prefs[k] = sanitizedRaw }
+                return@withLock sanitized
+            }
         }
         parsed
     }

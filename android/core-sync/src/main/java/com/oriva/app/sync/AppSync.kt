@@ -601,26 +601,21 @@ class AppSync private constructor(context: Context) {
         if (merge) mergeGuest(offer) else { mergeJournal.clearOfferAndProofs(offer); mergeOffer.value = null }
     }
 
-    private suspend fun mergeGuest(offer: GuestMergeOffer): Long {
-        if (!isAllowedGuestMergeOffer(offer)) {
-            mergeJournal.clearOfferAndProofs(offer)
-            mergeOffer.value = null
-            throw IllegalArgumentException("拒绝合并来源未校验或包含历史 URL 作用域的游客数据")
-        }
-        check(TokenStore.canSync && !TokenStore.state.value.provisional && TokenStore.state.value.identityVerified) {
-            "实例身份尚未完成校验，无法合并游客数据"
-        }
-        val response = api.merge(MergeRequest(offer.guestId, offer.guestToken))
-        check(response.code == 0 && response.data != null) { "游客合并未确认，内容已保留" }
-        records.acceptGuestData(offer.sourceScopes)
-        afterGuestMerge(offer.sourceScopes, records.currentScope())
-        val reminders = com.oriva.app.record.ScheduleReminderScheduler(app)
-        records.schedules().forEach { reminders.schedule(it) }
-        try { client.pull() } catch (c: CancellationException) { throw c } catch (_: Exception) {}
-        mergeJournal.clearOfferAndProofs(offer)
-        mergeOffer.value = null
-        return offer.count.toLong()
-    }
+    private suspend fun mergeGuest(offer: GuestMergeOffer): Long = executeVerifiedGuestMerge(
+        offer = offer,
+        authState = TokenStore.state.value,
+        canSync = TokenStore.canSync,
+        mergeJournal = mergeJournal,
+        mergeOfferState = mergeOffer,
+        callMergeApi = { req -> api.merge(req) },
+        onAccepted = { verifiedOffer ->
+            records.acceptGuestData(verifiedOffer.sourceScopes)
+            afterGuestMerge(verifiedOffer.sourceScopes, records.currentScope())
+            val reminders = com.oriva.app.record.ScheduleReminderScheduler(app)
+            records.schedules().forEach { reminders.schedule(it) }
+            try { client.pull() } catch (c: CancellationException) { throw c } catch (_: Exception) {}
+        },
+    )
 
     /** Identity commit/merge cannot overlap an automatic transfer authenticated as the old identity. */
     suspend fun <T> withSessionChange(block: suspend () -> T): T = sessionLock.withLock {
@@ -886,6 +881,62 @@ class AppSync private constructor(context: Context) {
     }
 }
 
+internal suspend fun resolveVerifiedMergeBearer(
+    offer: GuestMergeOffer,
+    authState: AuthState,
+    canSync: Boolean,
+    mergeJournal: GuestMergeJournal,
+): String? {
+    check(canSync && !authState.provisional && authState.identityVerified) {
+        "实例身份尚未完成校验，无法合并游客数据"
+    }
+    require(isAllowedGuestMergeOffer(offer)) {
+        "拒绝合并来源未校验或包含历史 URL 作用域的游客数据"
+    }
+    val enrolledNs = authState.namespaceId?.takeIf { isOpaqueNamespaceId(it) }
+        ?: error("实例命名空间无效，无法合并游客数据")
+    val accountNs = offer.accountScope.substringBefore('\n', "")
+    check(accountNs == enrolledNs && offer.accountScope == authState.dataScope) {
+        "登录账号或实例已变化"
+    }
+    return offer.guestId?.let { gid -> mergeJournal.guestProof(enrolledNs, gid) }
+}
+
+internal suspend fun executeVerifiedGuestMerge(
+    offer: GuestMergeOffer,
+    authState: AuthState,
+    canSync: Boolean,
+    mergeJournal: GuestMergeJournal,
+    mergeOfferState: kotlinx.coroutines.flow.MutableStateFlow<GuestMergeOffer?>,
+    callMergeApi: suspend (MergeRequest) -> ApiResponse<*>,
+    onAccepted: suspend (GuestMergeOffer) -> Unit,
+): Long {
+    if (!isAllowedGuestMergeOffer(offer)) {
+        mergeJournal.clearOfferAndProofs(offer)
+        mergeOfferState.value = null
+        throw IllegalArgumentException("拒绝合并来源未校验或包含历史 URL 作用域的游客数据")
+    }
+    val verifiedSendToken = resolveVerifiedMergeBearer(
+        offer = offer,
+        authState = authState,
+        canSync = canSync,
+        mergeJournal = mergeJournal,
+    )
+    val sanitizedOffer = if (offer.guestToken != null && offer.guestToken != verifiedSendToken) {
+        offer.copy(guestToken = null).also { clean ->
+            if (mergeOfferState.value == offer) mergeOfferState.value = clean
+        }
+    } else {
+        offer.copy(guestToken = verifiedSendToken)
+    }
+    val response = callMergeApi(MergeRequest(offer.guestId, verifiedSendToken))
+    check(response.code == 0 && response.data != null) { "游客合并未确认，内容已保留" }
+    onAccepted(sanitizedOffer)
+    mergeJournal.clearOfferAndProofs(offer)
+    mergeOfferState.value = null
+    return offer.count.toLong()
+}
+
 internal suspend fun resolveRetainedGuestMergeOffer(
     mergeJournal: GuestMergeJournal,
     sources: List<String>,
@@ -906,7 +957,6 @@ internal suspend fun resolveRetainedGuestMergeOffer(
             (guestId != null && isOpaqueNamespaceId(accountNs) && scope == "$accountNs\n$guestId")
     }
     val resolvedProof = directProof
-        ?: existingOffer?.guestToken
         ?: if (guestId != null && verifiedNs != null) mergeJournal.guestProof(verifiedNs, guestId) else null
     val resolvedCount = if (existingOffer != null) maxOf(count, existingOffer.count) else count
     return GuestMergeOffer(combinedSources, guestId, resolvedCount, accountScope, resolvedProof)
