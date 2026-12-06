@@ -241,7 +241,7 @@ internal class JournalLocalStore(
         runner.recordAcknowledgement("journal", serverId, queued.baseVersion, version)
         val current = journalDao.byId(queued.localId)
         val localIsDeleted = current == null || current.status == 0
-        val needsRemoteDelete = localIsDeleted && remoteStatus != 0
+        val needsRemoteDelete = localIsDeleted && queued.item.status != 0 && remoteStatus != 0
         if (queued.localId != serverId) journalDao.delete(serverId)
         if (current != null) {
             journalDao.delete(queued.localId)
