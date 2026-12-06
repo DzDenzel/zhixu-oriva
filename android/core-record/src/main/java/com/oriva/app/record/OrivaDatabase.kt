@@ -338,6 +338,7 @@ abstract class OrivaDatabase : RoomDatabase() {
                             }
                         }
                         "journal_delete" -> payload?.toLongOrNull()?.let { journalMap[it] }?.let { nextPayload = it.toString() }
+                        "journal_attempted" -> payload?.toLongOrNull()?.let { journalMap[it] }?.let { nextPayload = it.toString() }
                         "local_confirmation" -> payload?.let {
                             val kind = Json.decodeFromString<LocalConfirmation>(it).kind
                             val mappedId = when (kind) {
@@ -547,6 +548,7 @@ abstract class OrivaDatabase : RoomDatabase() {
                             runCatching { Json.decodeFromString<JournalPendingUpsert>(it) }.getOrNull()?.localId?.takeIf { it < 0 }?.let { out.journals += it }
                         }
                         "journal_delete" -> payload?.toLongOrNull()?.takeIf { it < 0 }?.let { out.journals += it }
+                        "journal_attempted" -> payload?.toLongOrNull()?.takeIf { it < 0 }?.let { out.journals += it }
                         "local_confirmation" -> payload?.let {
                             val kind = runCatching { Json.decodeFromString<LocalConfirmation>(it).kind }.getOrNull()
                             val negId = planId?.takeIf { v -> v < 0 }

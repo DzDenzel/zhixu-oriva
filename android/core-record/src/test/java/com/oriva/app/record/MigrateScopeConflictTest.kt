@@ -637,40 +637,8 @@ class MigrateScopeConflictTest {
         assertEquals(-1L, state.plans.first { it.scope == "ns:dst\n42" }.id)
     }
 
-    @Test
-    fun acceptGuestDataEndToEndRemapsCollidingNegativeIdsBeforeJournalReconcile() = runBlocking {
-        val state = FakeDbState().apply {
-            // Destination holds an unsynced live plan -1 and an acknowledged journal_identity(-1 -> 9002)
-            plans += PlanRow("ns:dst\n42", -1L, "Destination Unsynced Plan")
-            pending += PendingRow(
-                scope = "ns:dst\n42",
-                id = 10L,
-                type = "journal_identity",
-                planId = 9002L,
-                clientId = "journal-identity--1",
-                payload = "-1",
-            )
-
-            // Guest source ("local\nlocal") holds BOTH journal_identity(-1 -> 9001) and plan_identity(-1 -> 9001)
-            journals += JournalRow("local\nlocal", -1L, "Guest Offline Journal")
-            pending += PendingRow(
-                scope = "local\nlocal",
-                id = 60L,
-                type = "journal_identity",
-                planId = 9001L,
-                clientId = "journal-identity--1",
-                payload = "-1",
-            )
-            pending += PendingRow(
-                scope = "local\nlocal",
-                id = 61L,
-                type = "plan_identity",
-                planId = 9001L,
-                clientId = "plan-identity--1",
-                payload = "-1",
-            )
-        }
-
+    private fun FakeDbState.asExecutionHistoryStore(destination: String): ExecutionHistoryStore {
+        val state = this
         val supportDb = state.asSupportDb()
         val helper = Proxy.newProxyInstance(
             SupportSQLiteOpenHelper::class.java.classLoader,
@@ -704,7 +672,9 @@ class MigrateScopeConflictTest {
             override fun scheduleSnapshotDao() = object : ScheduleSnapshotDao {
                 override suspend fun replaceLinkedPlanId(scope: String, oldId: Long, newId: Long) = Unit
                 override suspend fun upsertAll(items: List<ScheduleSnapshotEntity>) = Unit
-                override suspend fun all(scope: String) = emptyList<ScheduleSnapshotEntity>()
+                override suspend fun all(scope: String) = state.schedules.filter { it.scope == scope }.map {
+                    ScheduleSnapshotEntity(it.id, 0L, "Sched ${it.id}", "2026-12-06", null, "2026-12-06", null, true, null, null, null, null, it.linkedPlanId, false, null, 1, 1L, scope = it.scope)
+                }
                 override suspend fun byId(scope: String, id: Long): ScheduleSnapshotEntity? = null
                 override suspend fun delete(scope: String, id: Long) = Unit
                 override suspend fun markPlanDeleted(scope: String, planId: Long) = Unit
@@ -823,7 +793,7 @@ class MigrateScopeConflictTest {
 
         val runner = RecordScopeRunner(
             database = fakeRoomDb,
-            historyScope = { "ns:dst\n42" },
+            historyScope = { destination },
             txRunner = { block ->
                 supportDb.beginTransaction()
                 try {
@@ -835,8 +805,44 @@ class MigrateScopeConflictTest {
                 }
             },
         )
-        val historyStore = ExecutionHistoryStore(runner, PlanStrategyLocalStore(runner))
-        historyStore.acceptGuestData(listOf("local\nlocal"))
+        return ExecutionHistoryStore(runner, PlanStrategyLocalStore(runner))
+    }
+
+    @Test
+    fun acceptGuestDataEndToEndRemapsCollidingNegativeIdsBeforeJournalReconcile() = runBlocking {
+        val state = FakeDbState().apply {
+            // Destination holds an unsynced live plan -1 and an acknowledged journal_identity(-1 -> 9002)
+            plans += PlanRow("ns:dst\n42", -1L, "Destination Unsynced Plan")
+            pending += PendingRow(
+                scope = "ns:dst\n42",
+                id = 10L,
+                type = "journal_identity",
+                planId = 9002L,
+                clientId = "journal-identity--1",
+                payload = "-1",
+            )
+
+            // Guest source ("local\nlocal") holds BOTH journal_identity(-1 -> 9001) and plan_identity(-1 -> 9001)
+            journals += JournalRow("local\nlocal", -1L, "Guest Offline Journal")
+            pending += PendingRow(
+                scope = "local\nlocal",
+                id = 60L,
+                type = "journal_identity",
+                planId = 9001L,
+                clientId = "journal-identity--1",
+                payload = "-1",
+            )
+            pending += PendingRow(
+                scope = "local\nlocal",
+                id = 61L,
+                type = "plan_identity",
+                planId = 9001L,
+                clientId = "plan-identity--1",
+                payload = "-1",
+            )
+        }
+
+        state.asExecutionHistoryStore("ns:dst\n42").acceptGuestData(listOf("local\nlocal"))
 
         val dstJournalIdentities = state.pending.filter { it.scope == "ns:dst\n42" && it.type == "journal_identity" }
         assertEquals(setOf(9001L, 9002L), dstJournalIdentities.mapNotNull { it.planId }.toSet())
@@ -853,5 +859,109 @@ class MigrateScopeConflictTest {
         assertTrue(migratedPlanIdentity.payload!!.toLong() < -1L)
         assertEquals("plan-identity-${migratedPlanIdentity.payload}", migratedPlanIdentity.clientId)
         assertEquals(-1L, state.plans.first { it.scope == "ns:dst\n42" }.id)
+    }
+
+    @Test
+    fun acceptGuestDataMergesCollidingLiveNegativePlansSchedulesAndJournalAttempted() = runBlocking {
+        val state = FakeDbState().apply {
+            // Destination holds live offline plan -1, strategy -1, schedule -1, and offline journal -1
+            plans += PlanRow("ns:dst\n42", -1L, "Account Offline Plan")
+            strategies += StrategyRow("ns:dst\n42", -1L, -1L)
+            schedules += ScheduleRow("ns:dst\n42", -1L, -1L)
+            journals += JournalRow("ns:dst\n42", -1L, "Account Offline Journal")
+
+            // Guest source ALSO holds live offline plan -1, strategy -1, schedule -1, journal -1, plus pending upserts & journal_attempted
+            plans += PlanRow("local\nlocal", -1L, "Guest Offline Plan")
+            strategies += StrategyRow("local\nlocal", -1L, -1L)
+            schedules += ScheduleRow("local\nlocal", -1L, -1L)
+            journals += JournalRow("local\nlocal", -1L, "Guest Offline Journal")
+            pending += PendingRow(
+                scope = "local\nlocal",
+                id = 70L,
+                type = "plan_upsert",
+                planId = -1L,
+                clientId = "guest-plan-upsert",
+                payload = Json.encodeToString(SyncPlanItem(id = -1L, name = "Guest Offline Plan", type = "学习", clientId = "gp-1")),
+            )
+            pending += PendingRow(
+                scope = "local\nlocal",
+                id = 71L,
+                type = "strategy_upsert",
+                planId = -1L,
+                clientId = "guest-strategy-upsert",
+                payload = Json.encodeToString(SyncStrategyItem(planId = -1L, blacklistApps = "[]", autoDnd = false)),
+            )
+            pending += PendingRow(
+                scope = "local\nlocal",
+                id = 72L,
+                type = "schedule_upsert",
+                planId = null,
+                clientId = "guest-schedule-upsert",
+                payload = Json.encodeToString(
+                    SchedulePendingUpsert(
+                        localId = -1L,
+                        baseVersion = null,
+                        request = ScheduleUpsertRequest(
+                            title = "Guest Offline Schedule",
+                            startDate = "2026-12-06",
+                            endDate = "2026-12-06",
+                            linkedPlanId = -1L,
+                            clientId = "guest-schedule-upsert",
+                        ),
+                    ),
+                ),
+            )
+            pending += PendingRow(
+                scope = "local\nlocal",
+                id = 73L,
+                type = "journal_attempted",
+                planId = null,
+                clientId = "journal-attempted:g-j-cid",
+                payload = "-1",
+            )
+        }
+
+        state.asExecutionHistoryStore("ns:dst\n42").acceptGuestData(listOf("local\nlocal"))
+
+        val dstPlans = state.plans.filter { it.scope == "ns:dst\n42" }
+        assertEquals(2, dstPlans.size)
+        val guestPlan = dstPlans.first { it.name == "Guest Offline Plan" }
+        assertTrue(guestPlan.id < -1L)
+        assertEquals(-1L, dstPlans.first { it.name == "Account Offline Plan" }.id)
+
+        val guestStrategy = state.strategies.first { it.scope == "ns:dst\n42" && it.planId == guestPlan.id }
+        assertTrue(guestStrategy.id < -1L)
+
+        val dstSchedules = state.schedules.filter { it.scope == "ns:dst\n42" }
+        assertEquals(2, dstSchedules.size)
+        val guestSchedule = dstSchedules.first { it.linkedPlanId == guestPlan.id }
+        assertTrue(guestSchedule.id < -1L)
+
+        val remappedPlanUpsert = Json.decodeFromString<SyncPlanItem>(state.pending.first { it.id == 70L }.payload!!)
+        assertEquals(guestPlan.id, remappedPlanUpsert.id)
+        val remappedStrategyUpsert = Json.decodeFromString<SyncStrategyItem>(state.pending.first { it.id == 71L }.payload!!)
+        assertEquals(guestPlan.id, remappedStrategyUpsert.planId)
+        val remappedScheduleUpsert = Json.decodeFromString<SchedulePendingUpsert>(state.pending.first { it.id == 72L }.payload!!)
+        assertEquals(guestSchedule.id, remappedScheduleUpsert.localId)
+        assertEquals(guestPlan.id, remappedScheduleUpsert.request.linkedPlanId)
+
+        val guestJournal = state.journals.first { it.scope == "ns:dst\n42" && it.content == "Guest Offline Journal" }
+        assertTrue(guestJournal.id < -1L)
+        val attemptedRow = state.pending.first { it.id == 73L }
+        assertEquals("ns:dst\n42", attemptedRow.scope)
+        assertEquals("journal-attempted:g-j-cid", attemptedRow.clientId)
+        assertEquals(guestJournal.id.toString(), attemptedRow.payload)
+
+        // Positive server ID collisions MUST still be rejected before moving
+        val positiveConflict = FakeDbState().apply {
+            plans += PlanRow("local\nlocal", 77L, "Guest Server Plan")
+            plans += PlanRow("ns:dst\n42", 77L, "Account Server Plan")
+        }
+        val failed = runCatching {
+            kotlinx.coroutines.runBlocking {
+                positiveConflict.asExecutionHistoryStore("ns:dst\n42").acceptGuestData(listOf("local\nlocal"))
+            }
+        }.isFailure
+        assertTrue(failed)
     }
 }
