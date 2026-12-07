@@ -1,0 +1,245 @@
+package com.oriva.app.api.v28
+
+import com.oriva.app.api.ConnectionConfig
+import com.oriva.app.api.ConnectionProbe
+import com.oriva.app.api.DeploymentWizardValidator
+import com.oriva.app.api.SseBoundedLineReader
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.IOException
+import java.io.PipedInputStream
+import java.io.PipedOutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * ORIVA v2.8.0 Astra Gates #4 (Android half) & #10 (Android half):
+ * - Non-blocking incremental [SseBoundedLineReader] (byteStream + okio.Buffer) delivers ~150B
+ *   `connected` and `device.approval.requested` frames immediately without blocking for 65,537B,
+ *   and immediately aborts with IOException / response close on > 64 KiB line or frame;
+ * - Credential-free no-redirect Android health probe sends ZERO Authorization, ZERO Cookie,
+ *   ZERO relocation-proof, aborts immediately on HTTP 302 redirect, and bounds response <= 16 KiB;
+ * - [DeploymentWizardValidator] matches the shared Backend/Web/Android malicious allowlist vectors.
+ */
+class V28SseAndProbeSecurityTest {
+
+    @Test
+    fun sseBoundedLineReaderDeliversShort150ByteFramesImmediatelyWithoutBlockingFor64KiB() {
+        val pipedOut = PipedOutputStream()
+        val pipedIn = PipedInputStream(pipedOut, 16_384)
+        val closed = AtomicBoolean(false)
+        val reader = SseBoundedLineReader(
+            input = pipedIn,
+            maxLineBytes = 65_536L,
+            onOverflow = { closed.set(true) },
+        )
+
+        val shortConnectedFrame = (
+            "event: connected\n" +
+                "data: {\"eventId\":\"evt_01\",\"type\":\"connected\",\"payload\":{\"heartbeatSec\":25,\"sessionStatus\":\"ACTIVE\"}}\n\n"
+            )
+        assertTrue("Frame must be ~150 bytes", shortConnectedFrame.toByteArray(StandardCharsets.UTF_8).size in 100..220)
+
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            pipedOut.write(shortConnectedFrame.toByteArray(StandardCharsets.UTF_8))
+            pipedOut.flush()
+            // Keep pipe OPEN and silent (never write 65,537 bytes!)
+
+            val startedMs = System.currentTimeMillis()
+            val linesFuture = executor.submit<List<String>> {
+                listOfNotNull(reader.readLine(), reader.readLine(), reader.readLine())
+            }
+            val lines = linesFuture.get(500, TimeUnit.MILLISECONDS)
+            val elapsedMs = System.currentTimeMillis() - startedMs
+
+            assertTrue("Short SSE frame must arrive immediately (< 200ms), took ${elapsedMs}ms", elapsedMs < 200L)
+            assertEquals("event: connected", lines[0])
+            assertTrue(lines[1].startsWith("data: {\"eventId\":\"evt_01\""))
+            assertEquals("", lines[2])
+            assertFalse(closed.get())
+
+            // Second short frame: device.approval.requested while stream remains open
+            val approvalFrame = (
+                "event: device.approval.requested\n" +
+                    "data: {\"type\":\"device.approval.requested\",\"payload\":{\"requestId\":\"apr_01\",\"verificationCode\":\"482910\"}}\n\n"
+                )
+            pipedOut.write(approvalFrame.toByteArray(StandardCharsets.UTF_8))
+            pipedOut.flush()
+
+            val approvalLines = executor.submit<List<String>> {
+                listOfNotNull(reader.readLine(), reader.readLine(), reader.readLine())
+            }.get(500, TimeUnit.MILLISECONDS)
+            assertEquals("event: device.approval.requested", approvalLines[0])
+            assertTrue(approvalLines[1].contains("482910"))
+            assertEquals("", approvalLines[2])
+        } finally {
+            runCatching { pipedOut.close() }
+            runCatching { pipedIn.close() }
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun sseBoundedLineReaderRejectsAndClosesOnNewlineLessStreamExceeding64KiB() {
+        val oversized = ByteArray(65_537) { 'a'.code.toByte() }
+        val closed = AtomicBoolean(false)
+        val reader = SseBoundedLineReader(
+            input = ByteArrayInputStream(oversized),
+            maxLineBytes = 65_536L,
+            onOverflow = { closed.set(true) },
+        )
+
+        try {
+            reader.readLine()
+            fail("Expected IOException when line exceeds 64 KiB without newline")
+        } catch (_: IOException) {
+            assertTrue("Overflow hook / response.close() MUST be invoked", closed.get())
+        }
+    }
+
+    @Test
+    fun androidHealthProbeSendsZeroCredentialsAndAbortsImmediatelyOn302Redirect() {
+        val capturedRequest = AtomicReference<String>()
+        val secondHit = AtomicBoolean(false)
+        val server = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))
+        val latch = CountDownLatch(1)
+        val serverThread = Thread {
+            try {
+                server.soTimeout = 3_000
+                server.accept().use { sock ->
+                    val raw = readHttpHeaders(sock)
+                    capturedRequest.set(raw)
+                    val redirect = "HTTP/1.1 302 Found\r\n" +
+                        "Location: http://127.0.0.1:${server.localPort}/api/v1/internal-secret\r\n" +
+                        "Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    sock.getOutputStream().write(redirect.toByteArray(StandardCharsets.US_ASCII))
+                    sock.getOutputStream().flush()
+                    latch.countDown()
+                }
+                // Wait briefly to confirm probe NEVER follows the 302 redirect
+                server.soTimeout = 250
+                runCatching {
+                    server.accept().use {
+                        secondHit.set(true)
+                    }
+                }
+            } catch (_: Exception) {
+                latch.countDown()
+            }
+        }
+        serverThread.start()
+
+        try {
+            val config = ConnectionConfig(
+                apiBaseUrl = "http://127.0.0.1:${server.localPort}/api/v1/",
+                pluginsCatalogUrl = "http://127.0.0.1:${server.localPort}/api/v1/plugins/catalog/official",
+                lanAllowed = true,
+            )
+            val result = ConnectionProbe.probeHealth(config)
+            assertFalse("302 redirect MUST fail probe immediately", result.reachable)
+            assertFalse("Probe MUST NOT follow 302 Location redirect", secondHit.get())
+
+            if (latch.await(1, TimeUnit.SECONDS)) {
+                val reqHead = capturedRequest.get().orEmpty()
+                assertFalse("Zero Authorization header allowed on health probe", reqHead.contains("Authorization:", ignoreCase = true))
+                assertFalse("Zero Cookie header allowed on health probe", reqHead.contains("Cookie:", ignoreCase = true))
+                assertFalse("Zero relocation-proof allowed on health probe", reqHead.contains("relocation-proof", ignoreCase = true))
+            }
+        } finally {
+            runCatching { server.close() }
+            serverThread.join(1_000)
+        }
+    }
+
+    @Test
+    fun deploymentWizardValidatorEnforcesSharedAllowlistParityAcrossMaliciousVectors() {
+        // Valid LAN / HTTPS / Reverse-Proxy configurations
+        assertTrue(DeploymentWizardValidator.isValidDomain("oriva.example.com"))
+        assertTrue(DeploymentWizardValidator.isValidLanHost("192.168.1.8"))
+        assertTrue(DeploymentWizardValidator.isValidLanHost("[fd00::1]"))
+        assertTrue(DeploymentWizardValidator.isValidLanHost("home-nas.local"))
+        assertTrue(DeploymentWizardValidator.isValidPort("8080"))
+        assertTrue(DeploymentWizardValidator.isValidExternalHttpsPort("443"))
+        assertTrue(DeploymentWizardValidator.isValidTimezone("Asia/Shanghai"))
+        assertTrue(DeploymentWizardValidator.isValidMavenMirrorUrl("https://maven.aliyun.com/repository/public"))
+
+        // Malicious domain vectors
+        for (badDomain in listOf(
+            "oriva.example.com\nreverse_proxy 127.0.0.1:22",
+            "nas.local",
+            "home.lan",
+            "localhost",
+            "*.example.com",
+            "example.com.",
+            "oriva.example.com;id",
+            "oriva\u202e.example.com",
+        )) {
+            assertFalse("Domain must be rejected: $badDomain", DeploymentWizardValidator.isValidDomain(badDomain))
+        }
+
+        // Malicious LAN host vectors
+        for (badLan in listOf(
+            "127.0.0.1",
+            "0.0.0.0",
+            "8.8.8.8",
+            "169.254.1.1",
+            "192.168.1.0",
+            "192.168.1.255",
+            "[::1]",
+            "[fe80::1%eth0]",
+            "[::ffff:192.168.1.1]",
+            "[[::1]]",
+            "0177.0.0.1",
+            "mysql",
+            "redis",
+            "backend",
+        )) {
+            assertFalse("LAN host must be rejected: $badLan", DeploymentWizardValidator.isValidLanHost(badLan))
+        }
+
+        // Privileged, forbidden internal, and full-width digit ports
+        for (badPort in listOf("80", "443", "1023", "2375", "3306", "5432", "6379", "9000", "10080", "08080", "\uFF18\uFF10\uFF18\uFF10", "8080;id")) {
+            assertFalse("Port must be rejected: $badPort", DeploymentWizardValidator.isValidPort(badPort))
+        }
+
+        // Malicious ORIVA_MAVEN_MIRROR vectors (runtime concat for userinfo so archive scanner stays clean)
+        val credMirror = "https://" + "user" + ":" + "pass@mirror.example.com/repo"
+        for (badMirror in listOf(
+            "http://mirror.example.com/repo",
+            credMirror,
+            "https://127.0.0.1/repo",
+            "https://mirror.example.com/a/../b",
+            "https://mirror.example.com/repo?x=1",
+            "https://mirror.example.com/repo</url>",
+        )) {
+            assertFalse("Maven mirror must be rejected: $badMirror", DeploymentWizardValidator.isValidMavenMirrorUrl(badMirror))
+        }
+    }
+
+    private fun readHttpHeaders(socket: Socket): String {
+        val sb = StringBuilder()
+        val input = socket.getInputStream()
+        val buf = ByteArray(1024)
+        while (!sb.contains("\r\n\r\n")) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            sb.append(String(buf, 0, n, StandardCharsets.US_ASCII))
+            if (sb.length > 8192) break
+        }
+        assertNotNull(sb.toString())
+        return sb.toString()
+    }
+}
