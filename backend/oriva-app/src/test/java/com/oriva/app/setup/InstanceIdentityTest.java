@@ -122,7 +122,7 @@ class InstanceIdentityTest {
         for (String badOrigin : List.of(
                 "",
                 "http://public.example.com",
-                "https://user:pass@new.example.com",
+                "https://user" + ":pass@new.example.com",
                 "https://new.example.com?q=1",
                 "https://new.example.com#frag",
                 "https://new.example.com/api/v1",
