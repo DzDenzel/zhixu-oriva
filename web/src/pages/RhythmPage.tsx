@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type { ApiClient } from '../api/client';
 import { ApiError, StaleSessionError } from '../api/client';
 import { CompletionRing, RhythmBarChart } from '../components/RhythmCharts';
@@ -24,11 +24,12 @@ function observationLabel(sourceLevel: string | null): string {
 }
 
 export interface RhythmPageProps {
+  revision?: number;
   api: ApiClient;
   onNotify: (text: string, tone?: 'ok' | 'warn' | 'error') => void;
 }
 
-export function RhythmPage({ api, onNotify }: RhythmPageProps) {
+export function RhythmPage({ revision = 0, api, onNotify }: RhythmPageProps) {
   const [planTypes, setPlanTypes] = useState(mergePlanTypes);
   const [data, setData] = useState<RhythmSummary | null>(null);
   const [scale, setScale] = useState<'week' | 'month'>('week');
@@ -38,31 +39,44 @@ export function RhythmPage({ api, onNotify }: RhythmPageProps) {
   const [loading, setLoading] = useState(true);
   const [errorText, setErrorText] = useState<string | null>(null);
 
-  async function loadRhythm() {
+  const loadSequence = useRef(0);
+
+  async function loadRhythm(silent = false) {
+    const sequence = ++loadSequence.current;
     const gen = api.getSessionGeneration();
-    setLoading(true);
-    setErrorText(null);
+    const current = () => sequence === loadSequence.current && api.isGenerationCurrent(gen);
+    if (!silent) {
+      setLoading(true);
+      setErrorText(null);
+    }
     try {
       const [summary, metadata] = await Promise.all([
         api.getRhythm(62, getBrowserTimeZone()),
-        api.pullSyncMetadata().catch(() => null),
+        api.pullSyncMetadata(silent).catch(() => null),
       ]);
-      if (!api.isGenerationCurrent(gen)) return;
+      if (!current()) return;
       setData(summary);
       if (metadata) setPlanTypes(mergePlanTypes(metadata.planTypes));
       const todayCell = summary.days.find((d) => d.isToday) ?? summary.days[summary.days.length - 1];
       setSelectedDate(todayCell?.date ?? null);
     } catch (err) {
-      if (err instanceof StaleSessionError) return;
+      if (!current() || silent || err instanceof StaleSessionError) return;
       if (err instanceof ApiError && !err.isUnauthorized) {
         setErrorText(err.message);
       }
     } finally {
-      if (api.isGenerationCurrent(gen)) {
+      if (current()) {
         setLoading(false);
       }
     }
   }
+
+  const lastRevision = useRef(revision);
+  useEffect(() => {
+    if (lastRevision.current === revision) return;
+    lastRevision.current = revision;
+    void loadRhythm(true);
+  }, [revision]);
 
   useEffect(() => {
     void loadRhythm();

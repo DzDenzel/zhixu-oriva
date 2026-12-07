@@ -42,11 +42,11 @@ export function DeleteDialog({ title, onClose, onDelete }: {
   onDelete: () => void;
 }) {
   return (
-    <Dialog title={`删除「${title}」？`} titleId="delete-title" onClose={onClose}>
-      <p class="muted">删除后将无法恢复。</p>
+    <Dialog title={`将「${title}」移入回收站？`} titleId="delete-title" onClose={onClose}>
+      <p class="muted">可在回收站保留期内恢复。</p>
       <div class="row-wrap">
         <button type="button" class="btn" autoFocus onClick={onClose}>取消</button>
-        <button type="button" class="btn btn-danger" onClick={onDelete}>确认删除</button>
+        <button type="button" class="btn btn-danger" onClick={onDelete}>移入回收站</button>
       </div>
     </Dialog>
   );

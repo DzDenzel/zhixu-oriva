@@ -25,6 +25,7 @@ import {
 } from '../utils/payloads';
 
 export interface PlansPageProps {
+  revision?: number;
   api: ApiClient;
   onNotify: (text: string, tone?: 'ok' | 'warn' | 'error') => void;
   draft?: { title: string } | null;
@@ -41,7 +42,7 @@ const WEEKDAY_LABELS = [
   { value: 7, label: '日' },
 ];
 
-export function PlansPage({ api, onNotify, draft, onDraftOpened }: PlansPageProps) {
+export function PlansPage({ revision = 0, api, onNotify, draft, onDraftOpened }: PlansPageProps) {
   const [plans, setPlans] = useState<PlanItem[]>([]);
   const [planTypes, setPlanTypes] = useState<PlanTypeOption[]>(mergePlanTypes());
   const [filterScope, setFilterScope] = useState<'all' | 'active' | 'paused'>('all');
@@ -67,31 +68,44 @@ export function PlansPage({ api, onNotify, draft, onDraftOpened }: PlansPageProp
   const strategyReqSeq = useRef(0);
   const activeStrategyPlanId = useRef<number | null>(null);
 
-  async function loadPlans() {
+  const loadSequence = useRef(0);
+
+  async function loadPlans(silent = false) {
+    const sequence = ++loadSequence.current;
     const gen = api.getSessionGeneration();
-    setLoading(true);
-    setErrorText(null);
+    const current = () => sequence === loadSequence.current && api.isGenerationCurrent(gen);
+    if (!silent) {
+      setLoading(true);
+      setErrorText(null);
+    }
     try {
       const [list, syncMeta] = await Promise.all([
         api.listPlans(),
-        api.pullSyncMetadata().catch(() => null),
+        api.pullSyncMetadata(silent).catch(() => null),
       ]);
-      if (!api.isGenerationCurrent(gen)) return;
+      if (!current()) return;
       setPlans(list);
       if (syncMeta?.planTypes) {
         setPlanTypes(mergePlanTypes(syncMeta.planTypes));
       }
     } catch (err) {
-      if (err instanceof StaleSessionError) return;
+      if (!current() || silent || err instanceof StaleSessionError) return;
       if (err instanceof ApiError && !err.isUnauthorized) {
         setErrorText(err.message);
       }
     } finally {
-      if (api.isGenerationCurrent(gen)) {
+      if (current()) {
         setLoading(false);
       }
     }
   }
+
+  const lastRevision = useRef(revision);
+  useEffect(() => {
+    if (lastRevision.current === revision) return;
+    lastRevision.current = revision;
+    void loadPlans(true);
+  }, [revision]);
 
   useEffect(() => {
     void loadPlans();
@@ -184,8 +198,10 @@ export function PlansPage({ api, onNotify, draft, onDraftOpened }: PlansPageProp
     try {
       await api.deletePlan(plan.id, plan.version);
       if (!api.isGenerationCurrent(gen)) return;
+      loadSequence.current += 1;
+      setLoading(false);
       setPlans((prev) => prev.filter((p) => p.id !== plan.id));
-      onNotify(`已删除「${plan.name}」`);
+      onNotify(`已将「${plan.name}」移入回收站`);
     } catch (err) {
       if (err instanceof StaleSessionError) return;
       if (err instanceof ApiError && err.isConflict) {

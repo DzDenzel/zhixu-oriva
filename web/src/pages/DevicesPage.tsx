@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { ApiClient } from '../api/client';
 import { ApiError, StaleSessionError } from '../api/client';
 import type { DeviceItem, MeResponse } from '../types';
+import { DeploymentWizard } from '../components/DeploymentWizard';
 import { Dialog } from '../components/Dialog';
 import { NavIcon } from '../components/Icons';
 import { copyToClipboard } from '../utils/clipboard';
@@ -12,18 +13,20 @@ import { formatLocalDeviceTime } from '../utils/format';
 import { encodeQr, MAX_QR_BYTES, qrPath } from '../utils/qr';
 
 export interface DevicesPageProps {
+  revision?: number;
   api: ApiClient;
   me: MeResponse | null;
   onNotify: (text: string, tone?: 'ok' | 'warn' | 'error') => void;
   onLogout: () => void;
 }
 
-export function DevicesPage({ api, me, onNotify, onLogout }: DevicesPageProps) {
+export function DevicesPage({ revision = 0, api, me, onNotify, onLogout }: DevicesPageProps) {
   const [devices, setDevices] = useState<DeviceItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [confirmUnbind, setConfirmUnbind] = useState<DeviceItem | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [wizardOpen, setWizardOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
   const [copyStatus, setCopyStatus] = useState('');
   const localBrowser = isLoopback(window.location.hostname);
@@ -42,25 +45,38 @@ export function DevicesPage({ api, me, onNotify, onLogout }: DevicesPageProps) {
   const deviceName = (device: DeviceItem) => device.deviceName ||
     (device.platform === 'web' ? '浏览器' : device.platform === 'android' ? '安卓手机' : '设备');
 
-  async function loadDevices() {
+  const loadSequence = useRef(0);
+
+  async function loadDevices(silent = false) {
+    const sequence = ++loadSequence.current;
     const gen = api.getSessionGeneration();
-    setLoading(true);
-    setErrorText(null);
+    const current = () => sequence === loadSequence.current && api.isGenerationCurrent(gen);
+    if (!silent) {
+      setLoading(true);
+      setErrorText(null);
+    }
     try {
       const list = await api.listDevices();
-      if (!api.isGenerationCurrent(gen)) return;
+      if (!current()) return;
       setDevices(list);
     } catch (err) {
-      if (err instanceof StaleSessionError) return;
+      if (!current() || silent || err instanceof StaleSessionError) return;
       if (err instanceof ApiError && !err.isUnauthorized) {
         setErrorText(err.message);
       }
     } finally {
-      if (api.isGenerationCurrent(gen)) {
+      if (current()) {
         setLoading(false);
       }
     }
   }
+
+  const lastRevision = useRef(revision);
+  useEffect(() => {
+    if (lastRevision.current === revision) return;
+    lastRevision.current = revision;
+    void loadDevices(true);
+  }, [revision]);
 
   useEffect(() => {
     void loadDevices();
@@ -115,6 +131,7 @@ export function DevicesPage({ api, me, onNotify, onLogout }: DevicesPageProps) {
           </p>
         </div>
         <div class="header-actions">
+          <button type="button" class="btn" onClick={() => setWizardOpen(true)}>部署与域名迁移</button>
           <button type="button" class="btn" onClick={() => void loadDevices()} disabled={loading}>
             刷新设备
           </button>
@@ -143,6 +160,7 @@ export function DevicesPage({ api, me, onNotify, onLogout }: DevicesPageProps) {
         </button>
       </section>
 
+      {wizardOpen && <DeploymentWizard api={api} owner={me?.userType === 'OWNER'} onClose={() => setWizardOpen(false)} />}
       {connectOpen && (
         <Dialog title="扫码接入" titleId="connect-title" onClose={() => setConnectOpen(false)}>
           <p>打开手机知序「设置 › 后端连接」，扫码或输入地址，再用当前网页账号登录即可同步。</p>
@@ -201,6 +219,9 @@ export function DevicesPage({ api, me, onNotify, onLogout }: DevicesPageProps) {
                     </span>
                     <h2 class="ledger-title">{deviceName(dev)}</h2>
                     {isCurrent && <span class="tag tag-indigo">当前设备</span>}
+                    {dev.keyBound !== undefined && <span class="tag tag-stone">
+                      {dev.keyBound ? '已绑定设备密钥' : '未绑定设备密钥'}
+                    </span>}
                     <span class={`tag ${dev.online ? 'tag-jade' : 'tag-stone'}`}>
                       {dev.online ? '在线' : '离线'}
                     </span>
@@ -208,6 +229,11 @@ export function DevicesPage({ api, me, onNotify, onLogout }: DevicesPageProps) {
                   <div class="ledger-meta">
                     最近在线 {formatLocalDeviceTime(dev.lastOnlineAt)}
                   </div>
+                  {dev.lastLoginAt && <div class="ledger-meta">
+                    最近登录 {formatLocalDeviceTime(dev.lastLoginAt)}
+                    {dev.lastLoginIp && ` · ${dev.lastLoginIp}`}
+                    {dev.lastLoginLocation && ` · ${dev.lastLoginLocation}`}
+                  </div>}
                 </div>
                 <div class="row-wrap">
                   {!dev.isPrimary && (

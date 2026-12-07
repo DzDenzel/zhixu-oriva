@@ -1,7 +1,9 @@
 import type { ComponentChildren } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
-import type { SyncStatus } from '../api/client';
-import type { MeResponse, ToastMessage } from '../types';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import type { ApiClient, SyncStatus } from '../api/client';
+import { subscribeEvents } from '../api/sse';
+import type { ApprovalRequest, ClientRelease, MeResponse, ToastMessage } from '../types';
+import { ApprovalDialog } from './ApprovalDialog';
 import type { InkThemeMode } from '../utils/session';
 import { navigateTo, type PortalRoute } from '../utils/router';
 import { BrandMark, NavIcon, type NavIconName } from './Icons';
@@ -11,6 +13,8 @@ interface NavEntry {
   icon: NavIconName;
   label: string;
 }
+
+const SYNC_DOMAINS = ['plans', 'schedules', 'journals', 'devices', 'plugins', 'recycle_bin'];
 
 const NAV_ENTRIES: NavEntry[] = [
   { path: '/today', icon: 'today', label: '今日总览' },
@@ -23,6 +27,8 @@ const NAV_ENTRIES: NavEntry[] = [
 ];
 
 export interface ShellProps {
+  api?: ApiClient;
+  onRefresh?: (domains: ReadonlySet<string>) => void;
   currentPath: PortalRoute;
   me: MeResponse | null;
   theme: InkThemeMode;
@@ -37,6 +43,8 @@ export interface ShellProps {
 }
 
 export function Shell({
+  api,
+  onRefresh,
   currentPath,
   me,
   theme,
@@ -50,6 +58,96 @@ export function Shell({
   children,
 }: ShellProps) {
   const [online, setOnline] = useState(() => navigator.onLine);
+  const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
+  const [release, setRelease] = useState<ClientRelease | null>(null);
+  const [ignoredRelease, setIgnoredRelease] = useState(() => {
+    try { return localStorage.getItem('oriva.ignored-release'); } catch { return null; }
+  });
+  const callbacks = useRef({ onRefresh, onLogout });
+  callbacks.current = { onRefresh, onLogout };
+  const deviceId = me?.deviceId;
+  const userId = me?.userId;
+
+  useEffect(() => {
+    if (!api?.fetchEvents || deviceId == null) return;
+    let live = true;
+    let firstConnection = true;
+    let releaseSequence = 0;
+    let refreshTimer: ReturnType<typeof setTimeout>;
+    const domains = new Set<string>();
+    const resolved = new Set<string>();
+    setApprovals([]);
+    setRelease(null);
+    function enqueue(request: ApprovalRequest) {
+      if (!live || resolved.has(request.requestId) || !(Date.parse(request.expiresAt) > Date.now())) return;
+      setApprovals((items) => items.some((item) => item.requestId === request.requestId) ? items : [...items, request]);
+    }
+    function refresh(next: string[]) {
+      for (const domain of next) {
+        if (SYNC_DOMAINS.includes(domain)) domains.add(domain);
+      }
+      if (domains.size === 0) return;
+      clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        const active = new Set(domains);
+        domains.clear();
+        callbacks.current.onRefresh?.(active);
+      }, 500);
+    }
+    function loadRelease() {
+      const sequence = ++releaseSequence;
+      void api!.getRelease().then((info) => {
+        if (live && sequence === releaseSequence) setRelease(info);
+      }).catch(() => {});
+    }
+    loadRelease();
+
+    const stop = subscribeEvents(api, {
+      onEvent: (event) => {
+        if (event.userId !== userId) return;
+        switch (event.type) {
+          case 'connected':
+            void api.listPendingApprovals().then((requests) => requests.forEach(enqueue)).catch(() => {});
+            if (!firstConnection) refresh(SYNC_DOMAINS);
+            firstConnection = false;
+            break;
+          case 'sync.nudge':
+            if (event.payload.sourceDeviceId !== deviceId && Array.isArray(event.payload.domains)) refresh(event.payload.domains);
+            break;
+          case 'device.approval.requested':
+            enqueue(event.payload);
+            break;
+          case 'device.approval.resolved':
+            resolved.add(event.payload.requestId);
+            setApprovals((items) => items.filter((item) => item.requestId !== event.payload.requestId));
+            break;
+          case 'device.revoked':
+            if (event.payload.revokedDeviceId === deviceId) callbacks.current.onLogout();
+            else refresh(['devices']);
+            break;
+          case 'release.updated':
+            loadRelease();
+            break;
+        }
+      },
+      onTerminal: (status, code) => {
+        if (status === 401 || code === 1001) callbacks.current.onLogout();
+      },
+    });
+    return () => {
+      live = false;
+      stop();
+      clearTimeout(refreshTimer);
+    };
+  }, [api, deviceId, userId]);
+
+  const approval = approvals[0];
+  const releaseUrl = (() => {
+    try {
+      const url = new URL(release?.releasePageUrl ?? '');
+      return url.protocol === 'https:' && !url.username && !url.password ? url.href : undefined;
+    } catch { return undefined; }
+  })();
   useEffect(() => {
     const update = () => setOnline(navigator.onLine);
     window.addEventListener('online', update);
@@ -117,6 +215,25 @@ export function Shell({
             </div>
           )}
 
+          {release?.comparison === 'UPGRADE_REQUIRED' &&
+            <p class="notice notice-brass">客户端需升级至 {release.minClientVersion}。</p>}
+          {release?.comparison === 'UPDATE_AVAILABLE' && ignoredRelease !== release.recommendedClientVersion && (
+            <div class="stack-sm">
+              {releaseUrl ? <a href={releaseUrl} target="_blank" rel="noopener noreferrer">
+                发现新版本 {release.recommendedClientVersion}</a> : <span>发现新版本 {release.recommendedClientVersion}</span>}
+              <button type="button" class="btn btn-sm btn-ghost" onClick={() => {
+                setIgnoredRelease(release.recommendedClientVersion);
+                try { localStorage.setItem('oriva.ignored-release', release.recommendedClientVersion); } catch { /* Memory remains available. */ }
+              }}>忽略此版本</button>
+            </div>
+          )}
+          {release?.comparison === 'SERVER_BEHIND' && me?.userType === 'OWNER' &&
+            <button type="button" class="btn btn-sm" onClick={() => navigateTo('/devices')}>前往设备管理升级服务端</button>}
+          <a class={`nav-link${currentPath === '/recycle-bin' ? ' is-active' : ''}`} href="/recycle-bin"
+            aria-current={currentPath === '/recycle-bin' ? 'page' : undefined} onClick={(event) => {
+              event.preventDefault();
+              navigateTo('/recycle-bin');
+            }}>回收站</a>
           <div class="sidebar-actions">
             <button
               type="button"
@@ -135,6 +252,8 @@ export function Shell({
 
       <main class="main-stage">{children}</main>
 
+      {api && approval && <ApprovalDialog api={api} key={approval.requestId} request={approval}
+        onClose={() => setApprovals((items) => items.filter((item) => item.requestId !== approval.requestId))} />}
       {toast && (
         <div class="toast-host" role="status" aria-live="polite">
           <div

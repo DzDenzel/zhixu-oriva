@@ -12,6 +12,7 @@ export const PORTAL_ROUTES = [
   '/rhythm',
   '/devices',
   '/plugins',
+  '/recycle-bin',
   '/extension',
 ] as const;
 

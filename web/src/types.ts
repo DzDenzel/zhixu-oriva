@@ -21,10 +21,68 @@ export interface MeResponse {
 
 /** POST /api/v1/auth/login 响应（对应 AuthResponse） */
 export interface AuthResponse {
-  token: string;
+  token: string | null;
   userId: number;
-  deviceId: number;
+  deviceId: number | null;
   guestUserId?: number | null;
+  approvalStatus?: 'APPROVED' | 'PENDING_APPROVAL';
+  approvalRequestId?: string | null;
+  pendingToken?: string | null;
+  verificationCode?: string | null;
+  expiresAt?: string | null;
+  expiresInSec?: number | null;
+  onlineTrustedDeviceCount?: number | null;
+  allDevicesOffline?: boolean | null;
+  fallbackMethods?: ('ACCOUNT_OTP' | 'ADMIN_CONSOLE')[] | null;
+}
+
+export type ApprovalStatus = 'PENDING' | 'APPROVED' | 'DENIED' | 'EXPIRED';
+export interface ApprovalPoll {
+  requestId: string;
+  status: ApprovalStatus;
+  expiresAt: string;
+  onlineTrustedDeviceCount: number;
+}
+
+export interface ApprovalRequest {
+  requestId: string;
+  newDeviceName: string;
+  platform: string;
+  loginAt: string;
+  ip: string;
+  coarseLocation: string;
+  verificationCode: string;
+  decisionNonce: string;
+  expiresAt: string;
+  expiresInSec: number;
+}
+
+interface EventPayloads {
+  connected: { heartbeatSec: number; sessionStatus: 'ACTIVE' | 'PENDING_APPROVAL'; serverVersion: string };
+  'sync.nudge': { domains: string[]; sourceDeviceId: number; revisionHint: number };
+  'device.approval.requested': ApprovalRequest;
+  'device.approval.resolved': { requestId: string; status: Exclude<ApprovalStatus, 'PENDING'>; resolvedByDeviceId: number | null; resolvedAt: string };
+  'device.revoked': { revokedDeviceId: number; reason: 'UNBOUND_BY_USER' };
+  'release.updated': { serverVersion: string; recommendedClientVersion: string };
+}
+
+export type ServerEvent = {
+  [K in keyof EventPayloads]: {
+    eventId: string; type: K; occurredAt: string; userId: number;
+    targetDeviceId: number | null; payload: EventPayloads[K];
+  }
+}[keyof EventPayloads];
+
+export interface ClientRelease {
+  serverVersion: string;
+  minClientVersion: string;
+  recommendedClientVersion: string;
+  migrationVersion: string;
+  apiContractVersion: number;
+  capabilities: string[];
+  comparison: 'UPGRADE_REQUIRED' | 'UPDATE_AVAILABLE' | 'UP_TO_DATE' | 'SERVER_BEHIND' | 'UNKNOWN';
+  releasePageUrl: string;
+  androidDownloadUrl: string | null;
 }
 
 /** GET /api/v1/devices 项（对应 Device） */
@@ -39,6 +97,10 @@ export interface DeviceItem {
   createdAt: string;
   updatedAt: string;
   online: boolean | null;
+  lastLoginAt?: string | null;
+  lastLoginIp?: string | null;
+  lastLoginLocation?: string | null;
+  keyBound?: boolean;
 }
 
 /** 计划重复规则（对应 RepeatRule，透传服务端扩展字段） */
@@ -272,6 +334,28 @@ export interface JournalUpsertPayload {
   content: string;
 }
 
+export type RecycleKind = 'plans' | 'schedules' | 'journals';
+export type SyncOperation = 'UPSERT' | 'TRASH' | 'RESTORE' | 'PURGE';
+export type Recycled<T> = T & { deletedAt: string; purgeAt: string };
+export interface RecycleBin {
+  retentionDays: number;
+  plans: Recycled<PlanItem>[];
+  schedules: Recycled<ScheduleItem>[];
+  journals: Recycled<JournalItem>[];
+}
+
+type SyncMutation<T> =
+  | (T & { operation: 'UPSERT'; id: number; baseVersion: number })
+  | (T & { operation: 'UPSERT' | 'TRASH'; id?: null; clientId: string })
+  | { operation: Exclude<SyncOperation, 'UPSERT'>; id: number; baseVersion: number };
+export interface SyncEntityPush {
+  plans?: SyncMutation<Omit<PlanUpsertPayload, 'repeatRule' | 'remindMethods'> & {
+    repeatRule?: string | null; remindMethods?: string | null; status?: number;
+  }>[];
+  schedules?: SyncMutation<ScheduleUpsertPayload>[];
+  journals?: SyncMutation<JournalUpsertPayload>[];
+}
+
 /** 自定义计划类型（来自 GET /api/v1/sync/pull） */
 export interface SyncPlanTypeView {
   typeKey: string;
@@ -323,9 +407,19 @@ export interface CachedPlugin {
   requiredCapabilities?: string[];
 }
 
-export interface PluginSyncResult {
-  results: { key: string; ok: boolean; code: number; version?: number }[];
+export interface SyncPushResult {
+  results: {
+    key: string;
+    ok: boolean;
+    code: number;
+    message?: string | null;
+    id?: number | null;
+    version?: number | null;
+    clientId?: string | null;
+    status?: number | null;
+  }[];
 }
+export type PluginSyncResult = SyncPushResult;
 
 /** 插件目录（对应 PluginCatalogController 原始 JSON 及 REQ-037 形态 B catalog.json） */
 export interface PluginCatalogEntry {

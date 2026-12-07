@@ -8,6 +8,7 @@ import { JournalPage } from './pages/JournalPage';
 import { LoginPage } from './pages/LoginPage';
 import { PlansPage } from './pages/PlansPage';
 import { PluginsPage } from './pages/PluginsPage';
+import { RecycleBinPage } from './pages/RecycleBinPage';
 import { RhythmPage } from './pages/RhythmPage';
 import { SchedulesPage } from './pages/SchedulesPage';
 import { TodayPage } from './pages/TodayPage';
@@ -29,6 +30,7 @@ export interface AppProps {
 }
 
 export function App({ apiClient, initialPath }: AppProps) {
+  const [revisions, setRevisions] = useState<Record<string, number>>({});
   const [pathname, setPathname] = useState<string>(
     () => initialPath ?? (typeof window !== 'undefined' ? window.location.pathname : '/'),
   );
@@ -129,6 +131,24 @@ export function App({ apiClient, initialPath }: AppProps) {
       window.removeEventListener('online', sync);
     };
   }, [pluginSession]);
+  useEffect(() => {
+    if (!me || !authenticated) return;
+    let active = true;
+    void api.ensureDeviceKey?.(me).then((bound) => {
+      if (active && bound) setRevisions((previous) => ({ ...previous, devices: (previous.devices ?? 0) + 1 }));
+    });
+    return () => { active = false; };
+  }, [api, me, generation, authenticated]);
+
+  function refreshDomains(domains: ReadonlySet<string>) {
+    setRevisions((previous) => {
+      const next = { ...previous };
+      for (const domain of domains) next[domain] = (next[domain] ?? 0) + 1;
+      return next;
+    });
+    if (domains.has('plugins')) void pluginSession?.refresh().catch(() => {});
+  }
+  const timelineRevision = (revisions.plans ?? 0) + (revisions.schedules ?? 0) + (revisions.journals ?? 0);
   const dismissDraft = useCallback(() => setDraft(null), []);
   const openDraft = useCallback((title: string) => {
     setDraft({ title });
@@ -228,6 +248,9 @@ export function App({ apiClient, initialPath }: AppProps) {
       session: pluginSession, active: activePlugins, revision: currentPluginState?.revision ?? 0, draftPlan: openDraft, notify,
     } : null}>
     <Shell
+      key={generation}
+      api={api}
+      onRefresh={refreshDomains}
       currentPath={activeRoute}
       me={me}
       theme={theme}
@@ -239,14 +262,15 @@ export function App({ apiClient, initialPath }: AppProps) {
       onToggleTheme={handleToggleTheme}
       onLogout={handleLogout}
     >
-      {activeRoute === '/today' && <TodayPage api={api} me={me} />}
-      {activeRoute === '/plans' && <PlansPage api={api} onNotify={notify} draft={draft} onDraftOpened={dismissDraft} />}
-      {activeRoute === '/schedules' && <SchedulesPage api={api} onNotify={notify} />}
-      {activeRoute === '/rhythm' && <RhythmPage api={api} onNotify={notify} />}
-      {activeRoute === '/journal' && <JournalPage api={api} onNotify={notify} />}
+      {activeRoute === '/today' && <TodayPage api={api} me={me} revision={timelineRevision} />}
+      {activeRoute === '/plans' && <PlansPage api={api} onNotify={notify} revision={revisions.plans} draft={draft} onDraftOpened={dismissDraft} />}
+      {activeRoute === '/schedules' && <SchedulesPage api={api} onNotify={notify} revision={(revisions.schedules ?? 0) + (revisions.plans ?? 0)} />}
+      {activeRoute === '/rhythm' && <RhythmPage api={api} onNotify={notify} revision={timelineRevision} />}
+      {activeRoute === '/journal' && <JournalPage api={api} onNotify={notify} revision={revisions.journals} />}
       {activeRoute === '/devices' && (
-        <DevicesPage api={api} me={me} onNotify={notify} onLogout={handleLogout} />
+        <DevicesPage api={api} me={me} onNotify={notify} onLogout={handleLogout} revision={revisions.devices} />
       )}
+      {activeRoute === '/recycle-bin' && <RecycleBinPage api={api} revision={revisions.recycle_bin} />}
       {activeRoute === '/plugins' && <PluginsPage session={pluginSession} state={currentPluginState} onNotify={notify} />}
       {activeRoute === '/extension' && <ExtensionPage />}
     </Shell>

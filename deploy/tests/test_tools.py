@@ -57,6 +57,49 @@ if os.environ.get('ORIVA_TEST_CAPTURE_ENV'):
         self.env = os.environ.copy()
         self.env.update(PATH=str(self.bin)+os.pathsep+self.env['PATH'], ORIVA_TEST_LOG=str(self.log))
 
+    def invoke_approval(self, platform, *args):
+        if platform == 'ps1':
+            if not PWSH: self.skipTest('PowerShell not available')
+            command = [PWSH, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+                       str(self.kit / 'approve-login.ps1'), *args]
+        else:
+            if not BASH: self.skipTest('POSIX shell not available')
+            command = [BASH, str(self.kit / 'approve-login.sh'), *args]
+        return subprocess.run(command, env=self.env, text=True, capture_output=True,
+                              encoding='utf-8', errors='replace')
+
+    def test_approval_host_scripts_pass_exact_arguments_without_printing_code(self):
+        request = 'apr_' + '12ab' * 8
+        code = '012345'
+        for platform, deny in [('sh', '--deny'), ('ps1', '-Deny')]:
+            for action, flags in [('APPROVE', []), ('DENY', [deny])]:
+                with self.subTest(platform=platform, action=action):
+                    result = self.invoke_approval(platform, request, code, *flags)
+                    self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+                    self.assertEqual(result.stdout+result.stderr, '')
+                    args = json.loads(self.log.read_text().splitlines()[-1])
+                    self.assertEqual(args, ['compose', '--env-file', '.env', '-f', 'docker-compose.yml',
+                                            'exec', '-T', 'backend', 'java', '-cp', '/opt/oriva/health',
+                                            'AdminApproveLogin', request, code, action])
+
+    def test_approval_host_scripts_reject_invalid_inputs_before_docker(self):
+        request = 'apr_' + '12ab' * 8
+        for platform in ['sh', 'ps1']:
+            for bad_request, bad_code in [(request.upper(), '012345'), (request + 'f', '012345'),
+                                          (request, '1234567'), (request, '１２３４５６'),
+                                          (request, '1234;5')]:
+                with self.subTest(platform=platform, request=bad_request, code=bad_code):
+                    result = self.invoke_approval(platform, bad_request, bad_code)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(self.log.exists())
+
+    def test_caddy_filters_full_query_and_authorization(self):
+        config = (self.kit / 'Caddyfile').read_text(encoding='utf-8')
+        self.assertIn('flush_interval -1', config)
+        self.assertIn('output discard', config)
+        self.assertIn('request>uri regexp "^([^?]*).*$" "$1"', config)
+        self.assertIn('request>headers>Authorization delete', config)
+
     def invoke(self, platform, *args):
         if platform == 'ps1':
             if not PWSH: self.skipTest('PowerShell not available')
@@ -87,6 +130,7 @@ if($rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid){throw 'Sec
             import stat
             self.assertEqual(stat.S_IMODE((self.kit / '.env').stat().st_mode), 0o600)
         entries = dict(line.split('=', 1) for line in data.decode('utf-8-sig').splitlines() if line and not line.startswith('#'))
+        self.assertEqual(entries['ORIVA_IMAGE'], 'ghcr.io/dzdenzel/zhixu-oriva-backend:2.8.0')
         for key in ['ORIVA_JWT_SECRET', 'ORIVA_DB_PASSWORD', 'ORIVA_REDIS_PASSWORD', 'ORIVA_SETUP_TOKEN']:
             self.assertGreaterEqual(len(bytes.fromhex(entries[key])), 32)
         self.assertEqual(len({entries[k] for k in entries if k.endswith('PASSWORD') or k.endswith('SECRET') or k.endswith('TOKEN')}), 5)
