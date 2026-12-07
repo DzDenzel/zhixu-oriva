@@ -1,23 +1,37 @@
 package com.oriva.app.api.mock
 
+import com.oriva.app.api.DeploymentWizardValidator
 import com.oriva.app.api.JournalExportItem
 import com.oriva.app.api.JournalRules
 import com.oriva.app.api.OrivaApi
+import com.oriva.app.api.SemVerComparator
 import com.oriva.app.api.dto.ApiResponse
+import com.oriva.app.api.dto.ApprovalDecisionRequest
+import com.oriva.app.api.dto.ApprovalDecisionResult
+import com.oriva.app.api.dto.ApprovalPollView
 import com.oriva.app.api.dto.AuthResponse
+import com.oriva.app.api.dto.BindPublicKeyRequest
+import com.oriva.app.api.dto.ClientReleaseView
 import com.oriva.app.api.dto.DeviceDto
 import com.oriva.app.api.dto.DeviceRegisterRequest
 import com.oriva.app.api.dto.ExecutionRecordRequest
+import com.oriva.app.api.dto.FallbackSendCodeRequest
+import com.oriva.app.api.dto.FallbackSendCodeResult
+import com.oriva.app.api.dto.FallbackVerifyRequest
 import com.oriva.app.api.dto.InstanceIdentityResponse
 import com.oriva.app.api.dto.JournalDto
 import com.oriva.app.api.dto.JournalUpsertRequest
+import com.oriva.app.api.dto.LoginChallengeRequest
+import com.oriva.app.api.dto.LoginChallengeResponse
 import com.oriva.app.api.dto.LoginRequest
 import com.oriva.app.api.dto.MeResponse
 import com.oriva.app.api.dto.MergeRequest
+import com.oriva.app.api.dto.PendingApprovalView
 import com.oriva.app.api.dto.PlanDto
 import com.oriva.app.api.dto.PlanUpsertRequest
 import com.oriva.app.api.dto.PluginCacheSyncRequest
 import com.oriva.app.api.dto.PluginCacheSyncResponse
+import com.oriva.app.api.dto.RecycleBinView
 import com.oriva.app.api.dto.RelocationProofRequest
 import com.oriva.app.api.dto.RelocationProofResponse
 import com.oriva.app.api.dto.ScheduleDto
@@ -37,6 +51,8 @@ import com.oriva.app.api.dto.SyncUserPluginView
 import com.oriva.app.api.dto.TodaySummary
 import com.oriva.app.api.dto.UnlockRecordRequest
 import com.oriva.app.api.dto.ViolationRecordRequest
+import com.oriva.app.api.dto.WizardRenderRequest
+import com.oriva.app.api.dto.WizardRenderResult
 import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.ByteString.Companion.toByteString
@@ -398,4 +414,107 @@ class MockApi : OrivaApi {
 
     override suspend fun issueRelocationProof(req: RelocationProofRequest): ApiResponse<RelocationProofResponse> =
         ApiResponse(1001, "未初始化或模拟环境不支持签发迁移证明")
+
+    override suspend fun clientRelease(
+        platform: String?,
+        clientVersion: String?,
+        versionCode: Int?,
+    ): ApiResponse<ClientReleaseView> = ApiResponse(
+        0,
+        "ok",
+        ClientReleaseView(
+            serverVersion = "2.8.0",
+            minClientVersion = "2.7.0",
+            recommendedClientVersion = "2.8.0",
+            migrationVersion = "13",
+            apiContractVersion = 2,
+            capabilities = listOf("sse_v1", "device_approval_v1", "recycle_bin_v1", "deploy_wizard_v1"),
+            comparison = SemVerComparator.compare(clientVersion, "2.7.0", "2.8.0", "2.8.0").name,
+            releasePageUrl = "https://github.com/DzDenzel/zhixu-oriva/releases",
+            androidDownloadUrl = null,
+        ),
+    )
+
+    override suspend fun loginChallenge(req: LoginChallengeRequest): ApiResponse<LoginChallengeResponse> =
+        ApiResponse(0, "ok", LoginChallengeResponse(challengeId = "chl_0123456789abcdef0123456789abcdef", challengeNonce = "mock-nonce", expiresInSec = 120L))
+
+    override suspend fun bindCurrentDevicePublicKey(req: BindPublicKeyRequest): ApiResponse<Unit> =
+        ApiResponse(0, "ok", Unit)
+
+    override suspend fun pendingApprovals(): ApiResponse<List<PendingApprovalView>> =
+        ApiResponse(0, "ok", emptyList())
+
+    override suspend fun submitApprovalDecision(
+        requestId: String,
+        req: ApprovalDecisionRequest,
+    ): ApiResponse<ApprovalDecisionResult> =
+        ApiResponse(0, "ok", ApprovalDecisionResult(requestId = requestId, status = if (req.decision == "APPROVE") "APPROVED" else "DENIED"))
+
+    override suspend fun pollApproval(requestId: String, authorization: String): ApiResponse<ApprovalPollView> =
+        ApiResponse(0, "ok", ApprovalPollView(requestId = requestId, status = "APPROVED"))
+
+    override suspend fun sendApprovalFallbackCode(
+        requestId: String,
+        req: FallbackSendCodeRequest,
+        authorization: String,
+    ): ApiResponse<FallbackSendCodeResult> =
+        ApiResponse(0, "ok", FallbackSendCodeResult(maskedTarget = "u***r@example.com", cooldownSec = 60))
+
+    override suspend fun verifyApprovalFallbackCode(
+        requestId: String,
+        req: FallbackVerifyRequest,
+        authorization: String,
+    ): ApiResponse<ApprovalDecisionResult> =
+        ApiResponse(0, "ok", ApprovalDecisionResult(requestId = requestId, status = "APPROVED"))
+
+    override suspend fun claimApproval(
+        requestId: String,
+        req: Map<String, String>,
+        authorization: String,
+    ): ApiResponse<AuthResponse> = ApiResponse(0, "ok", token.copy(approvalStatus = "APPROVED"))
+
+    override suspend fun recycleBin(): ApiResponse<RecycleBinView> =
+        ApiResponse(0, "ok", RecycleBinView())
+
+    override suspend fun restoreRecycleBinItem(
+        kind: String,
+        id: Long,
+        baseVersion: Long?,
+    ): ApiResponse<kotlinx.serialization.json.JsonElement> =
+        ApiResponse(1003, "模拟环境不支持回收站恢复")
+
+    override suspend fun purgeRecycleBinItem(kind: String, id: Long, baseVersion: Long?): ApiResponse<Unit> =
+        ApiResponse(0, "ok", Unit)
+
+    override suspend fun emptyRecycleBin(): ApiResponse<Map<String, Int>> =
+        ApiResponse(0, "ok", mapOf("purgedPlans" to 0, "purgedSchedules" to 0, "purgedJournals" to 0))
+
+    override suspend fun renderDeploymentWizard(req: WizardRenderRequest): ApiResponse<WizardRenderResult> {
+        val topology = DeploymentWizardValidator.Topology.valueOf(req.topology)
+        val out = DeploymentWizardValidator.validateAndRender(
+            DeploymentWizardValidator.WizardInput(
+                topology = topology,
+                domain = req.domain,
+                lanHost = req.lanHost,
+                port = req.port ?: 8080,
+                externalHttpsPort = req.externalHttpsPort ?: 443,
+                projectName = req.projectName ?: "oriva",
+                timezone = req.timezone ?: "Asia/Shanghai",
+                mavenMirrorUrl = req.mavenMirrorUrl,
+            ),
+        )
+        return ApiResponse(
+            0,
+            "ok",
+            WizardRenderResult(
+                canonicalOrigin = out.canonicalOrigin,
+                connectUri = out.connectUri,
+                envSnippet = out.envSnippet,
+                caddyfileSnippet = out.caddyfileSnippet,
+                nginxSseSnippet = out.nginxSseSnippet,
+                posixCommand = out.posixCommand,
+                powershellCommand = out.powershellCommand,
+            ),
+        )
+    }
 }

@@ -10,11 +10,18 @@ public final class UserContext {
     private UserContext() {
     }
 
-    public record Principal(Long userId, Long deviceId) {
+    public record Principal(Long userId, Long deviceId, String scope, String approvalRequestId, String tokenId) {
+        public Principal(Long userId, Long deviceId) {
+            this(userId, deviceId, JwtUtil.SCOPE_FULL, null, null);
+        }
     }
 
     public static void set(Long userId, Long deviceId) {
         HOLDER.set(new Principal(userId, deviceId));
+    }
+
+    public static void set(Long userId, Long deviceId, String scope, String approvalRequestId, String tokenId) {
+        HOLDER.set(new Principal(userId, deviceId, scope, approvalRequestId, tokenId));
     }
 
     public static Principal get() {
@@ -29,6 +36,21 @@ public final class UserContext {
     public static Long deviceId() {
         Principal p = HOLDER.get();
         return p == null ? null : p.deviceId();
+    }
+
+    public static String scope() {
+        Principal p = HOLDER.get();
+        return p == null ? null : p.scope();
+    }
+
+    public static String approvalRequestId() {
+        Principal p = HOLDER.get();
+        return p == null ? null : p.approvalRequestId();
+    }
+
+    public static String tokenId() {
+        Principal p = HOLDER.get();
+        return p == null ? null : p.tokenId();
     }
 
     public static void clear() {

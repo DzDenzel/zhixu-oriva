@@ -1,2 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <service
+            android:name="com.oriva.plugin.sandbox.QuickJsSandboxService$Slot0"
+            android:process=":pljs_sandbox_0"
+            android:isolatedProcess="true"
+            android:exported="false" />
+        <service
+            android:name="com.oriva.plugin.sandbox.QuickJsSandboxService$Slot1"
+            android:process=":pljs_sandbox_1"
+            android:isolatedProcess="true"
+            android:exported="false" />
+    </application>
+</manifest>

@@ -30,7 +30,13 @@ mybatis:
   type-aliases-package: com.oriva
 
 oriva:
-  version: ${ORIVA_VERSION:${PLANLOCK_VERSION:2.7.0}}
+  version: ${ORIVA_VERSION:${PLANLOCK_VERSION:}}
+  client:
+    min-version: ${ORIVA_MIN_CLIENT_VERSION:2.7.0}
+    release-page-url: ${ORIVA_RELEASE_PAGE_URL:https://github.com/DzDenzel/zhixu-oriva/releases}
+    android-download-url: ${ORIVA_ANDROID_DOWNLOAD_URL:}
+  sse:
+    max-node-connections: ${ORIVA_SSE_MAX_NODE_CONNECTIONS:2048}
   deployment:
     enabled: ${ORIVA_DEPLOYMENT_ENABLED:${PLANLOCK_DEPLOYMENT_ENABLED:false}}
     trusted-proxies: ${ORIVA_TRUSTED_PROXIES:${PLANLOCK_TRUSTED_PROXIES:}}

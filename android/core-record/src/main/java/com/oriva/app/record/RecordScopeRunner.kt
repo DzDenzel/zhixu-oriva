@@ -8,6 +8,10 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
+typealias InvocationRevokedException = com.oriva.app.api.InvocationRevokedException
+
+internal typealias CommitGateRunner = ((() -> Unit) -> Unit, () -> Unit, () -> Any?) -> Any?
+
 /**
  * Shared ThreadLocal scope binding, Room transaction runner, and cross-entity identity/confirmation helpers.
  */
@@ -15,6 +19,7 @@ internal class RecordScopeRunner(
     val database: OrivaDatabase,
     private val historyScope: () -> String = ::currentHistoryScope,
     private val txRunner: (suspend (suspend () -> Any?) -> Any?)? = null,
+    private val txGateRunner: CommitGateRunner? = null,
 ) {
     private val boundScope = ThreadLocal<String?>()
 
@@ -40,6 +45,47 @@ internal class RecordScopeRunner(
             if (txRunner != null) txRunner.invoke { block() } as T
             else database.withTransaction { block() }
         }
+
+    /**
+     * Zero-window atomic SQLite commit gate for isolated-sandbox callbacks (§5.2.3 R4-4a/4c):
+     * runs [block] on the caller thread holding `localIdentityLock`, then enters [withCommitLock]
+     * (pure leaf lock `slotLock`) to verify [commitGate], mark successful, flip `txEnded = true`,
+     * and call `endTransaction()` atomically before releasing `slotLock`.
+     */
+    @Suppress("UNCHECKED_CAST", "DEPRECATION")
+    fun <T> scopedTransactionWithCommitGate(
+        withCommitLock: (() -> Unit) -> Unit,
+        commitGate: () -> Unit,
+        block: () -> T,
+    ): T {
+        val activeScope = dataScope()
+        val prevBound = boundScope.get()
+        boundScope.set(activeScope)
+        try {
+            if (txGateRunner != null) {
+                return txGateRunner.invoke(withCommitLock, commitGate) { block() } as T
+            }
+            database.beginTransaction()
+            var txEnded = false
+            return try {
+                val result = block()
+                withCommitLock {
+                    commitGate()
+                    database.setTransactionSuccessful()
+                    txEnded = true
+                    database.endTransaction()
+                }
+                result
+            } finally {
+                if (!txEnded) {
+                    txEnded = true
+                    database.endTransaction()
+                }
+            }
+        } finally {
+            if (prevBound == null) boundScope.remove() else boundScope.set(prevBound)
+        }
+    }
 
     suspend fun seedLegacyHistory() {
         if (pendingDao.byClientId("history-migration-v7") != null) return

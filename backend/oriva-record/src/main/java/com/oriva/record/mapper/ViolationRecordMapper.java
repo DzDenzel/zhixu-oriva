@@ -26,7 +26,7 @@ public interface ViolationRecordMapper {
             + "))";
 
     @Select("SELECT v.* FROM violation_records v JOIN plans p ON v.plan_id = p.id "
-            + "WHERE p.user_id = #{userId} AND v.id > #{afterId} ORDER BY v.id LIMIT #{limit}")
+            + "WHERE p.user_id = #{userId} AND p.deleted_at IS NULL AND v.id > #{afterId} ORDER BY v.id LIMIT #{limit}")
     List<ViolationRecord> findHistoryAfter(@Param("userId") Long userId,
                                          @Param("afterId") long afterId, @Param("limit") int limit);
 
@@ -37,14 +37,14 @@ public interface ViolationRecordMapper {
     int insert(ViolationRecord record);
 
     @Select("SELECT v.* FROM violation_records v JOIN plans p ON v.plan_id = p.id "
-            + "WHERE p.user_id = #{userId} AND v.record_at >= #{start} AND v.record_at < #{end} "
+            + "WHERE p.user_id = #{userId} AND p.deleted_at IS NULL AND v.record_at >= #{start} AND v.record_at < #{end} "
             + "AND " + NOT_OWN_PACKAGE + " ORDER BY v.record_at DESC")
     List<ViolationRecord> findByUserBetween(@Param("userId") Long userId,
                                             @Param("start") LocalDateTime start,
                                             @Param("end") LocalDateTime end);
 
     @Select("SELECT v.* FROM violation_records v JOIN plans p ON v.plan_id = p.id "
-            + "WHERE p.user_id = #{userId} ORDER BY v.id DESC")
+            + "WHERE p.user_id = #{userId} AND p.deleted_at IS NULL ORDER BY v.id DESC")
     List<ViolationRecord> findAllByUser(@Param("userId") Long userId);
 
     @Select("SELECT COALESCE(NULLIF(v.package_name, ''), 'unknown') AS packageName, "
@@ -52,7 +52,7 @@ public interface ViolationRecordMapper {
             + "COUNT(*) AS count, COALESCE(SUM(v.duration_ms), 0) AS totalDurationMs, "
             + "COALESCE(SUM(CASE WHEN v.source_level = 'USAGE_STATS_APPROXIMATE' THEN v.duration_ms ELSE 0 END), 0) AS approxDurationMs "
             + "FROM violation_records v JOIN plans p ON v.plan_id = p.id "
-            + "WHERE p.user_id = #{userId} AND v.started_at >= #{start} AND v.started_at < #{end} "
+            + "WHERE p.user_id = #{userId} AND p.deleted_at IS NULL AND v.started_at >= #{start} AND v.started_at < #{end} "
             + "AND v.ended_at IS NOT NULL AND v.duration_ms IS NOT NULL "
             + "AND " + NOT_OWN_PACKAGE + " "
             + "GROUP BY COALESCE(NULLIF(v.package_name, ''), 'unknown') "
@@ -62,7 +62,7 @@ public interface ViolationRecordMapper {
                                                          @Param("end") LocalDateTime end);
 
     @Select("SELECT COUNT(*) FROM violation_records v JOIN plans p ON v.plan_id = p.id "
-            + "WHERE p.user_id = #{userId} AND v.started_at >= #{start} AND v.started_at < #{end} "
+            + "WHERE p.user_id = #{userId} AND p.deleted_at IS NULL AND v.started_at >= #{start} AND v.started_at < #{end} "
             + "AND v.ended_at IS NOT NULL AND v.duration_ms IS NOT NULL "
             + "AND " + NOT_OWN_PACKAGE)
     int countClosedV2Between(@Param("userId") Long userId,
@@ -70,7 +70,7 @@ public interface ViolationRecordMapper {
                              @Param("end") LocalDateTime end);
 
     @Select("SELECT COALESCE(SUM(v.duration_ms), 0) FROM violation_records v JOIN plans p ON v.plan_id = p.id "
-            + "WHERE p.user_id = #{userId} AND v.started_at >= #{start} AND v.started_at < #{end} "
+            + "WHERE p.user_id = #{userId} AND p.deleted_at IS NULL AND v.started_at >= #{start} AND v.started_at < #{end} "
             + "AND v.ended_at IS NOT NULL AND v.duration_ms IS NOT NULL "
             + "AND " + NOT_OWN_PACKAGE)
     long sumClosedV2DurationBetween(@Param("userId") Long userId,
@@ -78,7 +78,7 @@ public interface ViolationRecordMapper {
                                     @Param("end") LocalDateTime end);
 
     @Select("SELECT COUNT(*) FROM violation_records v JOIN plans p ON v.plan_id = p.id "
-            + "WHERE p.user_id = #{userId} AND v.started_at IS NULL "
+            + "WHERE p.user_id = #{userId} AND p.deleted_at IS NULL AND v.started_at IS NULL "
             + "AND v.record_at >= #{start} AND v.record_at < #{end}")
     int countLegacyBetween(@Param("userId") Long userId,
                            @Param("start") LocalDateTime start,

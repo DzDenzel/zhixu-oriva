@@ -37,7 +37,13 @@ internal class JournalLocalStore(
             }
     }
 
+    suspend fun trashedJournals(): List<JournalSnapshotEntity> = runner.scopedTransaction { journalDao.deleted() }
+
     suspend fun journal(id: Long): JournalSnapshotEntity? = runner.scopedTransaction {
+        journalDao.activeById(runner.resolveJournalId(id))
+    }
+
+    suspend fun journalIncludingDeleted(id: Long): JournalSnapshotEntity? = runner.scopedTransaction {
         journalDao.byId(runner.resolveJournalId(id))
     }
 
@@ -154,7 +160,8 @@ internal class JournalLocalStore(
             return@scopedTransaction
         }
         val tags = JournalRules.parseTagsJson(existing.tagsJson)
-        journalDao.upsertAll(listOf(existing.copy(status = 0)))
+        val nowIso = currentLocalIsoTimestamp()
+        journalDao.upsertAll(listOf(existing.copy(status = 0, deletedAt = nowIso)))
         if (id < 0 && !hasIdentity) {
             // Network attempt already occurred: retain durable soft-delete intent so a lost create ACKs cleanly.
             if (queuedRows.isNotEmpty()) {
@@ -163,7 +170,7 @@ internal class JournalLocalStore(
                     pendingDao.update(
                         row.copy(
                             payload = Json.encodeToString(
-                                queued.copy(item = queued.item.copy(status = 0))
+                                queued.copy(item = queued.item.copy(status = 0, operation = "TRASH"))
                             )
                         )
                     )
@@ -179,6 +186,7 @@ internal class JournalLocalStore(
                     tags = tags,
                     content = existing.content,
                     status = 0,
+                    operation = "TRASH",
                 )
                 pendingDao.insert(
                     PendingRecordEntity(
@@ -202,12 +210,122 @@ internal class JournalLocalStore(
             tags = tags,
             content = existing.content,
             status = 0,
+            operation = "TRASH",
         )
         pendingDao.insert(
             PendingRecordEntity(
                 type = "journal_upsert",
                 planId = null,
                 clientId = marker,
+                payload = Json.encodeToString(JournalPendingUpsert(id, baseVersion, syncItem)),
+            )
+        )
+    }
+
+    suspend fun restoreJournal(inputId: Long, expectedScope: String? = null) = runner.scopedTransaction {
+        check(expectedScope == null || expectedScope == runner.dataScope()) { "账号已变化，请重新打开编辑页" }
+        val id = runner.resolveJournalId(inputId)
+        val existing = journalDao.byId(id) ?: return@scopedTransaction
+        if (existing.status == 1 && existing.deletedAt == null) return@scopedTransaction
+        check(existing.deletedAt != null) { "该记录已被彻底删除，无法恢复" }
+        val restored = existing.copy(status = 1, deletedAt = null)
+        journalDao.upsertAll(listOf(restored))
+        val tags = JournalRules.parseTagsJson(existing.tagsJson)
+        val clientId = existing.clientId ?: "journal-${UUID.randomUUID()}"
+        if (id < 0) {
+            pendingDao.delete(
+                pendingDao.all().filter {
+                    it.type == "journal_upsert" && Json.decodeFromString<JournalPendingUpsert>(it.payload.orEmpty()).localId == id
+                }.map { it.id }
+            )
+            val syncItem = SyncJournalItem(
+                id = null,
+                baseVersion = null,
+                clientId = clientId,
+                entryDate = existing.entryDate,
+                mood = existing.mood,
+                tags = tags,
+                content = existing.content,
+                status = 1,
+                operation = "UPSERT",
+            )
+            pendingDao.insert(
+                PendingRecordEntity(
+                    type = "journal_upsert",
+                    planId = null,
+                    clientId = clientId,
+                    payload = Json.encodeToString(JournalPendingUpsert(id, null, syncItem)),
+                )
+            )
+        } else {
+            val baseVersion = runner.rebasedVersion("journal", id, existing.version, existing.version)
+            val syncItem = SyncJournalItem(
+                id = id,
+                baseVersion = baseVersion,
+                clientId = clientId,
+                entryDate = existing.entryDate,
+                mood = existing.mood,
+                tags = tags,
+                content = existing.content,
+                status = 1,
+                operation = "RESTORE",
+            )
+            pendingDao.insert(
+                PendingRecordEntity(
+                    type = "journal_upsert",
+                    planId = null,
+                    clientId = "journal-restore-${UUID.randomUUID()}",
+                    payload = Json.encodeToString(JournalPendingUpsert(id, baseVersion, syncItem)),
+                )
+            )
+        }
+    }
+
+    suspend fun purgeJournal(inputId: Long, expectedScope: String? = null) = runner.scopedTransaction {
+        check(expectedScope == null || expectedScope == runner.dataScope()) { "账号已变化，请重新打开编辑页" }
+        val id = runner.resolveJournalId(inputId)
+        val existing = journalDao.byId(id)
+        val queuedRows = pendingDao.all().filter {
+            it.type == "journal_upsert" && Json.decodeFromString<JournalPendingUpsert>(it.payload.orEmpty()).localId == id
+        }
+        val stableClientId = existing?.clientId
+            ?: queuedRows.firstNotNullOfOrNull { Json.decodeFromString<JournalPendingUpsert>(it.payload.orEmpty()).item.clientId }
+        pendingDao.delete(queuedRows.map { it.id })
+        if (id < 0) {
+            journalDao.delete(id)
+            stableClientId?.let { pendingDao.deleteByClientId("journal-attempted:$it") }
+            return@scopedTransaction
+        }
+        if (existing != null) {
+            journalDao.upsertAll(
+                listOf(
+                    existing.copy(
+                        status = 0,
+                        deletedAt = null,
+                        mood = null,
+                        tagsJson = null,
+                        content = "",
+                    )
+                )
+            )
+        }
+        val baseVersion = existing?.version ?: runner.rebasedVersion("journal", id, null, null) ?: 0L
+        val syncItem = SyncJournalItem(
+            id = id,
+            baseVersion = baseVersion,
+            clientId = stableClientId,
+            entryDate = existing?.entryDate ?: "1970-01-01",
+            mood = null,
+            tags = emptyList(),
+            content = "",
+            status = 0,
+            operation = "PURGE",
+        )
+        pendingDao.insert(
+            PendingRecordEntity(
+                type = "journal_upsert",
+                planId = null,
+                clientId = "journal-purge-${UUID.randomUUID()}",
                 payload = Json.encodeToString(JournalPendingUpsert(id, baseVersion, syncItem)),
             )
         )

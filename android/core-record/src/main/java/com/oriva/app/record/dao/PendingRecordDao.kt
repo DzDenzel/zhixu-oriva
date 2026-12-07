@@ -15,14 +15,23 @@ interface PendingRecordDao {
     @Update
     suspend fun update(record: PendingRecordEntity)
 
+    @Update
+    fun updateSync(record: PendingRecordEntity) {}
+
     @Insert
     suspend fun insert(record: PendingRecordEntity)
+
+    @Insert
+    fun insertSync(record: PendingRecordEntity) {}
 
     @Query("SELECT COUNT(*) FROM pending_record WHERE scope = :scope AND clientId = :clientId")
     suspend fun countByClientId(scope: String, clientId: String): Int
 
     @Query("SELECT * FROM pending_record WHERE scope = :scope ORDER BY id ASC")
     suspend fun all(scope: String): List<PendingRecordEntity>
+
+    @Query("SELECT * FROM pending_record WHERE scope = :scope ORDER BY id ASC")
+    fun allSync(scope: String): List<PendingRecordEntity> = emptyList()
 
     @Query("SELECT * FROM pending_record WHERE scope = :scope AND clientId = :clientId LIMIT 1")
     suspend fun byClientId(scope: String, clientId: String): PendingRecordEntity?
@@ -32,6 +41,9 @@ interface PendingRecordDao {
 
     @Query("DELETE FROM pending_record WHERE scope = :scope AND id IN (:ids)")
     suspend fun delete(scope: String, ids: List<Long>)
+
+    @Query("DELETE FROM pending_record WHERE scope = :scope AND id IN (:ids)")
+    fun deleteSync(scope: String, ids: List<Long>) {}
 
     @Query("DELETE FROM pending_record WHERE scope = :scope AND clientId = :clientId")
     suspend fun deleteByClientId(scope: String, clientId: String)

@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 全量拉取响应：计划、日程、策略、账号类型（含墓碑）与记录摘要。
+ * 全量拉取响应：计划、日程、策略、账号类型（含墓碑）、记录摘要及 v2.8 回收站快照。
  */
 @Data
 @Builder
@@ -25,4 +25,7 @@ public class SyncPullResponse {
     private List<SyncJournalView> journals;
     private List<SyncUserPluginView> userPlugins;
     private List<SyncPluginRecordView> pluginRecords;
+    private List<SyncPlanView> deletedPlans;
+    private List<SyncStrategyView> deletedStrategies;
+    private List<SyncScheduleView> deletedSchedules;
 }

@@ -28,5 +28,6 @@ public class SyncPlanView {
     private String remindMethods;
     private Integer status;
     private Long version;
+    private LocalDateTime deletedAt;
     private LocalDateTime updatedAt;
 }

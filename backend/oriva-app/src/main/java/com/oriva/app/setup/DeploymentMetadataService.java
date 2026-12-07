@@ -1,8 +1,10 @@
 package com.oriva.app.setup;
 
 import com.oriva.common.DeploymentMetadataProvider;
+import com.oriva.common.ServerVersionResolver;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.info.BuildProperties;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -17,25 +19,34 @@ public class DeploymentMetadataService implements DeploymentMetadataProvider {
     private final JdbcTemplate jdbc;
     private final boolean deploymentEnabled;
     private final String version;
-    private InstanceIdentityService identityService;
+    private final InstanceIdentityService identityService;
 
     @Autowired
     public DeploymentMetadataService(
             JdbcTemplate jdbc,
             @Value("${oriva.deployment.enabled:false}") boolean deploymentEnabled,
-            @Value("${oriva.version:2.5.0}") String version,
+            @Value("${oriva.version:}") String version,
+            @Autowired(required = false) BuildProperties buildProperties,
             @Autowired(required = false) InstanceIdentityService identityService) {
         this.jdbc = jdbc;
         this.deploymentEnabled = deploymentEnabled;
-        this.version = (version == null || version.isBlank()) ? "2.5.0" : version;
+        this.version = ServerVersionResolver.resolve(version, buildProperties, DeploymentMetadataService.class);
         this.identityService = identityService;
     }
 
     public DeploymentMetadataService(
             JdbcTemplate jdbc,
             boolean deploymentEnabled,
+            String version,
+            InstanceIdentityService identityService) {
+        this(jdbc, deploymentEnabled, version, null, identityService);
+    }
+
+    public DeploymentMetadataService(
+            JdbcTemplate jdbc,
+            boolean deploymentEnabled,
             String version) {
-        this(jdbc, deploymentEnabled, version, null);
+        this(jdbc, deploymentEnabled, version, null, null);
     }
 
     @Override

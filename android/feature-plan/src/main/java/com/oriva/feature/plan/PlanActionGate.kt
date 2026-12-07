@@ -89,9 +89,14 @@ class PlanActionGate(
                     }
                 }
                 ProtectedPlanAction.DELETE -> {
-                    serialize {
+                    if (sync != null) {
                         check(plan.scope == store.currentScope()) { "账号已变化" }
-                        store.deletePlan(plan.id)
+                        sync.softDeletePlan(plan.id, plan.scope)
+                    } else {
+                        serialize {
+                            check(plan.scope == store.currentScope()) { "账号已变化" }
+                            store.deletePlan(plan.id)
+                        }
                     }
                 }
                 ProtectedPlanAction.EDIT -> {

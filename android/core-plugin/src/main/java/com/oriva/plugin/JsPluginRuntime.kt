@@ -1,9 +1,12 @@
 package com.oriva.plugin
 
+import com.oriva.plugin.sandbox.SandboxEvalResult
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.serialization.json.*
+
+internal class SandboxFailedOpenException(override val message: String) : IllegalStateException(message)
 
 /** Stateless invocations share host projections and declarations, never native references. */
 class JsPluginRuntime(
@@ -16,6 +19,7 @@ class JsPluginRuntime(
     private val installConfigJson: String? = null,
     private val readConfiguration: (PluginManifest, Long) -> Map<String, String> = { manifest, id -> PluginHostConfiguration.read(manifest, id) },
     private val isCurrent: () -> Boolean = { true },
+    private val sandboxEvaluator: ((eventJson: String, capabilities: PluginCapabilities) -> SandboxEvalResult)? = null,
 ) : OrivaPlugin, PluginActionHandler, PluginRichActionHandler, PluginLiveContributionProvider, Closeable {
     private val closed = AtomicBoolean(false)
     private val liveState = AtomicReference(manifest.contributions)
@@ -48,21 +52,25 @@ class JsPluginRuntime(
     override fun onAction(event: PluginActionEvent): String? = onActionResult(event).message
 
     override fun onActionResult(event: PluginActionEvent): PluginActionResult {
-        val raw = execute(buildJsonObject {
-            put("kind", event.kind)
-            put("planId", event.planId)
-            put("actionId", event.actionId)
-            put("fieldId", event.fieldId?.let(::JsonPrimitive) ?: JsonNull)
-            put("value", event.value?.let(::JsonPrimitive) ?: JsonNull)
-            put("queryText", event.queryText?.let(::JsonPrimitive) ?: JsonNull)
-            put("itemId", event.itemId?.let(::JsonPrimitive) ?: JsonNull)
-            put("payload", event.payload?.let(::JsonPrimitive) ?: JsonNull)
-            put("packageName", event.packageName?.let(::JsonPrimitive) ?: JsonNull)
-            put("appName", event.appName?.let(::JsonPrimitive) ?: JsonNull)
-            put("activeUntilMillis", event.activeUntilMillis)
-            put("config", resolveInstallConfigElement())
-            put("configuration", configuration(event.planId, event))
-        }, EmptyPluginCapabilities)
+        val raw = try {
+            execute(buildJsonObject {
+                put("kind", event.kind)
+                put("planId", event.planId)
+                put("actionId", event.actionId)
+                put("fieldId", event.fieldId?.let(::JsonPrimitive) ?: JsonNull)
+                put("value", event.value?.let(::JsonPrimitive) ?: JsonNull)
+                put("queryText", event.queryText?.let(::JsonPrimitive) ?: JsonNull)
+                put("itemId", event.itemId?.let(::JsonPrimitive) ?: JsonNull)
+                put("payload", event.payload?.let(::JsonPrimitive) ?: JsonNull)
+                put("packageName", event.packageName?.let(::JsonPrimitive) ?: JsonNull)
+                put("appName", event.appName?.let(::JsonPrimitive) ?: JsonNull)
+                put("activeUntilMillis", event.activeUntilMillis)
+                put("config", resolveInstallConfigElement())
+                put("configuration", configuration(event.planId, event))
+            }, EmptyPluginCapabilities)
+        } catch (failedOpen: SandboxFailedOpenException) {
+            return PluginActionResult(PluginActionStatus.FAILED_OPEN, failedOpen.message)
+        }
         return applyResultPayload(raw)
     }
 
@@ -127,13 +135,21 @@ class JsPluginRuntime(
     // Each invocation owns a native context and bridge; independent event workers need no monitor.
     private fun execute(event: JsonObject, capabilities: PluginCapabilities): String {
         checkCurrent()
-        val result = QuickJsEngine.execute(
-            source,
-            manifest.entryPoint,
-            event.toString(),
-            JsPluginBridge(manifest.requiredCapabilities, capabilities, queries, manifest.id, storage, ::isActive),
-            limits,
-        )
+        val result = if (sandboxEvaluator != null) {
+            when (val eval = sandboxEvaluator.invoke(event.toString(), capabilities)) {
+                is SandboxEvalResult.Success -> eval.rawJson
+                is SandboxEvalResult.FailedOpen -> throw SandboxFailedOpenException(eval.message)
+                is SandboxEvalResult.ScriptError -> throw IllegalStateException(eval.message)
+            }
+        } else {
+            QuickJsEngine.execute(
+                source,
+                manifest.entryPoint,
+                event.toString(),
+                JsPluginBridge(manifest.requiredCapabilities, capabilities, queries, manifest.id, storage, ::isActive),
+                limits,
+            )
+        }
         checkCurrent()
         return result
     }

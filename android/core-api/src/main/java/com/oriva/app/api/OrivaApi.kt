@@ -1,20 +1,32 @@
 package com.oriva.app.api
 
 import com.oriva.app.api.dto.ApiResponse
+import com.oriva.app.api.dto.ApprovalDecisionRequest
+import com.oriva.app.api.dto.ApprovalDecisionResult
+import com.oriva.app.api.dto.ApprovalPollView
 import com.oriva.app.api.dto.AuthResponse
+import com.oriva.app.api.dto.BindPublicKeyRequest
+import com.oriva.app.api.dto.ClientReleaseView
 import com.oriva.app.api.dto.DeviceDto
 import com.oriva.app.api.dto.DeviceRegisterRequest
 import com.oriva.app.api.dto.ExecutionRecordRequest
+import com.oriva.app.api.dto.FallbackSendCodeRequest
+import com.oriva.app.api.dto.FallbackSendCodeResult
+import com.oriva.app.api.dto.FallbackVerifyRequest
 import com.oriva.app.api.dto.InstanceIdentityResponse
 import com.oriva.app.api.dto.JournalDto
 import com.oriva.app.api.dto.JournalUpsertRequest
+import com.oriva.app.api.dto.LoginChallengeRequest
+import com.oriva.app.api.dto.LoginChallengeResponse
 import com.oriva.app.api.dto.LoginRequest
 import com.oriva.app.api.dto.MeResponse
 import com.oriva.app.api.dto.MergeRequest
+import com.oriva.app.api.dto.PendingApprovalView
 import com.oriva.app.api.dto.PlanDto
 import com.oriva.app.api.dto.PlanUpsertRequest
 import com.oriva.app.api.dto.PluginCacheSyncRequest
 import com.oriva.app.api.dto.PluginCacheSyncResponse
+import com.oriva.app.api.dto.RecycleBinView
 import com.oriva.app.api.dto.RelocationProofRequest
 import com.oriva.app.api.dto.RelocationProofResponse
 import com.oriva.app.api.dto.ScheduleDto
@@ -30,9 +42,12 @@ import com.oriva.app.api.dto.SyncPushResponse
 import com.oriva.app.api.dto.TodaySummary
 import com.oriva.app.api.dto.UnlockRecordRequest
 import com.oriva.app.api.dto.ViolationRecordRequest
+import com.oriva.app.api.dto.WizardRenderRequest
+import com.oriva.app.api.dto.WizardRenderResult
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
+import retrofit2.http.Header
 import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Path
@@ -177,4 +192,76 @@ interface OrivaApi {
 
     @POST("instance/relocation-proof")
     suspend fun issueRelocationProof(@Body req: RelocationProofRequest): ApiResponse<RelocationProofResponse>
+
+    @GET("client/release")
+    suspend fun clientRelease(
+        @Query("platform") platform: String? = null,
+        @Query("clientVersion") clientVersion: String? = null,
+        @Query("versionCode") versionCode: Int? = null,
+    ): ApiResponse<ClientReleaseView>
+
+    @POST("auth/login/challenge")
+    suspend fun loginChallenge(@Body req: LoginChallengeRequest): ApiResponse<LoginChallengeResponse>
+
+    @POST("devices/current/public-key")
+    suspend fun bindCurrentDevicePublicKey(@Body req: BindPublicKeyRequest): ApiResponse<Unit>
+
+    @GET("auth/approvals/pending")
+    suspend fun pendingApprovals(): ApiResponse<List<PendingApprovalView>>
+
+    @POST("auth/approvals/{requestId}/decision")
+    suspend fun submitApprovalDecision(
+        @Path("requestId") requestId: String,
+        @Body req: ApprovalDecisionRequest,
+    ): ApiResponse<ApprovalDecisionResult>
+
+    @GET("auth/approvals/{requestId}")
+    suspend fun pollApproval(
+        @Path("requestId") requestId: String,
+        @Header("Authorization") authorization: String,
+    ): ApiResponse<ApprovalPollView>
+
+    @POST("auth/approvals/{requestId}/fallback/send-code")
+    suspend fun sendApprovalFallbackCode(
+        @Path("requestId") requestId: String,
+        @Body req: FallbackSendCodeRequest,
+        @Header("Authorization") authorization: String,
+    ): ApiResponse<FallbackSendCodeResult>
+
+    @POST("auth/approvals/{requestId}/fallback/verify")
+    suspend fun verifyApprovalFallbackCode(
+        @Path("requestId") requestId: String,
+        @Body req: FallbackVerifyRequest,
+        @Header("Authorization") authorization: String,
+    ): ApiResponse<ApprovalDecisionResult>
+
+    @POST("auth/approvals/{requestId}/claim")
+    suspend fun claimApproval(
+        @Path("requestId") requestId: String,
+        @Body req: Map<String, String> = emptyMap(),
+        @Header("Authorization") authorization: String,
+    ): ApiResponse<AuthResponse>
+
+    @GET("recycle-bin")
+    suspend fun recycleBin(): ApiResponse<RecycleBinView>
+
+    @POST("recycle-bin/{kind}/{id}/restore")
+    suspend fun restoreRecycleBinItem(
+        @Path("kind") kind: String,
+        @Path("id") id: Long,
+        @Query("baseVersion") baseVersion: Long? = null,
+    ): ApiResponse<kotlinx.serialization.json.JsonElement>
+
+    @DELETE("recycle-bin/{kind}/{id}")
+    suspend fun purgeRecycleBinItem(
+        @Path("kind") kind: String,
+        @Path("id") id: Long,
+        @Query("baseVersion") baseVersion: Long? = null,
+    ): ApiResponse<Unit>
+
+    @DELETE("recycle-bin")
+    suspend fun emptyRecycleBin(): ApiResponse<Map<String, Int>>
+
+    @POST("deployment/wizard/render")
+    suspend fun renderDeploymentWizard(@Body req: WizardRenderRequest): ApiResponse<WizardRenderResult>
 }

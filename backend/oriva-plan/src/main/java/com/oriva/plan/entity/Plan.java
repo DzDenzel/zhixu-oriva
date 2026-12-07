@@ -28,6 +28,7 @@ public class Plan {
     private String remindMethods;
     private Integer status;
     private Long version;
+    private LocalDateTime deletedAt;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

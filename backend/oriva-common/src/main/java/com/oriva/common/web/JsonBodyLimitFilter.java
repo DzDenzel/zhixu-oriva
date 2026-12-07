@@ -272,13 +272,23 @@ public class JsonBodyLimitFilter extends OncePerRequestFilter {
     }
 
     private boolean isAuthorized(HttpServletRequest request) {
+        if (ProtectedApiPreAuthFilter.hasMultipleAuthorizationHeaders(request)) {
+            return false;
+        }
         String auth = request.getHeader("Authorization");
         if (auth == null || !auth.startsWith("Bearer ")) {
             return false;
         }
         try {
             Claims claims = jwtUtil.parse(auth.substring(7));
-            return claims.get("uid", Long.class) != null;
+            if (JwtUtil.isPendingApproval(claims)) {
+                String cleanPath = ApiPathMatcher.resolvePathWithinApplication(request);
+                return JwtUtil.isValidPendingApprovalClaims(claims)
+                        && !ApiPathMatcher.hasSuspiciousPublicPathToken(cleanPath)
+                        && ProtectedApiPreAuthFilter.isAllowedPendingApprovalRoute(
+                                request.getMethod(), cleanPath, claims.get("apr", String.class));
+            }
+            return JwtUtil.isValidFullClaims(claims);
         } catch (Exception ignored) {
             return false;
         }

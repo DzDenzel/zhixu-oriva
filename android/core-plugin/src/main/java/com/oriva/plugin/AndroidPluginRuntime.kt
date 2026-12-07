@@ -355,6 +355,7 @@ class ExternalPluginLoader(
     private val context: Context,
     private val verifier: PluginPackageVerifier,
     private val stateStore: PluginStateStore,
+    private val sandboxPool: com.oriva.plugin.sandbox.IsolatedJsSandboxPool? = null,
 ) {
     fun loadEffective(isCurrent: () -> Boolean, reportError: (InstalledPluginRecord, String?) -> Unit = { record, error ->
         stateStore.setError(record.manifest.id, error)
@@ -389,25 +390,63 @@ class ExternalPluginLoader(
                     verified.sha256.equals(record.sha256, ignoreCase = true)) { "Installed plugin changed" }
                 if (!runtimeCurrent()) return@mapNotNull null
                 if (record.manifest.type == PluginType.JS) {
-                    val source = java.util.zip.ZipFile(artifact).use { zip ->
-                        val entry = zip.getEntry("index.js") ?: error("Missing JS source")
-                        require(entry.size in 1..(1024 * 1024)) { "JS source is too large" }
-                        zip.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val storage = PluginHostStorage.forArtifact?.invoke(scope, identity, runtimeCurrent) ?: PluginHostStorage
+                    val limits = JsRuntimeLimits()
+                    val instance = if (sandboxPool != null) {
+                        JsPluginRuntime(
+                            manifest = record.manifest,
+                            source = "",
+                            queries = queries,
+                            limits = limits,
+                            storage = storage,
+                            onContributionsUpdated = { PluginRuntimeRegistry.notifyContributionsUpdated() },
+                            installConfigJson = record.configJson,
+                            readConfiguration = { manifest, planId ->
+                                PluginHostConfiguration.readForScope?.invoke(scope, identity, manifest, planId).orEmpty()
+                            },
+                            isCurrent = runtimeCurrent,
+                            sandboxEvaluator = { eventJson, capabilities ->
+                                sandboxPool.evaluate(
+                                    boundDataScope = scope,
+                                    identity = identity,
+                                    artifactFile = artifact,
+                                    entryPoint = record.manifest.entryPoint,
+                                    eventJson = eventJson,
+                                    limits = limits,
+                                    declaredCapabilities = record.manifest.requiredCapabilities,
+                                    capabilities = capabilities,
+                                    queries = queries,
+                                    storage = storage,
+                                    isCurrent = runtimeCurrent,
+                                )
+                            },
+                        )
+                    } else {
+                        val source = java.util.zip.ZipFile(artifact).use { zip ->
+                            val entry = zip.getEntry("index.js") ?: error("Missing JS source")
+                            require(entry.size in 1..(1024 * 1024)) { "JS source is too large" }
+                            zip.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        }
+                        JsPluginRuntime(
+                            manifest = record.manifest,
+                            source = source,
+                            queries = queries,
+                            limits = limits,
+                            storage = storage,
+                            onContributionsUpdated = { PluginRuntimeRegistry.notifyContributionsUpdated() },
+                            installConfigJson = record.configJson,
+                            readConfiguration = { manifest, planId ->
+                                PluginHostConfiguration.readForScope?.invoke(scope, identity, manifest, planId).orEmpty()
+                            },
+                            isCurrent = runtimeCurrent,
+                        )
                     }
-                    val instance = JsPluginRuntime(
-                        manifest = record.manifest,
-                        source = source,
-                        queries = queries,
-                        storage = PluginHostStorage.forArtifact?.invoke(scope, identity, runtimeCurrent) ?: PluginHostStorage,
-                        onContributionsUpdated = { PluginRuntimeRegistry.notifyContributionsUpdated() },
-                        installConfigJson = record.configJson,
-                        readConfiguration = { manifest, planId ->
-                            PluginHostConfiguration.readForScope?.invoke(scope, identity, manifest, planId).orEmpty()
-                        },
-                        isCurrent = runtimeCurrent,
-                    )
                     instance.initialize()
                     return@runCatching LoadedPlugin(record.manifest, instance, identity)
+                }
+                if (!DexExecutionPolicy.isAllowedDex(record.manifest, verified.signerFingerprint)) {
+                    File(context.codeCacheDir, "plugin-dex/${record.manifest.id}").deleteRecursively()
+                    DexExecutionPolicy.requireOfficialBuiltInDex(record.manifest, verified.signerFingerprint)
                 }
                 val optimized = File(context.codeCacheDir, "plugin-dex/${record.manifest.id}").apply { mkdirs() }
                 val loader = DexClassLoader(artifact.absolutePath, optimized.absolutePath, null, context.classLoader)

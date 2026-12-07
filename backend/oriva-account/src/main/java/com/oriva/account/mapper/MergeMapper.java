@@ -23,10 +23,14 @@ public interface MergeMapper {
     @Update("UPDATE plans p JOIN plan_types t ON p.user_id=t.user_id AND p.type=t.type_key SET p.type='其他',p.version=p.version+1 WHERE t.user_id=#{userId} AND t.deleted=1")
     int reassignDeletedPlanTypes(@Param("userId") Long userId);
 
-    @Update("UPDATE plans SET user_id = #{toUserId}, version = version + 1 WHERE user_id = #{fromUserId}")
+    @Update("UPDATE plans p LEFT JOIN creation_tombstones ct ON ct.user_id = #{toUserId} AND ct.entity_type = 'PLAN' AND ct.client_id = p.client_id "
+            + "SET p.user_id = #{toUserId}, p.version = p.version + 1 "
+            + "WHERE p.user_id = #{fromUserId} AND ct.client_id IS NULL")
     int transferPlans(@Param("fromUserId") Long fromUserId, @Param("toUserId") Long toUserId);
 
-    @Update("UPDATE schedules SET user_id = #{toUserId}, version = version + 1 WHERE user_id = #{fromUserId}")
+    @Update("UPDATE schedules s LEFT JOIN creation_tombstones ct ON ct.user_id = #{toUserId} AND ct.entity_type = 'SCHEDULE' AND ct.client_id = s.client_id "
+            + "SET s.user_id = #{toUserId}, s.version = s.version + 1 "
+            + "WHERE s.user_id = #{fromUserId} AND ct.client_id IS NULL")
     int transferSchedules(@Param("fromUserId") Long fromUserId, @Param("toUserId") Long toUserId);
 
     /** 情景 A：同 client_id 但字段/状态存在任何分歧时无损重命名游客行 client_id，确保双方无损并存（mood/content 按 BINARY 精确判等）。 */
@@ -39,8 +43,9 @@ public interface MergeMapper {
     int rekeyConflictingGuestJournals(@Param("fromUserId") Long fromUserId, @Param("toUserId") Long toUserId);
 
     @Update("UPDATE journal_entries g LEFT JOIN journal_entries t ON t.user_id = #{toUserId} AND t.client_id = g.client_id "
+            + "LEFT JOIN creation_tombstones ct ON ct.user_id = #{toUserId} AND ct.entity_type = 'JOURNAL' AND ct.client_id = g.client_id "
             + "SET g.user_id = #{toUserId}, g.version = g.version + 1 "
-            + "WHERE g.user_id = #{fromUserId} AND t.id IS NULL")
+            + "WHERE g.user_id = #{fromUserId} AND t.id IS NULL AND ct.client_id IS NULL")
     int transferJournals(@Param("fromUserId") Long fromUserId, @Param("toUserId") Long toUserId);
 
     /** 情景 B：仅在全字段与状态逐字节完全等价时清理冗余游客行。 */

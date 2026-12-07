@@ -1,8 +1,10 @@
 package com.oriva.app.setup;
 
+import com.oriva.common.ServerVersionResolver;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.info.BuildProperties;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.*;
@@ -21,14 +23,22 @@ public class SetupController {
     private final String version;
     private final InstanceIdentityService identityService;
     public SetupController(SetupService setup,JdbcTemplate jdbc,StringRedisTemplate redis,
-            @Value("${oriva.version:2.1.0}") String version) {
-        this(setup,jdbc,redis,version,null);
+            @Value("${oriva.version:}") String version) {
+        this(setup,jdbc,redis,version,null,null);
+    }
+    public SetupController(SetupService setup,JdbcTemplate jdbc,StringRedisTemplate redis,
+            String version,
+            InstanceIdentityService identityService) {
+        this(setup,jdbc,redis,version,null,identityService);
     }
     @Autowired
     public SetupController(SetupService setup,JdbcTemplate jdbc,StringRedisTemplate redis,
-            @Value("${oriva.version:2.1.0}") String version,
+            @Value("${oriva.version:}") String version,
+            @Autowired(required = false) BuildProperties buildProperties,
             @Autowired(required = false) InstanceIdentityService identityService) {
-        this.setup=setup; this.jdbc=jdbc; this.redis=redis; this.version=version; this.identityService=identityService;
+        this.setup=setup; this.jdbc=jdbc; this.redis=redis;
+        this.version=ServerVersionResolver.resolve(version, buildProperties, SetupController.class);
+        this.identityService=identityService;
     }
     @GetMapping("/api/v1/health")
     public ResponseEntity<Map<String,Object>> health() {

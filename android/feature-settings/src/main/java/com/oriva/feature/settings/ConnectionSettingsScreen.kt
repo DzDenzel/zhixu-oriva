@@ -45,6 +45,7 @@ fun ConnectionSettingsScreen(
     onLogin: () -> Unit = {},
     firstRun: Boolean = false,
     onFinishFirstRun: () -> Unit = onBack,
+    onOpenWizard: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val connection by ConnectionStore.state.collectAsState()
@@ -498,6 +499,15 @@ fun ConnectionSettingsScreen(
                     TextButton(onClick = { confirmLocal = true }, enabled = !busy) {
                         Text("仅本地使用", maxLines = 1, softWrap = false)
                     }
+                }
+            }
+            if (!firstRun) {
+                OutlinedButton(
+                    onClick = onOpenWizard,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("部署与域名迁移向导")
                 }
             }
             message?.let {

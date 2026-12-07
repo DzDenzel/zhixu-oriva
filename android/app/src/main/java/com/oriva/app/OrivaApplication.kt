@@ -32,13 +32,28 @@ class OrivaApplication : Application() {
     val appGraph: AppGraph by lazy { AppGraph.get(this) }
     override fun onCreate() {
         super.onCreate()
+        if (com.oriva.plugin.sandbox.IsolatedProcessGuard.isIsolatedProcess()) {
+            return
+        }
         com.oriva.app.api.LegacyStorageMigration.migrateIfNeeded(this)
         com.oriva.app.api.HostApplication.packageName = packageName
         com.oriva.app.security.PlanReminderChannel.ensure(this)
         NotificationSilenceController.initialize(this)
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
-            override fun onActivityStarted(activity: android.app.Activity) { AppVisibility.startedActivities++ }
-            override fun onActivityStopped(activity: android.app.Activity) { AppVisibility.startedActivities = (AppVisibility.startedActivities - 1).coerceAtLeast(0) }
+            override fun onActivityStarted(activity: android.app.Activity) {
+                val prev = AppVisibility.startedActivities
+                AppVisibility.startedActivities = prev + 1
+                if (prev == 0) {
+                    appGraph.sync.setAppForeground(true)
+                }
+            }
+            override fun onActivityStopped(activity: android.app.Activity) {
+                val next = (AppVisibility.startedActivities - 1).coerceAtLeast(0)
+                AppVisibility.startedActivities = next
+                if (next == 0) {
+                    appGraph.sync.setAppForeground(false)
+                }
+            }
             override fun onActivityCreated(activity: android.app.Activity, state: android.os.Bundle?) {}
             override fun onActivityResumed(activity: android.app.Activity) { NotificationSilenceController.refreshConnection() }
             override fun onActivityPaused(activity: android.app.Activity) {}
@@ -53,6 +68,25 @@ class OrivaApplication : Application() {
         val store = appGraph.recordStore
         val platform by lazy { PluginPlatform.get(this) }
         TokenStore.setBeforeDataScopeChange { scope -> platform.setActiveScope(scope) }
+        platform.onCircuitBreakerPersistedDisable = { expectedScope, identity, _ ->
+            executionWatch.launch {
+                runCatching {
+                    sync.withLocalMutation {
+                        if (sync.currentDataScope() == expectedScope) {
+                            store.forScope(expectedScope).saveUserPlugin(
+                                pluginId = identity.pluginId,
+                                pluginVersion = identity.version,
+                                sourceId = identity.sourceId,
+                                enabled = false,
+                                preserveConfigWhenNull = true,
+                                signerSha256 = identity.signerSha256,
+                            )
+                            sync.localChangesCommitted()
+                        }
+                    }
+                }
+            }
+        }
         PluginHostQueries.provider = CachedPluginQueries(this)
         PluginHostConfiguration.readInstallConfig = { artifact ->
             platform.readInstallConfig(sync.currentDataScope(), artifact)

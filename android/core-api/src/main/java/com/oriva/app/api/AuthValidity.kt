@@ -8,6 +8,8 @@ import okio.ByteString.Companion.decodeBase64
 
 enum class AuthValidity { UNKNOWN, VALID, EXPIRED_LOCAL, REJECTED }
 
+class InvocationRevokedException(message: String = "Plugin scope or state changed") : IllegalStateException(message)
+
 data class AuthState(
     val session: AuthSession = AuthSession(),
     val validity: AuthValidity = AuthValidity.UNKNOWN,

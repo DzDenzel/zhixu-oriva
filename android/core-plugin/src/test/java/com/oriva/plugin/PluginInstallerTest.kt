@@ -1,5 +1,6 @@
 package com.oriva.plugin
 
+import com.oriva.app.api.BuiltInPluginSigners
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -11,9 +12,10 @@ class PluginInstallerTest {
     fun installAlwaysDownloadsVerifiesThenPersists() {
         val order = mutableListOf<String>()
         val manifest = sampleManifest()
+        val officialSigner = BuiltInPluginSigners.bySource.getValue("official")
         val installer = PluginInstaller(
             downloader = PluginDownloader { _, target -> order += "download"; target.writeText("bytes"); 5 },
-            verifier = PluginPackageVerifier { _, sourceId -> order += "verify:$sourceId"; VerifiedPluginPackage(manifest, "fingerprint", "sha") },
+            verifier = PluginPackageVerifier { _, sourceId -> order += "verify:$sourceId"; VerifiedPluginPackage(manifest, officialSigner, "sha") },
             artifactStore = PluginArtifactStore { _, _ -> order += "store"; File("installed.plp") },
             tempFileFactory = { File.createTempFile("plugin", ".plp") },
         )

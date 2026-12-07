@@ -1,5 +1,6 @@
 package com.oriva.sync.dto;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -22,4 +23,6 @@ public class SyncItemResult {
     private Long version;
     private String clientId;
     private Integer status;
+    @JsonIgnore
+    private java.time.LocalDateTime deletedAt;
 }

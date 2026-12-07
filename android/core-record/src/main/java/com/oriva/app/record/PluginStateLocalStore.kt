@@ -301,11 +301,28 @@ internal class PluginStateLocalStore(private val runner: RecordScopeRunner) {
     }
 
     suspend fun setPluginRecord(pluginId: String, recordKey: String, payloadJson: String) = runner.scopedTransaction {
+        setPluginRecordSync(pluginId, recordKey, payloadJson)
+    }
+
+    fun setPluginRecordWithCommitGate(
+        pluginId: String,
+        recordKey: String,
+        payloadJson: String,
+        withCommitLock: (() -> Unit) -> Unit,
+        commitGate: () -> Unit,
+    ) = runner.scopedTransactionWithCommitGate(withCommitLock, commitGate) {
+        setPluginRecordSync(pluginId, recordKey, payloadJson)
+    }
+
+    private fun setPluginRecordSync(pluginId: String, recordKey: String, payloadJson: String) {
         validatePluginStorageKey(pluginId, recordKey)
         validatePluginJson(payloadJson, "单条插件数据")
-        val existing = pluginRecordDao.byKey(pluginId, recordKey)
+        val scope = runner.dataScope()
+        val prDao = runner.database.pluginRecordDao()
+        val pDao = runner.database.pendingRecordDao()
+        val existing = prDao.byKeySync(scope, pluginId, recordKey)
         if (existing == null || existing.deleted) {
-            val activeCount = pluginRecordDao.countActiveForPlugin(pluginId)
+            val activeCount = prDao.countActiveForPluginSync(scope, pluginId)
             require(activeCount < RecordStore.MAX_PLUGIN_RECORDS_PER_PLUGIN) {
                 "单插件存储键数量已达上限（200 条）"
             }
@@ -313,13 +330,13 @@ internal class PluginStateLocalStore(private val runner: RecordScopeRunner) {
         val synced = existing?.synced == true
         val baseVersion = if (synced) existing?.version else null
         val mutationClientId = "prec-${UUID.randomUUID()}"
-        val pendingRows = pendingDao.all().filter { row ->
+        val pendingRows = pDao.allSync(scope).filter { row ->
             row.type == "plugin_record_upsert" &&
                 Json.decodeFromString<PluginRecordPendingUpsert>(row.payload.orEmpty()).item.let {
                     it.pluginId == pluginId && it.recordKey == recordKey
                 }
         }
-        pluginRecordDao.upsertAll(
+        prDao.upsertAllSync(
             listOf(
                 PluginRecordEntity(
                     pluginId = pluginId,
@@ -331,7 +348,7 @@ internal class PluginStateLocalStore(private val runner: RecordScopeRunner) {
                     createdAt = existing?.createdAt,
                     updatedAt = existing?.updatedAt,
                     synced = synced,
-                    scope = runner.dataScope(),
+                    scope = scope,
                 )
             )
         )
@@ -345,13 +362,14 @@ internal class PluginStateLocalStore(private val runner: RecordScopeRunner) {
         )
         val latest = pendingRows.lastOrNull()
         if (latest != null) {
-            if (pendingRows.size > 1) pendingDao.delete(pendingRows.dropLast(1).map { it.id })
+            if (pendingRows.size > 1) pDao.deleteSync(scope, pendingRows.dropLast(1).map { it.id })
             val prevQueued = Json.decodeFromString<PluginRecordPendingUpsert>(latest.payload.orEmpty())
             val mergedItem = syncItem.copy(baseVersion = prevQueued.item.baseVersion ?: baseVersion)
-            pendingDao.update(latest.copy(clientId = mutationClientId, payload = Json.encodeToString(PluginRecordPendingUpsert(mergedItem))))
+            pDao.updateSync(latest.copy(clientId = mutationClientId, payload = Json.encodeToString(PluginRecordPendingUpsert(mergedItem))))
         } else {
-            pendingDao.insert(
+            pDao.insertSync(
                 PendingRecordEntity(
+                    scope = scope,
                     type = "plugin_record_upsert",
                     planId = null,
                     clientId = mutationClientId,
@@ -362,24 +380,40 @@ internal class PluginStateLocalStore(private val runner: RecordScopeRunner) {
     }
 
     suspend fun removePluginRecord(pluginId: String, recordKey: String) = runner.scopedTransaction {
+        removePluginRecordSync(pluginId, recordKey)
+    }
+
+    fun removePluginRecordWithCommitGate(
+        pluginId: String,
+        recordKey: String,
+        withCommitLock: (() -> Unit) -> Unit,
+        commitGate: () -> Unit,
+    ) = runner.scopedTransactionWithCommitGate(withCommitLock, commitGate) {
+        removePluginRecordSync(pluginId, recordKey)
+    }
+
+    private fun removePluginRecordSync(pluginId: String, recordKey: String) {
         validatePluginStorageKey(pluginId, recordKey)
-        val existing = pluginRecordDao.byKey(pluginId, recordKey) ?: return@scopedTransaction
-        val pendingRows = pendingDao.all().filter { row ->
+        val scope = runner.dataScope()
+        val prDao = runner.database.pluginRecordDao()
+        val pDao = runner.database.pendingRecordDao()
+        val existing = prDao.byKeySync(scope, pluginId, recordKey) ?: return
+        val pendingRows = pDao.allSync(scope).filter { row ->
             row.type == "plugin_record_upsert" &&
                 Json.decodeFromString<PluginRecordPendingUpsert>(row.payload.orEmpty()).item.let {
                     it.pluginId == pluginId && it.recordKey == recordKey
                 }
         }
         if (!existing.synced) {
-            pendingDao.delete(pendingRows.map { it.id })
-            pluginRecordDao.delete(pluginId, recordKey)
-            return@scopedTransaction
+            if (pendingRows.isNotEmpty()) pDao.deleteSync(scope, pendingRows.map { it.id })
+            prDao.deleteSync(scope, pluginId, recordKey)
+            return
         }
         if (existing.deleted && pendingRows.any { Json.decodeFromString<PluginRecordPendingUpsert>(it.payload.orEmpty()).item.deleted }) {
-            return@scopedTransaction
+            return
         }
         val mutationClientId = "prec-del-${UUID.randomUUID()}"
-        pluginRecordDao.upsertAll(
+        prDao.upsertAllSync(
             listOf(
                 existing.copy(
                     payloadJson = "{}",
@@ -398,13 +432,14 @@ internal class PluginStateLocalStore(private val runner: RecordScopeRunner) {
         )
         val latest = pendingRows.lastOrNull()
         if (latest != null) {
-            if (pendingRows.size > 1) pendingDao.delete(pendingRows.dropLast(1).map { it.id })
+            if (pendingRows.size > 1) pDao.deleteSync(scope, pendingRows.dropLast(1).map { it.id })
             val prevQueued = Json.decodeFromString<PluginRecordPendingUpsert>(latest.payload.orEmpty())
             val mergedItem = syncItem.copy(baseVersion = prevQueued.item.baseVersion ?: existing.version)
-            pendingDao.update(latest.copy(clientId = mutationClientId, payload = Json.encodeToString(PluginRecordPendingUpsert(mergedItem))))
+            pDao.updateSync(latest.copy(clientId = mutationClientId, payload = Json.encodeToString(PluginRecordPendingUpsert(mergedItem))))
         } else {
-            pendingDao.insert(
+            pDao.insertSync(
                 PendingRecordEntity(
+                    scope = scope,
                     type = "plugin_record_upsert",
                     planId = null,
                     clientId = mutationClientId,

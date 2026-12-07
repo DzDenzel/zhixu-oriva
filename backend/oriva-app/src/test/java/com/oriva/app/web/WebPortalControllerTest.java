@@ -120,7 +120,7 @@ class WebPortalControllerTest {
 
     @Test
     void uninitializedDeploymentRedirectsExplicitSpaRoutesToSetupWithNoStore() throws Exception {
-        for (String route : List.of("/", "/today", "/plans", "/schedules", "/journal", "/rhythm", "/devices", "/plugins", "/extension", "/login")) {
+        for (String route : List.of("/", "/today", "/plans", "/schedules", "/journal", "/rhythm", "/devices", "/recycle-bin", "/plugins", "/extension", "/login")) {
             mvc.perform(get(route))
                     .andExpect(status().isFound())
                     .andExpect(header().string("Location", "/setup"))
@@ -136,7 +136,7 @@ class WebPortalControllerTest {
         deploymentRow.put("initialized", true);
         deploymentRow.put("instance_label", "我的个人知序");
 
-        for (String route : List.of("/", "/plans", "/journal", "/rhythm", "/plugins", "/extension", "/login")) {
+        for (String route : List.of("/", "/plans", "/journal", "/rhythm", "/recycle-bin", "/plugins", "/extension", "/login")) {
             var result = mvc.perform(get(route))
                     .andExpect(status().isOk())
                     .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_HTML))

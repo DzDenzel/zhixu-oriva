@@ -46,7 +46,10 @@ class PluginPlatform private constructor(context: Context) {
     private val verifier = SignedJarPluginPackageVerifier {
         PluginSourcePolicy.mergeTrustAnchors(PluginTrustAnchors.fingerprintsBySource, sourceStore.list())
     }
-    private val loader = ExternalPluginLoader(appContext, verifier, stateStore)
+    internal val sandboxPool = com.oriva.plugin.sandbox.IsolatedJsSandboxPool(appContext)
+    private val loader = ExternalPluginLoader(appContext, verifier, stateStore, sandboxPool)
+    @Volatile
+    var onCircuitBreakerPersistedDisable: ((scope: String, identity: PluginArtifactIdentity, reason: String) -> Unit)? = null
     private val reloadRequests = Channel<Unit>(Channel.CONFLATED)
     private val revision = java.util.concurrent.atomic.AtomicLong()
     private val completedLoad = MutableStateFlow(0L)
@@ -95,6 +98,9 @@ class PluginPlatform private constructor(context: Context) {
                 if (!published) PluginRuntimeRegistry.closeRuntimes(plugins)
             }
         }
+        sandboxPool.onCircuitBreakerTripped = { scope, identity, reason ->
+            tripCircuitBreakerDisable(identity, expectedScope = scope, reason = reason)
+        }
         reload()
     }
 
@@ -103,6 +109,7 @@ class PluginPlatform private constructor(context: Context) {
             scopeEpoch = ++intentSequence
             intentEpochs.clear()
             activeLocalInstalls.clear()
+            sandboxPool.clearCircuitBreaker()
             stateStore.switchScope(scope)
             reload()
         }
@@ -271,6 +278,9 @@ class PluginPlatform private constructor(context: Context) {
         if (expectedIntentEpoch == null) bumpIntentEpoch(id)
         if (expectedIntentEpoch != null && !canReconcile(id, expectedIntentEpoch)) return@synchronized false
         if (!stateStore.setEnabled(identity, enabled)) return@synchronized false
+        if (enabled) {
+            stateStore.snapshot().activeScope?.let { sandboxPool.resetCircuitBreaker(it, identity) }
+        }
         if (enabled && updateGlobalEnabled) {
             globalSwitchEpoch++
             stateStore.setGlobalEnabled(true)
@@ -315,6 +325,7 @@ class PluginPlatform private constructor(context: Context) {
         bumpIntentEpoch(identity.pluginId)
         onCommitted(updated)
         currentSnapshot.value = stateStore.snapshot()
+        publishSandboxAuthStateLocked()
         true
     }
 
@@ -357,6 +368,7 @@ class PluginPlatform private constructor(context: Context) {
                 bumpIntentEpoch(pluginId)
                 onCommitted()
                 currentSnapshot.value = stateStore.snapshot()
+                publishSandboxAuthStateLocked()
             }
         }
     }
@@ -404,7 +416,48 @@ class PluginPlatform private constructor(context: Context) {
         if (!matchesScope(expectedScope)) return@synchronized false
         if (expectedIntentEpoch == null) bumpIntentEpoch(id)
         if (expectedIntentEpoch != null && !canReconcile(id, expectedIntentEpoch)) return@synchronized false
-        stateStore.uninstall(id).also { changed -> if (changed) { onCommitted(); reload() } }
+        val previousRecord = stateStore.record(id)
+        stateStore.uninstall(id).also { changed ->
+            if (changed) {
+                val activeScope = stateStore.snapshot().activeScope
+                if (activeScope != null && previousRecord != null) {
+                    sandboxPool.resetCircuitBreaker(activeScope, previousRecord.identity)
+                }
+                onCommitted()
+                reload()
+            }
+        }
+    }
+
+    fun tripCircuitBreakerDisable(
+        identity: PluginArtifactIdentity,
+        expectedScope: String? = null,
+        reason: String = com.oriva.plugin.sandbox.PluginCrashCircuitBreaker.TRIPPED_MESSAGE,
+        onCommitted: () -> Unit = {},
+    ): Boolean {
+        val committedScope: String? = synchronized(reloadLock) {
+            if (!matchesScope(expectedScope)) return@synchronized null
+            if (stateStore.record(identity.pluginId)?.identity != identity) return@synchronized null
+            bumpIntentEpoch(identity.pluginId)
+            // setEnabled clears lastError; setError must run immediately after inside reloadLock (§5.2.3).
+            stateStore.setEnabled(identity, false)
+            stateStore.setError(identity.pluginId, reason)
+            publishSandboxAuthStateLocked()
+            reload()
+            stateStore.snapshot().activeScope
+        }
+        if (committedScope == null) return false
+        onCommitted()
+        onCircuitBreakerPersistedDisable?.invoke(committedScope, identity, reason)
+        return true
+    }
+
+    private fun publishSandboxAuthStateLocked() {
+        val nextState = com.oriva.plugin.sandbox.SandboxPlatformEpochState.fromSnapshot(
+            snapshot = stateStore.snapshot(),
+            isSignerTrusted = ::isSignerTrusted,
+        )
+        sandboxPool.publishAndReconcileAuthState(nextState)
     }
 
     fun reload() {
@@ -416,6 +469,7 @@ class PluginPlatform private constructor(context: Context) {
             } catch (error: Exception) {
                 android.util.Log.w("OrivaPlugin", "Plugin runtime cleanup failed", error)
             } finally {
+                publishSandboxAuthStateLocked()
                 currentSnapshot.value = stateStore.snapshot()
                 reloadRequests.trySend(Unit)
             }

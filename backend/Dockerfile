@@ -116,10 +116,10 @@ RUN set -eu; \
     set -- "$@" package; \
     mvn "$@" && \
     cp /src/oriva-app/target/oriva-app-*.jar /src/app.jar && \
-    javac -d /health /src/docker/Healthcheck.java
+    javac -d /health /src/docker/Healthcheck.java /src/docker/AdminApproveLogin.java
 
 FROM eclipse-temurin:21.0.8_9-jre-jammy
-ARG VERSION=2.7.0
+ARG VERSION=2.8.0
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="知序 ORIVA backend" \
       org.opencontainers.image.source="https://github.com/DzDenzel/zhixu-oriva" \

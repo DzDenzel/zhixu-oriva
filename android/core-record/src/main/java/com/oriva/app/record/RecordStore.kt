@@ -99,6 +99,12 @@ class RecordStore(
         planStrategyStore.saveConfirmedVersions(id, planVersion, strategyVersion)
     suspend fun updateLocalStrategy(strategy: StrategySnapshotEntity) = planStrategyStore.updateLocalStrategy(strategy)
     suspend fun deletePlan(inputId: Long): String = planStrategyStore.deletePlan(inputId)
+    suspend fun trashedPlans(): List<PlanSnapshotEntity> = planStrategyStore.trashedPlans()
+    suspend fun planIncludingDeleted(id: Long): PlanSnapshotEntity? = planStrategyStore.planIncludingDeleted(id)
+    suspend fun preparePlanSend(pendingId: Long): PendingRecordEntity? = planStrategyStore.preparePlanSend(pendingId)
+    suspend fun softDeletePlan(inputId: Long, expectedScope: String? = null) = planStrategyStore.softDeletePlan(inputId, expectedScope)
+    suspend fun restorePlan(inputId: Long, expectedScope: String? = null) = planStrategyStore.restorePlan(inputId, expectedScope)
+    suspend fun purgePlan(inputId: Long, expectedScope: String? = null) = planStrategyStore.purgePlan(inputId, expectedScope)
     suspend fun replacePlanId(localId: Long, serverId: Long) = planStrategyStore.replacePlanId(localId, serverId)
     suspend fun acknowledgePlan(sent: PendingRecordEntity, serverId: Long, version: Long) =
         planStrategyStore.acknowledgePlan(sent, serverId, version)
@@ -115,12 +121,23 @@ class RecordStore(
         journals: List<SyncJournalView>? = emptyList(),
         userPlugins: List<SyncUserPluginView>? = null,
         pluginRecords: List<SyncPluginRecordView>? = null,
+        deletedPlans: List<SyncPlanView> = emptyList(),
+        deletedStrategies: List<SyncStrategyView> = emptyList(),
+        deletedSchedules: List<SyncScheduleView> = emptyList(),
     ) = scopedTransaction {
         val knownIds = planDao.all().mapTo(mutableSetOf()) { it.id }
         // Guest merges can transfer old record IDs to this owner. A newly visible plan
         // invalidates the append cursor; history keys make the replay idempotent.
         if (plans.any { it.id !in knownIds }) runner.historyDao.saveCursor(RecordHistoryCursor(dataScope()))
-        reconciler.reconcile(plans, strategies, schedules, journals)
+        reconciler.reconcile(
+            remotePlans = plans,
+            remoteStrategies = strategies,
+            remoteSchedules = schedules,
+            remoteJournals = journals,
+            remoteDeletedPlans = deletedPlans,
+            remoteDeletedStrategies = deletedStrategies,
+            remoteDeletedSchedules = deletedSchedules,
+        )
         planStrategyStore.mergePlanTypes(planTypes)
         if (userPlugins != null) pluginStateStore.mergeUserPlugins(userPlugins)
         if (pluginRecords != null) pluginStateStore.mergePluginRecords(pluginRecords)
@@ -174,6 +191,12 @@ class RecordStore(
         scheduleStore.enqueueScheduleUpsert(localId, baseVersion, request)
     suspend fun enqueueScheduleDelete(inputId: Long, expectedScope: String? = null) =
         scheduleStore.enqueueScheduleDelete(inputId, expectedScope)
+    suspend fun trashedSchedules(): List<ScheduleSnapshotEntity> = scheduleStore.trashedSchedules()
+    suspend fun scheduleIncludingDeleted(id: Long): ScheduleSnapshotEntity? = scheduleStore.scheduleIncludingDeleted(id)
+    suspend fun prepareScheduleSend(pendingId: Long): PendingRecordEntity? = scheduleStore.prepareScheduleSend(pendingId)
+    suspend fun softDeleteSchedule(inputId: Long, expectedScope: String? = null) = scheduleStore.softDeleteSchedule(inputId, expectedScope)
+    suspend fun restoreSchedule(inputId: Long, expectedScope: String? = null): ScheduleSnapshotEntity? = scheduleStore.restoreSchedule(inputId, expectedScope)
+    suspend fun purgeSchedule(inputId: Long, expectedScope: String? = null) = scheduleStore.purgeSchedule(inputId, expectedScope)
     suspend fun acknowledgeSchedule(sent: PendingRecordEntity, serverId: Long, version: Long) =
         scheduleStore.acknowledgeSchedule(sent, serverId, version)
 
@@ -191,6 +214,10 @@ class RecordStore(
     ): Long = journalStore.saveJournalChange(entryDate, mood, tags, content, id, expectedScope)
     suspend fun prepareJournalSend(pendingId: Long): PendingRecordEntity? = journalStore.prepareJournalSend(pendingId)
     suspend fun softDeleteJournal(inputId: Long, expectedScope: String? = null) = journalStore.softDeleteJournal(inputId, expectedScope)
+    suspend fun trashedJournals(): List<JournalSnapshotEntity> = journalStore.trashedJournals()
+    suspend fun journalIncludingDeleted(id: Long): JournalSnapshotEntity? = journalStore.journalIncludingDeleted(id)
+    suspend fun restoreJournal(inputId: Long, expectedScope: String? = null) = journalStore.restoreJournal(inputId, expectedScope)
+    suspend fun purgeJournal(inputId: Long, expectedScope: String? = null) = journalStore.purgeJournal(inputId, expectedScope)
     suspend fun acknowledgeJournal(
         sent: PendingRecordEntity,
         serverId: Long,
@@ -267,7 +294,20 @@ class RecordStore(
         pluginStateStore.listPluginRecords(pluginId, prefix)
     suspend fun setPluginRecord(pluginId: String, recordKey: String, payloadJson: String) =
         pluginStateStore.setPluginRecord(pluginId, recordKey, payloadJson)
+    fun setPluginRecordWithCommitGate(
+        pluginId: String,
+        recordKey: String,
+        payloadJson: String,
+        withCommitLock: (() -> Unit) -> Unit,
+        commitGate: () -> Unit,
+    ) = pluginStateStore.setPluginRecordWithCommitGate(pluginId, recordKey, payloadJson, withCommitLock, commitGate)
     suspend fun removePluginRecord(pluginId: String, recordKey: String) = pluginStateStore.removePluginRecord(pluginId, recordKey)
+    fun removePluginRecordWithCommitGate(
+        pluginId: String,
+        recordKey: String,
+        withCommitLock: (() -> Unit) -> Unit,
+        commitGate: () -> Unit,
+    ) = pluginStateStore.removePluginRecordWithCommitGate(pluginId, recordKey, withCommitLock, commitGate)
     suspend fun acknowledgePluginRecord(sent: PendingRecordEntity, version: Long) = pluginStateStore.acknowledgePluginRecord(sent, version)
     suspend fun rebasePluginRecordPending(sent: PendingRecordEntity, remote: SyncPluginRecordView?) =
         pluginStateStore.rebasePluginRecordPending(sent, remote)

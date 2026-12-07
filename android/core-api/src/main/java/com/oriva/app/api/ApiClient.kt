@@ -106,7 +106,7 @@ internal fun authorizedRequest(request: Request): Request {
         throw java.io.IOException("实例密码学身份校验尚未完成，已阻止同步或数据请求")
     }
     val token = authState.session.token.takeUnless { authState.signedOut }
-    return if (token.isNullOrBlank() || (authState.provisional && publicAuthRequest(request))) {
+    return if (token.isNullOrBlank() || request.header("Authorization") != null || (authState.provisional && publicAuthRequest(request))) {
         request
     } else {
         request.newBuilder().header("Authorization", "Bearer $token").build()
@@ -127,6 +127,7 @@ internal fun observeAuthResponse(request: Request, response: Response) {
 private val PUBLIC_AUTH_ROUTES = setOf(
     "auth/device",
     "auth/login",
+    "auth/login/challenge",
     "auth/register",
     "auth/code/send",
 )

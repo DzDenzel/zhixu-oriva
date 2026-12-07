@@ -81,7 +81,14 @@ public class GlobalExceptionHandler {
             "开始日期不能为空",
             "结束日期不能为空",
             "是否全天不能为空",
-            "单次同步日常记录不能超过 500 条"
+            "单次同步日常记录不能超过 500 条",
+            "审批决定不能为空",
+            "兜底方式不能为空",
+            "验证码格式错误",
+            "设备公钥不能为空",
+            "挑战标识不能为空",
+            "设备签名不能为空",
+            "部署拓扑不能为空"
     );
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

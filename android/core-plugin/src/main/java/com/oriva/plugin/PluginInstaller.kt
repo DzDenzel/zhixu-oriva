@@ -74,6 +74,9 @@ class PluginInstaller(
             runCatching { PluginSourcePolicy.validateInstallForCustomSource(customSource, entry) }
                 .onFailure { return PluginInstallResult.Failed(it.message ?: "自定义来源校验失败") }
         }
+        if (!DexExecutionPolicy.isOfficialBuiltInCatalogDexCandidate(entry.manifest)) {
+            return PluginInstallResult.Failed(DexExecutionPolicy.REJECTION_MESSAGE)
+        }
         val temp = tempFileFactory()
         return try {
             val bytes = downloader.download(entry.downloadUrl, temp)
@@ -104,6 +107,7 @@ class PluginInstaller(
             if (entry.sha256.isNotBlank()) {
                 require(verified.sha256.equals(entry.sha256, ignoreCase = true)) { "Plugin checksum mismatch" }
             }
+            DexExecutionPolicy.requireOfficialBuiltInDex(verified.manifest, verified.signerFingerprint)
             commit(verified) {
                 PluginInstallResult.Installed(
                     verified.manifest,

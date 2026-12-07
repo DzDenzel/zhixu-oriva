@@ -2,12 +2,17 @@ package com.oriva.app.record.entity
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.Index
 import kotlinx.serialization.Serializable
 
 /**
- * 日常记录本地快照（Room v12，遵循 dataScope 作用域隔离）。
+ * 日常记录本地快照（Room v12+，遵循 dataScope 作用域隔离与 v17 回收站软删）。
  */
-@Entity(tableName = "journal_snapshot", primaryKeys = ["scope", "id"])
+@Entity(
+    tableName = "journal_snapshot",
+    primaryKeys = ["scope", "id"],
+    indices = [Index(value = ["scope", "status", "deletedAt"])],
+)
 @Serializable
 data class JournalSnapshotEntity(
     val id: Long,
@@ -22,4 +27,5 @@ data class JournalSnapshotEntity(
     val createdAt: String? = null,
     val updatedAt: String? = null,
     @ColumnInfo(defaultValue = "''") val scope: String = "local\nlocal",
+    val deletedAt: String? = null,
 )

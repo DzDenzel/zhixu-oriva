@@ -28,6 +28,9 @@ class JsPluginBridge(
     private val pluginId: String = "",
     private val storage: PluginStorageProvider = PluginHostStorage,
     private val isCurrent: () -> Boolean = { true },
+    private val withCommitLock: (((() -> Unit) -> Unit))? = null,
+    private val commitGate: ((PluginCapability?) -> Unit)? = null,
+    private val wireOverride: ((ByteArray) -> ByteArray)? = null,
 ) {
     private var calls = 0
 
@@ -81,13 +84,21 @@ class JsPluginBridge(
                     require(rawValue !is JsonNull) { "Storage value cannot be null" }
                     val valueJson = if (rawValue is JsonPrimitive && rawValue.isString) rawValue.content else rawValue.toString()
                     requireValidJsonPayload(valueJson, MAX_STORAGE_VALUE_BYTES)
-                    storage.set(ownerId, key, valueJson)
+                    if (withCommitLock != null && commitGate != null) {
+                        storage.setWithCommitGate(ownerId, key, valueJson, withCommitLock) { commitGate.invoke(PluginCapability.STORAGE) }
+                    } else {
+                        storage.set(ownerId, key, valueJson)
+                    }
                     success(buildJsonObject { put("ok", true) })
                 }
                 "storage.remove" -> {
                     val ownerId = requireBoundPluginId()
                     val key = requiredStorageKey(args)
-                    storage.remove(ownerId, key)
+                    if (withCommitLock != null && commitGate != null) {
+                        storage.removeWithCommitGate(ownerId, key, withCommitLock) { commitGate.invoke(PluginCapability.STORAGE) }
+                    } else {
+                        storage.remove(ownerId, key)
+                    }
                     success(buildJsonObject { put("ok", true) })
                 }
                 "storage.list" -> {
@@ -151,13 +162,16 @@ class JsPluginBridge(
             } else {
                 failure("INVALID_REQUEST", "Invalid operation arguments")
             }
+        } catch (revoked: com.oriva.app.api.InvocationRevokedException) {
+            throw revoked
         } catch (_: Exception) {
             failure("HOST_ERROR", "Host operation failed")
         }
     }
 
     // JNI uses UTF-8 byte arrays, avoiding Java's modified UTF-8 corruption of supplementary text.
-    fun postMessageUtf8(request: ByteArray): ByteArray = postMessage(request.toString(Charsets.UTF_8)).toByteArray(Charsets.UTF_8)
+    fun postMessageUtf8(request: ByteArray): ByteArray =
+        wireOverride?.invoke(request) ?: postMessage(request.toString(Charsets.UTF_8)).toByteArray(Charsets.UTF_8)
 
     private fun requireBoundPluginId(): String {
         val owner = pluginId.trim()

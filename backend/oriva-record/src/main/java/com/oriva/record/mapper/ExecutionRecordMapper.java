@@ -17,7 +17,7 @@ import java.util.List;
 public interface ExecutionRecordMapper {
 
     @Select("SELECT e.* FROM execution_records e JOIN plans p ON e.plan_id = p.id "
-            + "WHERE p.user_id = #{userId} AND e.id > #{afterId} ORDER BY e.id LIMIT #{limit}")
+            + "WHERE p.user_id = #{userId} AND p.deleted_at IS NULL AND e.id > #{afterId} ORDER BY e.id LIMIT #{limit}")
     List<ExecutionRecord> findHistoryAfter(@Param("userId") Long userId,
                                          @Param("afterId") long afterId, @Param("limit") int limit);
 
@@ -26,18 +26,18 @@ public interface ExecutionRecordMapper {
     int insert(ExecutionRecord record);
 
     @Select("SELECT e.* FROM execution_records e JOIN plans p ON e.plan_id = p.id "
-            + "WHERE p.user_id = #{userId} AND e.plan_date = #{date} ORDER BY e.id DESC")
+            + "WHERE p.user_id = #{userId} AND p.deleted_at IS NULL AND e.plan_date = #{date} ORDER BY e.id DESC")
     List<ExecutionRecord> findByUserAndDate(@Param("userId") Long userId, @Param("date") LocalDate date);
 
     @Select("SELECT e.* FROM execution_records e JOIN plans p ON e.plan_id = p.id "
-            + "WHERE p.user_id = #{userId} AND e.plan_date BETWEEN #{start} AND #{end} AND e.status = 1 "
+            + "WHERE p.user_id = #{userId} AND p.deleted_at IS NULL AND e.plan_date BETWEEN #{start} AND #{end} AND e.status = 1 "
             + "ORDER BY e.plan_date")
     List<ExecutionRecord> findCompletedBetween(@Param("userId") Long userId,
                                                @Param("start") LocalDate start,
                                                @Param("end") LocalDate end);
 
     @Select("SELECT e.* FROM execution_records e JOIN plans p ON e.plan_id = p.id "
-            + "WHERE p.user_id = #{userId} ORDER BY e.id DESC")
+            + "WHERE p.user_id = #{userId} AND p.deleted_at IS NULL ORDER BY e.id DESC")
     List<ExecutionRecord> findAllByUser(@Param("userId") Long userId);
 
     @Select("SELECT e.plan_id AS planId, "
@@ -46,7 +46,7 @@ public interface ExecutionRecordMapper {
             + "COALESCE(SUM(CASE WHEN e.status IN (1, 2) AND e.started_at IS NOT NULL AND e.ended_at IS NOT NULL "
             + "THEN TIMESTAMPDIFF(MICROSECOND, e.started_at, e.ended_at) / 1000 ELSE 0 END), 0) AS actualDurationMs "
             + "FROM execution_records e JOIN plans p ON e.plan_id = p.id "
-            + "WHERE p.user_id = #{userId} AND e.plan_date BETWEEN #{start} AND #{end} "
+            + "WHERE p.user_id = #{userId} AND p.deleted_at IS NULL AND e.plan_date BETWEEN #{start} AND #{end} "
             + "AND e.status IN (1, 2) GROUP BY e.plan_id ORDER BY e.plan_id")
     List<PlanExecutionStat> aggregateByPlanBetween(@Param("userId") Long userId,
                                                    @Param("start") LocalDate start,

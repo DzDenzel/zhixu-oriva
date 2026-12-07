@@ -8,11 +8,21 @@ import java.net.Socket
 import java.util.concurrent.*
 
 /** Raw LAN sockets are outside OkHttp's connection pool: explicitly bind deadline and cancellation. */
-internal class LanCallDeadline(private val socket: Socket, private val call: Call) : Closeable {
+internal class LanCallDeadline(
+    private val socket: Socket,
+    private val call: Call,
+    private val streaming: Boolean = false,
+) : Closeable {
+    @Volatile private var headersReceived = false
     private val end = System.nanoTime() + (call.timeout().timeoutNanos().takeIf { it > 0 } ?: TimeUnit.SECONDS.toNanos(30)).coerceAtMost(TimeUnit.SECONDS.toNanos(30))
     private val watcher = timer.scheduleAtFixedRate({
-        if (call.isCanceled() || System.nanoTime() >= end) runCatching { socket.close() }
+        val expired = !streaming || !headersReceived
+        if (call.isCanceled() || (expired && System.nanoTime() >= end)) runCatching { socket.close() }
     }, 0, 25, TimeUnit.MILLISECONDS)
+
+    fun markHeadersReceived() {
+        headersReceived = true
+    }
 
     fun resolve(host: String): Array<InetAddress> {
         val future = try { dns.submit(Callable { InetAddress.getAllByName(host) }) }
