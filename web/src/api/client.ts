@@ -1,6 +1,12 @@
 import type {
   ApiResponse,
   AuthResponse,
+  ApprovalPoll,
+  ApprovalRequest,
+  ClientRelease,
+  RecycleBin,
+  RecycleKind,
+  SyncEntityPush,
   CachedPlugin,
   DeviceItem,
   JournalItem,
@@ -10,7 +16,7 @@ import type {
   PlanUpsertPayload,
   PluginCatalogDocument,
   PluginSyncPush,
-  PluginSyncResult,
+  SyncPushResult,
   RhythmSummary,
   ScheduleItem,
   ScheduleUpsertPayload,
@@ -21,11 +27,14 @@ import type {
 } from '../types';
 import { MAX_CATALOG_BYTES, validateSameOriginCatalog } from '../utils/catalog';
 import { MAX_PLUGIN_BYTES } from '../plugins/package';
+import { createDeviceProof, type LoginChallenge } from '../utils/deviceKey';
+import type { DeploymentInput, DeploymentRender, RelocationProof } from '../utils/deployWizard';
 import { getBrowserTimeZone } from '../utils/format';
 import {
   buildWebDeviceName,
   clearSessionToken,
   getOrCreateDeviceUid,
+  parseStrictJwtMetadata,
   readSessionToken,
   writeSessionTokenDetailed,
   type ClearSessionResult,
@@ -84,6 +93,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
   let memoryToken: string | null = readSessionToken();
   let syncSequence = 0;
   let sessionGeneration = 0;
+  const sessionListeners = new Set<() => void>();
+  let enrollment: Promise<boolean> | undefined;
 
   function getSessionGeneration(): number {
     return sessionGeneration;
@@ -100,6 +111,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
   function setToken(token: string | null): ClearSessionResult {
     const previousToken = memoryToken;
     sessionGeneration += 1;
+    enrollment = undefined;
+    for (const listener of sessionListeners) listener();
     if (token !== null) {
       const writeRes = writeSessionTokenDetailed(token);
       if (
@@ -166,6 +179,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
         headers,
         cache: 'no-store',
         credentials: 'same-origin',
+        redirect: 'error',
       });
     } catch {
       assertGeneration(requestGen);
@@ -175,7 +189,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
     assertGeneration(requestGen);
 
     if (response.status === 401) {
-      handleUnauthorized('登录会话已失效，请重新登录', requestGen);
+      if (requireAuth) handleUnauthorized('登录会话已失效，请重新登录', requestGen);
+      throw new ApiError(ERROR_UNAUTHORIZED, '登录会话已失效，请重新登录', 401);
     }
 
     let payload: ApiResponse<T>;
@@ -188,7 +203,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
 
     assertGeneration(requestGen);
 
-    if (payload.code === ERROR_UNAUTHORIZED) {
+    if (payload.code === ERROR_UNAUTHORIZED && requireAuth) {
       handleUnauthorized(payload.message || '登录状态已过期，请重新登录', requestGen);
     }
     if (payload.code !== 0) {
@@ -249,8 +264,74 @@ export function createApiClient(options: ApiClientOptions = {}) {
     return text;
   }
 
+  function post<T>(path: string, body: unknown, requireAuth = true, headers?: HeadersInit): Promise<T> {
+    return requestJson<T>(path, { method: 'POST', body: JSON.stringify(body), headers }, requireAuth);
+  }
+
+  function deviceProof(deviceUid: string, fields: readonly string[]) {
+    return createDeviceProof(deviceUid, fields, () =>
+      post<LoginChallenge>('/api/v1/auth/login/challenge', { deviceUid }, false));
+  }
+
+  function acceptAuth(result: AuthResponse): AuthResponse {
+    if (result.approvalStatus === 'PENDING_APPROVAL') return result;
+    if (!result.token || result.deviceId == null) {
+      throw new ApiError(ERROR_UNAUTHORIZED, '服务端未返回有效会话令牌', 401);
+    }
+    setToken(result.token);
+    if (!getToken()) throw new ApiError(ERROR_UNAUTHORIZED, '服务端返回了无效会话令牌', 401);
+    return result;
+  }
+
+  async function authenticate(mode: 'login' | 'register' | 'device', account?: string, password?: string, code?: string) {
+    const generation = getSessionGeneration();
+    const deviceUid = getOrCreateDeviceUid();
+    const normalized = account?.trim().toLowerCase();
+    const fields = mode === 'login'
+      ? ['ORIVA-LOGIN-POP-V1', normalized!]
+      : mode === 'register'
+        ? ['ORIVA-REGISTER-POP-V1', normalized!]
+        : ['ORIVA-GUEST-REUSE-POP-V1'];
+    const proof = await deviceProof(deviceUid, fields).catch((error: unknown) => {
+      // A v2.7 server has no challenge route. Its normal auth endpoint remains usable.
+      if (error instanceof ApiError && (error.httpStatus === 404 || error.code === ERROR_NOT_FOUND)) return;
+      throw error;
+    });
+    assertGeneration(generation);
+    const token = getToken();
+    const result = await post<AuthResponse>(`/api/v1/auth/${mode}`, {
+      account: account?.trim(), password, code, deviceUid, deviceName: buildWebDeviceName(), platform: 'web', ...proof,
+    }, false, mode === 'login' && token ? { Authorization: `Bearer ${token}` } : undefined);
+    return acceptAuth(result);
+  }
+
+  function approvalPath(requestId: string): string {
+    if (!/^apr_[0-9a-f]{32}$/.test(requestId) || requestId.length !== 36) {
+      throw new ApiError(1002, '审批单号无效');
+    }
+    return `/api/v1/auth/approvals/${requestId}`;
+  }
+
+  function pendingHeaders(token: string) {
+    return { Authorization: `Bearer ${token}` };
+  }
+
+  function pushSync(mutations: SyncEntityPush & PluginSyncPush): Promise<SyncPushResult> {
+    return post<SyncPushResult>('/api/v1/sync/push', mutations);
+  }
+
   return {
     getSessionGeneration,
+    onSessionChange(listener: () => void) {
+      sessionListeners.add(listener);
+      return () => { sessionListeners.delete(listener); };
+    },
+    fetchEvents(token: string, signal: AbortSignal): Promise<Response> {
+      return fetchFn('/api/v1/events', {
+        method: 'GET', signal, cache: 'no-store', credentials: 'omit', redirect: 'error',
+        headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' },
+      });
+    },
     isGenerationCurrent,
     getToken,
     setToken,
@@ -259,30 +340,62 @@ export function createApiClient(options: ApiClientOptions = {}) {
     /**
      * 登录：使用 ADR-022 D2 规定的 platform="web" 单次提交，不再回退 "windows"（B4）。
      */
-    async login(account: string, password: string): Promise<AuthResponse> {
-      const deviceUid = getOrCreateDeviceUid();
-      const deviceName = buildWebDeviceName();
+    login: (account: string, password: string) => authenticate('login', account, password),
+    register: (account: string, password: string, code: string) => authenticate('register', account, password, code),
+    loginGuest: () => authenticate('device'),
+    sendRegistrationCode: (account: string) => post<void>('/api/v1/auth/code/send', { account: account.trim(), scene: 'register' }, false),
 
-      const result = await requestJson<AuthResponse>(
-        '/api/v1/auth/login',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            account: account.trim(),
-            password,
-            deviceUid,
-            deviceName,
-            platform: 'web',
-          }),
-        },
-        false,
-      );
-      setToken(result.token);
-      if (!getToken()) {
-        throw new ApiError(ERROR_UNAUTHORIZED, '服务端返回了无效、已过期或已撤销的会话令牌', 401);
-      }
-      return result;
+    ensureDeviceKey(profile: MeResponse): Promise<boolean> {
+      if (profile.deviceId == null || !globalThis.crypto?.subtle || !globalThis.indexedDB) return Promise.resolve(false);
+      const generation = getSessionGeneration();
+      const deviceId = profile.deviceId;
+      enrollment ??= (async () => {
+        const current = (await requestJson<DeviceItem[]>('/api/v1/devices')).find((item) => item.id === deviceId);
+        if (!current || current.keyBound !== false) return false;
+        const proof = await deviceProof(current.deviceUid, ['ORIVA-BIND-KEY-V1', String(profile.userId), String(deviceId)]);
+        assertGeneration(generation);
+        if (!proof) return false;
+        await post<void>('/api/v1/devices/current/public-key', proof);
+        return true;
+      })().catch(() => false);
+      return enrollment;
     },
+
+    listPendingApprovals: () => requestJson<ApprovalRequest[]>('/api/v1/auth/approvals/pending'),
+    pollApproval: (id: string, token: string, signal?: AbortSignal) =>
+      requestJson<ApprovalPoll>(approvalPath(id), { headers: pendingHeaders(token), signal }, false),
+    sendApprovalCode: (id: string, token: string) =>
+      post<{ maskedTarget: string; cooldownSec: number }>(
+        approvalPath(id) + '/fallback/send-code', { method: 'ACCOUNT_OTP' }, false, pendingHeaders(token)),
+    verifyApprovalCode: (id: string, token: string, code: string) =>
+      post<{ requestId: string; status: 'APPROVED'; resolvedAt: string }>(
+        approvalPath(id) + '/fallback/verify', { method: 'ACCOUNT_OTP', code }, false, pendingHeaders(token)),
+    decideApproval: (id: string, decision: 'APPROVE' | 'DENY', decisionNonce: string, verificationCode?: string) =>
+      post<{ requestId: string; status: 'APPROVED' | 'DENIED'; resolvedAt: string }>(
+        approvalPath(id) + '/decision', { decision, decisionNonce, verificationCode }),
+    async claimApproval(id: string, token: string, signal?: AbortSignal) {
+      const result = await requestJson<AuthResponse>(approvalPath(id) + '/claim', {
+        method: 'POST', body: '{}', headers: pendingHeaders(token), signal,
+      }, false);
+      if (signal?.aborted) throw new StaleSessionError();
+      if (result.approvalStatus !== 'APPROVED' || !result.token ||
+          parseStrictJwtMetadata(result.token)?.scope !== 'full') {
+        throw new ApiError(1005, '登录确认已失效');
+      }
+      return acceptAuth(result);
+    },
+
+    getRelease: () => requestJson<ClientRelease>('/api/v1/client/release?platform=web&clientVersion=2.8.0'),
+    renderDeployment: (input: DeploymentInput) => post<DeploymentRender>('/api/v1/deployment/wizard/render', input),
+    issueRelocationProof: (targetOrigin: string) => post<RelocationProof>('/api/v1/instance/relocation-proof', { targetOrigin }),
+    listRecycleBin: () => requestJson<RecycleBin>('/api/v1/recycle-bin'),
+    restoreRecycled: (kind: RecycleKind, id: number, version: number) =>
+      post<unknown>(`/api/v1/recycle-bin/${kind}/${id}/restore?baseVersion=${version}`, {}),
+    purgeRecycled: (kind: RecycleKind, id: number, version: number) =>
+      requestJson<void>(`/api/v1/recycle-bin/${kind}/${id}?baseVersion=${version}`, { method: 'DELETE' }),
+    emptyRecycleBin: () => requestJson<{ purgedPlans: number; purgedSchedules: number; purgedJournals: number }>(
+      '/api/v1/recycle-bin', { method: 'DELETE' }),
+    pushSync,
 
     getMe(): Promise<MeResponse> {
       return requestJson<MeResponse>('/api/v1/me');
@@ -294,11 +407,11 @@ export function createApiClient(options: ApiClientOptions = {}) {
       return requestJson<TodaySummary>(`/api/v1/records/today?${qs.toString()}`);
     },
 
-    async pullSyncMetadata(): Promise<SyncPullResponse> {
+    async pullSyncMetadata(silent = false): Promise<SyncPullResponse> {
       const generation = sessionGeneration;
-      const sequence = ++syncSequence;
-      const isCurrent = () => generation === sessionGeneration && sequence === syncSequence;
-      options.onSyncStatus?.('loading');
+      const sequence = silent ? syncSequence : ++syncSequence;
+      const isCurrent = () => !silent && generation === sessionGeneration && sequence === syncSequence;
+      if (!silent) options.onSyncStatus?.('loading');
       try {
         const metadata = await requestJson<SyncPullResponse>('/api/v1/sync/pull');
         if (isCurrent()) options.onSyncStatus?.('ready');
@@ -309,12 +422,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
       }
     },
 
-    pushPlugins(mutations: PluginSyncPush): Promise<PluginSyncResult> {
-      return requestJson('/api/v1/sync/push', {
-        method: 'POST',
-        body: JSON.stringify(mutations),
-      });
-    },
+    pushPlugins: (mutations: PluginSyncPush) => pushSync(mutations),
 
     getPluginReport(period: 'day' | 'week' | 'month'): Promise<Record<string, unknown>> {
       return requestJson('/api/v1/records/stats?period=' + period);

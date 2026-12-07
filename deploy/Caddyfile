@@ -1,7 +1,19 @@
 {$ORIVA_DOMAIN} {
-    reverse_proxy backend:8080
+    reverse_proxy backend:8080 {
+        flush_interval -1
+    }
     header {
         X-Content-Type-Options nosniff
         Referrer-Policy no-referrer
+    }
+    log {
+        output discard
+        format filter {
+            wrap json
+            fields {
+                request>uri regexp "^([^?]*).*$" "$1"
+                request>headers>Authorization delete
+            }
+        }
     }
 }

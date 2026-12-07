@@ -29,6 +29,7 @@ const rejectedStaleTokens = new Set<string>();
 
 interface StrictJwtMetadata {
   expSec: number;
+  scope?: 'full';
 }
 
 interface StoredExpRecord {
@@ -127,7 +128,9 @@ export function parseStrictJwtMetadata(token: string): StrictJwtMetadata | null 
     ) {
       return null;
     }
-    const expRaw = (payloadObj as Record<string, unknown>).exp;
+    const claims = payloadObj as Record<string, unknown>;
+    if ((claims.scope != null && claims.scope !== 'full') || claims.apr != null) return null;
+    const expRaw = claims.exp;
     if (
       typeof expRaw !== 'number' ||
       !Number.isFinite(expRaw) ||
@@ -136,7 +139,7 @@ export function parseStrictJwtMetadata(token: string): StrictJwtMetadata | null 
     ) {
       return null;
     }
-    return { expSec: Math.floor(expRaw) };
+    return { expSec: Math.floor(expRaw), scope: claims.scope === 'full' ? 'full' : undefined };
   } catch {
     return null;
   }

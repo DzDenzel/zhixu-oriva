@@ -52,7 +52,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -ShowSetup
 
 | 项目 | 用途 |
 |---|---|
-| ORIVA_IMAGE | 指定已发布版本或 `ghcr.io/…@sha256:…`；默认 `ghcr.io/dzdenzel/zhixu-oriva-backend:2.7.0` |
+| ORIVA_IMAGE | 指定已发布版本或 `ghcr.io/…@sha256:…`；默认 `ghcr.io/dzdenzel/zhixu-oriva-backend:2.8.0` |
 | ORIVA_PORT | 主机端口，默认 8080；与其他服务冲突时换为 18080 等空闲端口 |
 | ORIVA_BIND_ADDRESS | 默认 `0.0.0.0`，允许家中其他设备访问；启用 HTTPS 后仅绑定回环 |
 | ORIVA_DOMAIN | 可选 HTTPS 域名，默认空；填写后安装脚本自动加入 Caddy 编排 |
@@ -61,6 +61,21 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -ShowSetup
 | COMPOSE_PROJECT_NAME | 默认 `oriva`；同一台主机多套实例须在首次启动前设不同项目名和端口 |
 
 连接地址接受站点根路径或 `/api/v1/`，不接受密码、查询或片段。公网必须 HTTPS；数字私网地址、localhost、`.local`、`.lan` 等局域网主机自动生成 `lanAllowed=true`。手机中的 localhost 指向手机自身，不能代替你的电脑 IP。地址由你确认，初始化页不会信任请求头来推断公网地址。
+
+## 新设备登录审批
+
+已绑定的在线设备会收到登录确认。核对新设备显示的六位数字后选择允许或拒绝。如果没有可用的受信任设备，可在待审批页查看审批单号和核对码，在用来部署该实例的宿主机上运行以下命令。
+
+- Linux / macOS：`sh deploy/approve-login.sh <requestId> <code>`，拒绝时追加 `--deny`。
+- Windows：`powershell -ExecutionPolicy Bypass -File .\deploy\approve-login.ps1 <requestId> <code>`，拒绝时追加 `-Deny`。
+
+使用当前实例的 `.env` 和 Compose 项目。命令只提交裁决，新设备会在等待页完成登录。浏览器只需要页面给出的核对码。
+
+## 部署和域名迁移向导
+
+在门户的「设备管理」打开「部署与域名迁移」，选择局域网、Caddy 公网 HTTPS 或外部反向代理，复制生成的公开配置和启动命令，然后在目标入口打开初始化页面。对外反代应立即发送 SSE 响应，并使用仅记录路径的日志格式。Caddy 默认丢弃访问日志，启用日志时保留配置中的 URI 和 Authorization 过滤器。
+
+已有实例的所有者可在旧入口签发有效期 15 分钟的迁移证明。切换原实例的域名和 HTTPS 配置，保留原数据库和实例标识。使用安卓客户端扫描迁移证明，并在新入口重新登录。
 
 ## 可选：公网 HTTPS
 
@@ -103,7 +118,7 @@ powershell -ExecutionPolicy Bypass -File .\restore.ps1 -BackupDirectory ..\oriva
 
 ## 升级与回退
 
-先备份，再把原部署目录 `.env` 中的 `ORIVA_IMAGE` 改为 `ghcr.io/dzdenzel/zhixu-oriva-backend:2.7.0`（或发布页公布的 digest），然后重跑安装命令。安装脚本沿用已有 `.env`，不会自动切换镜像版本。Flyway 验证迁移历史并只执行新的迁移，失败时后端不会就绪；不要运行 `clean` / `repair` 或删除迁移历史来跳过错误。MySQL DDL 不保证整批迁移原子回滚，失败后应保留现场和日志，必要时把**升级前备份恢复到新项目**；脚本不会声称自动回滚能消除所有部分 DDL。
+先备份，再把原部署目录 `.env` 中的 `ORIVA_IMAGE` 改为 `ghcr.io/dzdenzel/zhixu-oriva-backend:2.8.0`（或发布页公布的 digest），然后重跑安装命令。安装脚本沿用已有 `.env`，不会自动切换镜像版本。Flyway 验证迁移历史并只执行新的迁移，失败时后端不会就绪；不要运行 `clean` / `repair` 或删除迁移历史来跳过错误。MySQL DDL 不保证整批迁移原子回滚，失败后应保留现场和日志，必要时把**升级前备份恢复到新项目**；脚本不会声称自动回滚能消除所有部分 DDL。
 
 回退先在新项目恢复升级前备份并固定原镜像，核对数据后再切流；不要直接让旧程序连接已经升级的库。`.env` 随备份固定旧密钥和镜像，原数据库、卷均保留。不得执行 `docker compose down -v` 来“修复”启动问题。
 
@@ -133,7 +148,7 @@ docker compose --env-file .env -f docker-compose.yml logs --tail 100 backend
 
 镜像工作流构建 linux/amd64 与 linux/arm64，保留 SBOM 与 provenance；原生 arm64 runner 拉取同一 digest，通过安装脚本、健康 / 迁移 / 初始化和登录→新建计划→读回冒烟后，才生成 `backend-image-manifest`（源码提交、镜像标签 / digest、平台、arm64Verified、迁移文件及摘要）。`-rc.N` 候选标签只触发镜像构建与验证，不创建公开 Release。arm64 在原生 arm64 云环境验证，具体 NAS 型号未逐一验证。
 
-健康接口 `/api/v1/health` 不需要登录，只报告状态、版本、迁移版本、实例 ID 和初始化状态，不含秘密。镜像通过 `VERSION` 构建参数报告版本，未显式覆盖与源码直跑均默认为 `2.7.0`。
+健康接口 `/api/v1/health` 不需要登录，只报告状态、版本、迁移版本、实例 ID 和初始化状态，不含秘密。镜像默认报告 `2.8.0`。服务端优先读取配置中的显式版本，再使用 Maven 构建元数据。
 
 部署模式禁用公开注册，以及验证码签发、验证码登录和验证码找回；请使用所有者账号密码登录。密码登录与密保答案共用失败预算：同一账号或同一来源地址在 15 分钟窗口内累计失败 5 次，后续尝试暂时拒绝；正确认证清零当前账号与来源的计数。已存在账号按用户 ID 计数，大小写等账号别名不能重置预算。Redis 不可用时拒绝认证，不降级放行。未显式配置受信代理时，来源只使用服务器连接地址；受信代理规则见上面的公网 HTTPS 说明。窗口从首次失败开始计算，拒绝请求不延长窗口。
 

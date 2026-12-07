@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { DeleteDialog } from '../components/Dialog';
 import type { ApiClient } from '../api/client';
 import { ApiError, StaleSessionError } from '../api/client';
@@ -10,6 +10,7 @@ import { todayIsoDate } from '../utils/format';
 import { formatLunarTriggerHint } from '../utils/lunarCalendar';
 
 export interface JournalPageProps {
+  revision?: number;
   api: ApiClient;
   onNotify: (text: string, tone?: 'ok' | 'warn' | 'error') => void;
 }
@@ -73,7 +74,7 @@ function toJournalPayload(form: JournalFormState): JournalUpsertPayload {
   };
 }
 
-export function JournalPage({ api, onNotify }: JournalPageProps) {
+export function JournalPage({ revision = 0, api, onNotify }: JournalPageProps) {
   const [entries, setEntries] = useState<JournalItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -89,19 +90,25 @@ export function JournalPage({ api, onNotify }: JournalPageProps) {
   const [saving, setSaving] = useState(false);
   const [conflictServer, setConflictServer] = useState<JournalItem | null>(null);
 
-  async function loadEntries() {
+  const loadSequence = useRef(0);
+
+  async function loadEntries(silent = false) {
+    const sequence = ++loadSequence.current;
     const generation = api.getSessionGeneration();
-    setLoading(true);
-    setErrorText(null);
+    const current = () => sequence === loadSequence.current && api.isGenerationCurrent(generation);
+    if (!silent) {
+      setLoading(true);
+      setErrorText(null);
+    }
     try {
       const list = await api.listJournals();
-      if (api.isGenerationCurrent(generation)) setEntries(list);
+      if (current()) setEntries(list);
     } catch (err) {
-      if (err instanceof ApiError && !err.isUnauthorized && api.isGenerationCurrent(generation)) {
+      if (err instanceof ApiError && !err.isUnauthorized && current()) {
         setErrorText(err.message);
       }
     } finally {
-      if (api.isGenerationCurrent(generation)) setLoading(false);
+      if (current()) setLoading(false);
     }
   }
 
@@ -110,6 +117,13 @@ export function JournalPage({ api, onNotify }: JournalPageProps) {
     setForm(emptyJournalForm());
     setConflictServer(null);
   }
+
+  const lastRevision = useRef(revision);
+  useEffect(() => {
+    if (lastRevision.current === revision) return;
+    lastRevision.current = revision;
+    void loadEntries(true);
+  }, [revision]);
 
   useEffect(() => {
     void loadEntries();
@@ -156,11 +170,15 @@ export function JournalPage({ api, onNotify }: JournalPageProps) {
   }
 
   async function handleDelete(item: JournalItem) {
+    const generation = api.getSessionGeneration();
     try {
       await api.deleteJournal(item.id, item.version);
+      if (!api.isGenerationCurrent(generation)) return;
+      loadSequence.current += 1;
+      setLoading(false);
       setEntries((prev) => prev.filter((e) => e.id !== item.id));
       if (form.id === item.id) closeEditor();
-      onNotify('已删除该条日常记录');
+      onNotify('已将该条日常记录移入回收站');
     } catch (err) {
       if (err instanceof ApiError && err.isConflict) {
         onNotify('记录已在其他设备上更新，已刷新列表', 'warn');

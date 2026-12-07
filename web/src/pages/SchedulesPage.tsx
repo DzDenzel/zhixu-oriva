@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { DeleteDialog } from '../components/Dialog';
 import type { ApiClient } from '../api/client';
 import { ApiError, StaleSessionError } from '../api/client';
@@ -19,6 +19,7 @@ import {
 } from '../utils/payloads';
 
 export interface SchedulesPageProps {
+  revision?: number;
   api: ApiClient;
   onNotify: (text: string, tone?: 'ok' | 'warn' | 'error') => void;
 }
@@ -33,7 +34,7 @@ const WEEKDAY_LABELS = [
   { value: 7, label: '日' },
 ];
 
-export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
+export function SchedulesPage({ revision = 0, api, onNotify }: SchedulesPageProps) {
   const [schedules, setSchedules] = useState<ScheduleItem[]>([]);
   const [plans, setPlans] = useState<PlanItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -57,29 +58,42 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
     setDateSpanMode(item.endDate > item.startDate ? 'multi' : 'single');
   }
 
-  async function loadAll() {
+  const loadSequence = useRef(0);
+
+  async function loadAll(silent = false) {
+    const sequence = ++loadSequence.current;
     const gen = api.getSessionGeneration();
-    setLoading(true);
-    setErrorText(null);
+    const current = () => sequence === loadSequence.current && api.isGenerationCurrent(gen);
+    if (!silent) {
+      setLoading(true);
+      setErrorText(null);
+    }
     try {
       const [schedList, planList] = await Promise.all([
         api.listSchedules(),
         api.listPlans().catch(() => []),
       ]);
-      if (!api.isGenerationCurrent(gen)) return;
+      if (!current()) return;
       setSchedules(schedList);
       setPlans(planList);
     } catch (err) {
-      if (err instanceof StaleSessionError) return;
+      if (!current() || silent || err instanceof StaleSessionError) return;
       if (err instanceof ApiError && !err.isUnauthorized) {
         setErrorText(err.message);
       }
     } finally {
-      if (api.isGenerationCurrent(gen)) {
+      if (current()) {
         setLoading(false);
       }
     }
   }
+
+  const lastRevision = useRef(revision);
+  useEffect(() => {
+    if (lastRevision.current === revision) return;
+    lastRevision.current = revision;
+    void loadAll(true);
+  }, [revision]);
 
   useEffect(() => {
     void loadAll();
@@ -163,8 +177,10 @@ export function SchedulesPage({ api, onNotify }: SchedulesPageProps) {
     try {
       await api.deleteSchedule(item.id, item.version);
       if (!api.isGenerationCurrent(gen)) return;
+      loadSequence.current += 1;
+      setLoading(false);
       setSchedules((prev) => prev.filter((s) => s.id !== item.id));
-      onNotify(`已删除日程「${item.title}」`);
+      onNotify(`已将日程「${item.title}」移入回收站`);
     } catch (err) {
       if (err instanceof StaleSessionError) return;
       if (err instanceof ApiError && err.isConflict) {

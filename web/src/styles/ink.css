@@ -9,3 +9,34 @@
 @import './today-ledger.css';
 @import './calendar-dialogs.css';
 @import './plugins-touch.css';
+
+.approval-code {
+  font-size: 2rem;
+  letter-spacing: .28em;
+}
+
+.approval-details dd {
+  margin-inline-start: 0;
+}
+
+.approval-details dt {
+  font-weight: 600;
+}
+
+.command-snippet {
+  max-inline-size: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wizard-fields {
+  border: 0;
+  padding: 0;
+  min-inline-size: 0;
+}
+
+.recycle-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}

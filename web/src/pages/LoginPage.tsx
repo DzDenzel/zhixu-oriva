@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks';
 import type { ApiClient } from '../api/client';
 import { ApiError } from '../api/client';
+import { PendingLogin, type PendingLoginData } from '../components/PendingLogin';
 import { BrandMark } from '../components/Icons';
 import type { InkThemeMode } from '../utils/session';
 
@@ -24,26 +25,46 @@ export function LoginPage({
   const [submitting, setSubmitting] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
+  const [pending, setPending] = useState<PendingLoginData | null>(null);
+  const [register, setRegister] = useState(false);
+  const [registrationCode, setRegistrationCode] = useState('');
+  const [registrationNotice, setRegistrationNotice] = useState('');
 
-  async function handleSubmit(evt: Event) {
-    evt.preventDefault();
+  async function handleSubmit(evt?: Event, guest = false) {
+    evt?.preventDefault();
     setShowPassword(false);
     if (submitting) return;
     const trimmedAccount = account.trim();
-    if (!trimmedAccount) {
+    if (!guest && !trimmedAccount) {
       setErrorText('请输入手机号或邮箱账号');
       return;
     }
-    if (!password) {
+    if (!guest && !password) {
       setErrorText('请输入登录密码');
       return;
     }
     setSubmitting(true);
     setErrorText(null);
     try {
-      await api.login(trimmedAccount, password);
+      const result = guest ? await api.loginGuest()
+        : register ? await api.register(trimmedAccount, password, registrationCode)
+          : await api.login(trimmedAccount, password);
       setPassword('');
-      await onLoginSuccess();
+      setRegistrationCode('');
+      if (result?.approvalStatus === 'PENDING_APPROVAL') {
+        const { approvalRequestId, pendingToken, verificationCode, expiresAt } = result;
+        if (!approvalRequestId || approvalRequestId.length !== 36 || !/^apr_[0-9a-f]{32}$/.test(approvalRequestId) ||
+            !pendingToken || !verificationCode || verificationCode.length !== 6 || !/^[0-9]{6}$/.test(verificationCode) ||
+            !expiresAt || !Number.isFinite(Date.parse(expiresAt))) {
+          throw new ApiError(1002, '服务端返回的登录确认信息无效');
+        }
+        setPending({
+          requestId: approvalRequestId, token: pendingToken, verificationCode, expiresAt,
+          methods: result.fallbackMethods ?? [], onlineTrustedDeviceCount: result.onlineTrustedDeviceCount ?? 0,
+        });
+      } else {
+        await onLoginSuccess();
+      }
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.message.includes('15 分钟') || err.message.includes('尝试过多')) {
@@ -96,7 +117,13 @@ export function LoginPage({
           </div>
         )}
 
-        <form class="stack-md" onSubmit={handleSubmit}>
+        {pending ? <PendingLogin api={api} pending={pending} onSuccess={async () => {
+          setPending(null);
+          await onLoginSuccess();
+        }} onEnd={(message) => {
+          setPending(null);
+          setErrorText(message ?? null);
+        }} /> : <form class="stack-md" onSubmit={handleSubmit}>
           <label class="field">
             <span class="field-label">账号</span>
             <input
@@ -139,10 +166,39 @@ export function LoginPage({
             </div>
           </div>
 
+          {register && <div class="stack-sm">
+            <label class="field">
+              <span class="field-label">注册验证码</span>
+              <input class="input" inputMode="numeric" autoComplete="one-time-code" value={registrationCode}
+                onInput={(event) => setRegistrationCode(event.currentTarget.value)} required />
+            </label>
+            <button type="button" class="btn" disabled={submitting || !account.trim()} onClick={async () => {
+              setSubmitting(true);
+              setErrorText(null);
+              try {
+                await api.sendRegistrationCode(account);
+                setRegistrationNotice('注册验证码已发送');
+              } catch (error) {
+                setErrorText(error instanceof ApiError ? error.message : '验证码发送失败');
+              } finally {
+                setSubmitting(false);
+              }
+            }}>发送注册验证码</button>
+            <p role="status">{registrationNotice}</p>
+          </div>}
           <button type="submit" class="btn btn-primary btn-block" disabled={submitting}>
-            {submitting ? '正在登录…' : '进入知序'}
+            {submitting ? '正在提交…' : register ? '注册并登录' : '进入知序'}
           </button>
-        </form>
+          <div class="row-wrap">
+            <button type="button" class="btn btn-ghost" disabled={submitting} onClick={() => {
+              setErrorText(null);
+              setRegistrationNotice('');
+              setRegister(!register);
+            }}>{register ? '返回账号登录' : '注册账号'}</button>
+            {!register && <button type="button" class="btn btn-ghost" disabled={submitting}
+              onClick={() => void handleSubmit(undefined, true)}>以游客身份登录</button>}
+          </div>
+        </form>}
 
         <footer class="login-footnote">
           <p class="login-footnote-text">

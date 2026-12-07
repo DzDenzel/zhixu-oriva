@@ -23,6 +23,7 @@ import { PluginSlot } from '../plugins/PluginSlot';
 import { formatTodayLunarSummary, getChineseCalendarDay } from '../utils/lunarCalendar';
 
 export interface TodayPageProps {
+  revision?: number;
   api: ApiClient;
   me: MeResponse | null;
   now?: Date;
@@ -30,7 +31,7 @@ export interface TodayPageProps {
 
 const QUICK_MOODS = ['平静', '专注', '愉悦', '充实'] as const;
 
-export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
+export function TodayPage({ revision = 0, api, me, now: fixedNow }: TodayPageProps) {
   const [todaySummary, setTodaySummary] = useState<TodaySummary | null>(null);
   const [plans, setPlans] = useState<PlanItem[]>([]);
   const [schedules, setSchedules] = useState<ScheduleItem[]>([]);
@@ -52,11 +53,13 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
   const currentNow = fixedNow ?? clockNow;
   const todayDate = todayIsoDate(currentNow);
 
-  async function loadAll() {
+  async function loadAll(silent = false) {
     const seq = ++loadSeqRef.current;
     const gen = api.getSessionGeneration();
-    setLoading(true);
-    setErrorText(null);
+    if (!silent) {
+      setLoading(true);
+      setErrorText(null);
+    }
     const snapshotNow = fixedNow ?? new Date();
     if (!fixedNow) {
       setClockNow(snapshotNow);
@@ -70,7 +73,7 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
         api.getToday(getBrowserTimeZone()),
         api.listPlans(),
         api.listSchedules(),
-        api.pullSyncMetadata().catch(() => null),
+        api.pullSyncMetadata(silent).catch(() => null),
         fetchJournals,
       ]);
       if (!api.isGenerationCurrent(gen) || loadSeqRef.current !== seq) return;
@@ -82,7 +85,7 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
         setPlanTypes(mergePlanTypes(syncMeta.planTypes));
       }
     } catch (err) {
-      if (loadSeqRef.current !== seq || err instanceof StaleSessionError) return;
+      if (silent || loadSeqRef.current !== seq || err instanceof StaleSessionError) return;
       if (err instanceof ApiError && !err.isUnauthorized) {
         setErrorText(err.message);
       }
@@ -107,6 +110,8 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
         content: trimmed,
       });
       if (!api.isGenerationCurrent(gen)) return;
+      loadSeqRef.current += 1;
+      setLoading(false);
       setJournals((prev) => [saved, ...prev.filter((item) => item.id !== saved.id)]);
       setFreshJournalId(saved.id);
       setJournalDraft('');
@@ -122,6 +127,13 @@ export function TodayPage({ api, me, now: fixedNow }: TodayPageProps) {
       }
     }
   }
+
+  const lastRevision = useRef(revision);
+  useEffect(() => {
+    if (lastRevision.current === revision) return;
+    lastRevision.current = revision;
+    void loadAll(true);
+  }, [revision]);
 
   useEffect(() => {
     void loadAll();
