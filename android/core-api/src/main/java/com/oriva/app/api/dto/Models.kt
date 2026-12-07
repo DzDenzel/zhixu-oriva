@@ -15,7 +15,10 @@ data class ApiResponse<T>(
 data class DeviceRegisterRequest(
     val deviceUid: String,
     val deviceName: String? = null,
-    val platform: String
+    val platform: String,
+    val devicePublicKey: String? = null,
+    val challengeId: String? = null,
+    val deviceSignature: String? = null,
 )
 
 @Serializable
@@ -25,7 +28,10 @@ data class RegisterRequest(
     val password: String? = null,
     val deviceUid: String,
     val deviceName: String? = null,
-    val platform: String
+    val platform: String,
+    val devicePublicKey: String? = null,
+    val challengeId: String? = null,
+    val deviceSignature: String? = null,
 )
 
 @Serializable
@@ -35,7 +41,93 @@ data class LoginRequest(
     val code: String? = null,
     val deviceUid: String,
     val deviceName: String? = null,
-    val platform: String
+    val platform: String,
+    val devicePublicKey: String? = null,
+    val challengeId: String? = null,
+    val deviceSignature: String? = null,
+)
+
+@Serializable
+data class LoginChallengeRequest(
+    val deviceUid: String,
+)
+
+@Serializable
+data class LoginChallengeResponse(
+    val challengeId: String = "",
+    val challengeNonce: String = "",
+    val expiresInSec: Long = 120L,
+)
+
+@Serializable
+data class BindPublicKeyRequest(
+    val devicePublicKey: String,
+    val challengeId: String,
+    val deviceSignature: String,
+)
+
+@Serializable
+data class PendingApprovalView(
+    val requestId: String = "",
+    val candidateDeviceName: String? = null,
+    val candidatePlatform: String? = null,
+    val candidateIp: String? = null,
+    val candidateLocation: String? = null,
+    val verificationCode: String? = null,
+    val createdAt: String? = null,
+    val expiresAt: String? = null,
+)
+
+@Serializable
+data class ApprovalDecisionRequest(
+    val decision: String,
+    val decisionNonce: String,
+    val verificationCode: String? = null,
+)
+
+@Serializable
+data class ApprovalDecisionResult(
+    val requestId: String = "",
+    val status: String = "",
+    val resolvedAt: String? = null,
+)
+
+@Serializable
+data class ApprovalPollView(
+    val requestId: String = "",
+    val status: String = "",
+    val expiresAt: String? = null,
+    val onlineTrustedDeviceCount: Int = 0,
+)
+
+@Serializable
+data class FallbackSendCodeRequest(
+    val method: String = "ACCOUNT_OTP",
+)
+
+@Serializable
+data class FallbackSendCodeResult(
+    val maskedTarget: String = "",
+    val cooldownSec: Int = 60,
+)
+
+@Serializable
+data class FallbackVerifyRequest(
+    val method: String = "ACCOUNT_OTP",
+    val code: String,
+)
+
+@Serializable
+data class ClientReleaseView(
+    val serverVersion: String = "",
+    val minClientVersion: String = "",
+    val recommendedClientVersion: String = "",
+    val migrationVersion: String = "",
+    val apiContractVersion: Int = 2,
+    val capabilities: List<String> = emptyList(),
+    val comparison: String = "UNKNOWN",
+    val releasePageUrl: String? = null,
+    val androidDownloadUrl: String? = null,
 )
 
 @Serializable
@@ -52,7 +144,16 @@ data class AuthResponse(
     val token: String? = null,
     val userId: Long? = null,
     val deviceId: Long? = null,
-    val guestUserId: Long? = null
+    val guestUserId: Long? = null,
+    val approvalStatus: String? = null,
+    val approvalRequestId: String? = null,
+    val pendingToken: String? = null,
+    val verificationCode: String? = null,
+    val expiresAt: String? = null,
+    val expiresInSec: Long? = null,
+    val onlineTrustedDeviceCount: Int? = null,
+    val allDevicesOffline: Boolean? = null,
+    val fallbackMethods: List<String>? = null,
 )
 
 @Serializable
@@ -98,7 +199,11 @@ data class DeviceDto(
     val deviceUid: String? = null,
     val isPrimary: Boolean? = null,
     val lastOnlineAt: String? = null,
-    val online: Boolean? = null
+    val online: Boolean? = null,
+    val lastLoginAt: String? = null,
+    val lastLoginIp: String? = null,
+    val lastLoginLocation: String? = null,
+    val keyBound: Boolean = false,
 )
 
 @Serializable
@@ -150,6 +255,7 @@ data class PlanDto(
     val clientId: String? = null,
     val endedOccurrenceDate: String? = null,
     val statusLog: String? = null,
+    val deletedAt: String? = null,
 )
 
 @Serializable
@@ -327,6 +433,7 @@ data class SyncPlanView(
     val clientId: String? = null,
     val endedOccurrenceDate: String? = null,
     val statusLog: String? = null,
+    val deletedAt: String? = null,
 )
 
 @Serializable
@@ -352,6 +459,7 @@ data class SyncScheduleView(
     val clientId: String? = null,
     val locationLat: Double? = null,
     val locationLon: Double? = null,
+    val deletedAt: String? = null,
 )
 
 @Serializable
@@ -364,6 +472,9 @@ data class SyncPullResponse(
     val journals: List<SyncJournalView>? = null,
     val userPlugins: List<SyncUserPluginView>? = null,
     val pluginRecords: List<SyncPluginRecordView>? = null,
+    val deletedPlans: List<SyncPlanView>? = null,
+    val deletedStrategies: List<SyncStrategyView>? = null,
+    val deletedSchedules: List<SyncScheduleView>? = null,
 )
 
 @Serializable
@@ -383,6 +494,7 @@ data class SyncPlanItem(
     val clientId: String? = null,
     val endedOccurrenceDate: String? = null,
     val statusLog: String? = null,
+    val operation: String? = null,
 )
 
 @Serializable
@@ -420,6 +532,7 @@ data class SyncScheduleItem(
     val clientId: String? = null,
     val locationLat: Double? = null,
     val locationLon: Double? = null,
+    val operation: String? = null,
 )
 
 @Serializable
@@ -468,6 +581,7 @@ data class SyncJournalView(
     val content: String = "",
     val status: Int = 1,
     val version: Long = 0,
+    val deletedAt: String? = null,
     val createdAt: String? = null,
     val updatedAt: String? = null,
 )
@@ -482,6 +596,7 @@ data class SyncJournalItem(
     val tags: List<String> = emptyList(),
     val content: String,
     val status: Int = 1,
+    val operation: String? = null,
 )
 
 @Serializable
@@ -566,4 +681,69 @@ data class PluginCacheSyncResponse(
     val sha256: String = "",
     val cached: Boolean = false,
     val downloadUrl: String = "",
+)
+
+@Serializable
+data class RecycleBinPlanItem(
+    val id: Long = 0,
+    val name: String = "",
+    val type: String = "",
+    val startTime: String? = null,
+    val endTime: String? = null,
+    val version: Long = 0,
+    val deletedAt: String? = null,
+    val purgeAt: String? = null,
+)
+
+@Serializable
+data class RecycleBinScheduleItem(
+    val id: Long = 0,
+    val title: String = "",
+    val startDate: String = "",
+    val endDate: String = "",
+    val version: Long = 0,
+    val deletedAt: String? = null,
+    val purgeAt: String? = null,
+)
+
+@Serializable
+data class RecycleBinJournalItem(
+    val id: Long = 0,
+    val entryDate: String = "",
+    val mood: String? = null,
+    val content: String = "",
+    val version: Long = 0,
+    val deletedAt: String? = null,
+    val purgeAt: String? = null,
+)
+
+@Serializable
+data class RecycleBinView(
+    val retentionDays: Int = 30,
+    val plans: List<RecycleBinPlanItem> = emptyList(),
+    val schedules: List<RecycleBinScheduleItem> = emptyList(),
+    val journals: List<RecycleBinJournalItem> = emptyList(),
+)
+
+@Serializable
+data class WizardRenderRequest(
+    val topology: String,
+    val domain: String? = null,
+    val lanHost: String? = null,
+    val port: Int? = 8080,
+    val externalHttpsPort: Int? = 443,
+    val projectName: String? = "oriva",
+    val timezone: String? = "Asia/Shanghai",
+    val mavenMirrorUrl: String? = null,
+)
+
+@Serializable
+data class WizardRenderResult(
+    val canonicalOrigin: String = "",
+    val connectUri: String = "",
+    val envSnippet: String = "",
+    val caddyfileSnippet: String? = null,
+    val nginxSseSnippet: String? = null,
+    val posixCommand: String = "",
+    val powershellCommand: String = "",
 )

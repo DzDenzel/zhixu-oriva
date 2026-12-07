@@ -93,10 +93,24 @@ internal class SnapshotReconciler(
         remoteStrategies: List<SyncStrategyView>,
         remoteSchedules: List<SyncScheduleView>,
         remoteJournals: List<SyncJournalView>? = emptyList(),
+        remoteDeletedPlans: List<SyncPlanView> = emptyList(),
+        remoteDeletedStrategies: List<SyncStrategyView> = emptyList(),
+        remoteDeletedSchedules: List<SyncScheduleView> = emptyList(),
     ) = store.scopedTransaction {
-        val remote = SyncPullResponse(remotePlans, remoteSchedules, remoteStrategies, journals = remoteJournals)
-        val planIds = remotePlans.map { it.id }.toSet()
-        val scheduleIds = remoteSchedules.map { it.id }.toSet()
+        val allRemotePlans = remotePlans + remoteDeletedPlans
+        val allRemoteStrategies = remoteStrategies + remoteDeletedStrategies
+        val allRemoteSchedules = remoteSchedules + remoteDeletedSchedules
+        val remote = SyncPullResponse(
+            plans = remotePlans,
+            schedules = remoteSchedules,
+            strategies = remoteStrategies,
+            journals = remoteJournals,
+            deletedPlans = remoteDeletedPlans,
+            deletedStrategies = remoteDeletedStrategies,
+            deletedSchedules = remoteDeletedSchedules,
+        )
+        val planIds = allRemotePlans.map { it.id }.toSet()
+        val scheduleIds = allRemoteSchedules.map { it.id }.toSet()
         // A complete pull is also the acknowledgement for a deletion whose response was lost.
         pending.all().filter { it.type in setOf("plan_delete", "schedule_delete") }.forEach { row ->
             val key = requireNotNull(row.syncEntityKey())
@@ -210,8 +224,8 @@ internal class SnapshotReconciler(
         }
         val rows = pending.all()
         val protection = SnapshotProtection.from(rows)
-        val localPlans = plans.all()
-        val localSchedules = schedules.all()
+        val localPlans = plans.allIncludingDeleted()
+        val localSchedules = schedules.allIncludingDeleted()
         val missing = BulkDeletion(
             localPlans.filter { it.id > 0 && it.id !in planIds && it.id !in protection.plans }.map { it.id }.sorted(),
             localSchedules.filter { it.id > 0 && it.id !in scheduleIds && it.id !in protection.schedules }.map { it.id }.sorted(),
@@ -229,12 +243,12 @@ internal class SnapshotReconciler(
         }
         val planKeys = rows.filter { it.type == "plan_upsert" }.mapNotNull { Json.decodeFromString<SyncPlanItem>(it.payload.orEmpty()).clientId }.toSet()
         val scheduleKeys = rows.filter { it.type == "schedule_upsert" }.mapNotNull { Json.decodeFromString<SchedulePendingUpsert>(it.payload.orEmpty()).request.clientId }.toSet()
-        val protectedRemotePlans = remotePlans.filter { it.clientId != null && it.clientId in planKeys }.map { it.id }.toSet()
-        plans.upsertAll(remotePlans.filterNot { it.id in protection.plans || it.id in protectedRemotePlans }.map { it.toSnapshot() })
-        val remoteStrategyPlans = remoteStrategies.map { it.planId }.toSet()
+        val protectedRemotePlans = allRemotePlans.filter { it.clientId != null && it.clientId in planKeys }.map { it.id }.toSet()
+        plans.upsertAll(allRemotePlans.filterNot { it.id in protection.plans || it.id in protectedRemotePlans }.map { it.toSnapshot() })
+        val remoteStrategyPlans = allRemoteStrategies.map { it.planId }.toSet()
         strategies.all().filter { it.planId > 0 && it.planId !in protection.plans && it.planId !in protectedRemotePlans && it.planId !in deferredPlans && it.planId !in remoteStrategyPlans }.forEach { strategies.deleteByPlanId(it.planId) }
-        strategies.upsertRemote(remoteStrategies.filterNot { it.planId in protection.plans || it.planId in protectedRemotePlans }.map { it.toSnapshot() })
-        schedules.upsertAll(remoteSchedules.filterNot { it.id in protection.schedules || it.clientId != null && it.clientId in scheduleKeys }.map { it.toSnapshot() })
+        strategies.upsertRemote(allRemoteStrategies.filterNot { it.planId in protection.plans || it.planId in protectedRemotePlans }.map { it.toSnapshot() })
+        schedules.upsertAll(allRemoteSchedules.filterNot { it.id in protection.schedules || it.clientId != null && it.clientId in scheduleKeys }.map { it.toSnapshot() })
         if (remoteJournals != null) {
             val remoteJournalIds = remoteJournals.map { it.id }.toSet()
             journals.all()
@@ -380,9 +394,8 @@ internal class SnapshotReconciler(
     }
 }
 
-internal fun SyncPlanView.toSnapshot() = PlanSnapshotEntity(id,userId,name,type,startTime,endTime,repeatRule,color,icon,remindAdvanceMin,remindMethods,status,version,endedOccurrenceDate,statusLog)
 internal fun SyncStrategyView.toSnapshot() = StrategySnapshotEntity(id,planId,null,whitelistApps,autoDnd,notifySilence,version)
-internal fun SyncScheduleView.toSnapshot() = ScheduleSnapshotEntity(id,userId,title,startDate,startTime,endDate,endTime,allDay,location,note,remindAdvanceMin,repeatRule,linkedPlanId,false,tzId,status,version,locationLat=locationLat,locationLon=locationLon)
+internal fun SyncScheduleView.toSnapshot() = ScheduleSnapshotEntity(id,userId,title,startDate,startTime,endDate,endTime,allDay,location,note,remindAdvanceMin,repeatRule,linkedPlanId,false,tzId,status,version,locationLat=locationLat,locationLon=locationLon,deletedAt=deletedAt)
 internal fun SyncJournalView.toSnapshot() = JournalSnapshotEntity(
     id = id,
     userId = userId,
@@ -395,6 +408,7 @@ internal fun SyncJournalView.toSnapshot() = JournalSnapshotEntity(
     version = version,
     createdAt = createdAt,
     updatedAt = updatedAt,
+    deletedAt = deletedAt,
 )
 private fun reconstructJournalSnapshot(
     queued: JournalPendingUpsert,

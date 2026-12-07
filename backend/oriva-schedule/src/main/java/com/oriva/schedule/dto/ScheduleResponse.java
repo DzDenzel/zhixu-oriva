@@ -1,5 +1,6 @@
 package com.oriva.schedule.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.Builder;
 import lombok.Data;
 import java.time.LocalDate;
@@ -15,5 +16,10 @@ public class ScheduleResponse {
     private Boolean allDay; private String location; private Double locationLat; private Double locationLon; private String note;
     private Integer remindAdvanceMin; private String repeatRule;
     private Long linkedPlanId; private String tzId; private Integer status;
-    private Long version; private LocalDateTime createdAt; private LocalDateTime updatedAt;
+    private Long version;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private LocalDateTime deletedAt;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private LocalDateTime purgeAt;
+    private LocalDateTime createdAt; private LocalDateTime updatedAt;
 }

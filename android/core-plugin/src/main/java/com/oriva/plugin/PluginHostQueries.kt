@@ -14,6 +14,27 @@ interface PluginStorageProvider {
     fun set(pluginId: String, key: String, valueJson: String)
     fun remove(pluginId: String, key: String)
     fun list(pluginId: String, prefix: String? = null): List<Pair<String, String>>
+
+    fun setWithCommitGate(
+        pluginId: String,
+        key: String,
+        valueJson: String,
+        withCommitLock: (() -> Unit) -> Unit,
+        commitGate: () -> Unit,
+    ) {
+        withCommitLock { commitGate() }
+        set(pluginId, key, valueJson)
+    }
+
+    fun removeWithCommitGate(
+        pluginId: String,
+        key: String,
+        withCommitLock: (() -> Unit) -> Unit,
+        commitGate: () -> Unit,
+    ) {
+        withCommitLock { commitGate() }
+        remove(pluginId, key)
+    }
 }
 
 object EmptyPluginStorageProvider : PluginStorageProvider {

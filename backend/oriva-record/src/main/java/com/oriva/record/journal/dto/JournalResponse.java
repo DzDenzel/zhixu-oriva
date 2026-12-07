@@ -1,5 +1,6 @@
 package com.oriva.record.journal.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.Builder;
 import lombok.Data;
 
@@ -22,6 +23,10 @@ public class JournalResponse {
     private String content;
     private Integer status;
     private Long version;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private LocalDateTime deletedAt;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private LocalDateTime purgeAt;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

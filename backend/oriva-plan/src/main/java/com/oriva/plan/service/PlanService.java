@@ -5,13 +5,16 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.oriva.common.BusinessException;
 import com.oriva.common.ErrorCode;
 import com.oriva.common.PlanStatusLogRules;
+import com.oriva.common.SseEventPublisher;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import com.oriva.plan.dto.PlanResponse;
 import com.oriva.plan.dto.PlanUpsertRequest;
 import com.oriva.plan.dto.RemindMethods;
 import com.oriva.plan.dto.RepeatRule;
 import com.oriva.plan.entity.Plan;
 import com.oriva.plan.mapper.PlanMapper;
-import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,11 +28,18 @@ import java.util.List;
  * 计划服务（plan 模块）。
  */
 @Service
-@RequiredArgsConstructor
 public class PlanService {
 
     private final PlanMapper planMapper;
     private final ObjectMapper objectMapper;
+
+    @Autowired(required = false)
+    private SseEventPublisher sseEventPublisher;
+
+    public PlanService(PlanMapper planMapper, ObjectMapper objectMapper) {
+        this.planMapper = planMapper;
+        this.objectMapper = objectMapper;
+    }
 
     public List<PlanResponse> list(Long userId) {
         return planMapper.findByUserId(userId).stream().map(this::toResponse).toList();
@@ -37,21 +47,32 @@ public class PlanService {
 
     @Transactional
     public PlanResponse create(Long userId, PlanUpsertRequest req) {
+        validateClientId(req.getClientId());
+        if (req.getClientId() != null && planMapper.countCreationTombstone(userId, req.getClientId()) > 0) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "该条目已彻底删除");
+        }
         Plan plan = new Plan();
         plan.setUserId(userId);
-        validateClientId(req.getClientId());
         plan.setClientId(req.getClientId());
         apply(plan, req);
         plan.setStatus(1);
         plan.setVersion(0L);
         planMapper.insert(plan);
-        return toResponse(planMapper.findByIdForUpdate(plan.getId()));
+        if (req.getClientId() != null && planMapper.countCreationTombstone(userId, req.getClientId()) > 0) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "该条目已彻底删除");
+        }
+        Plan saved = planMapper.findByIdForUpdate(plan.getId());
+        if (saved == null || saved.getDeletedAt() != null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "条目已移入回收站或已删除");
+        }
+        notifySyncNudge(userId, "plans");
+        return toResponse(saved);
     }
 
     @Transactional
     public PlanResponse update(Long userId, Long id, PlanUpsertRequest req, Long baseVersion) {
         Plan existing = planMapper.findById(id);
-        if (existing == null || !existing.getUserId().equals(userId)) {
+        if (existing == null || !existing.getUserId().equals(userId) || existing.getDeletedAt() != null) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "计划不存在");
         }
         if (baseVersion == null) {
@@ -66,8 +87,16 @@ public class PlanService {
         plan.setVersion(baseVersion);
         int updated = planMapper.updateWithVersion(plan);
         if (updated == 0) {
+            Plan latest = planMapper.findByIdForUpdate(id);
+            if (latest == null) {
+                latest = planMapper.findById(id);
+            }
+            if (latest == null || !latest.getUserId().equals(userId) || latest.getDeletedAt() != null) {
+                throw new BusinessException(ErrorCode.NOT_FOUND, "计划不存在");
+            }
             throw new BusinessException(ErrorCode.VERSION_CONFLICT);
         }
+        notifySyncNudge(userId, "plans");
         return toResponse(planMapper.findById(id));
     }
 
@@ -83,16 +112,24 @@ public class PlanService {
         if (!existing.getUserId().equals(userId)) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "计划不存在");
         }
+        if (existing.getDeletedAt() != null) {
+            return;
+        }
         if (baseVersion == null) {
             planMapper.delete(id, userId);
+            notifySyncNudge(userId, "plans", "recycle_bin");
         } else if (planMapper.deleteWithVersion(id, userId, baseVersion) == 0) {
-            // A locking read sees concurrent commits, unlike the transaction's earlier snapshot.
             Plan current = planMapper.findByIdForUpdate(id);
             if (current == null) return;
             if (!current.getUserId().equals(userId)) {
                 throw new BusinessException(ErrorCode.NOT_FOUND, "计划不存在");
             }
+            if (current.getDeletedAt() != null) {
+                return;
+            }
             throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+        } else {
+            notifySyncNudge(userId, "plans", "recycle_bin");
         }
     }
 
@@ -104,7 +141,7 @@ public class PlanService {
     @Transactional
     public PlanResponse pause(Long userId, Long id, LocalDate userDate) {
         Plan existing = planMapper.findByIdForUpdate(id);
-        if (existing == null || !existing.getUserId().equals(userId)) {
+        if (existing == null || !existing.getUserId().equals(userId) || existing.getDeletedAt() != null) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "计划不存在");
         }
         PlanStatusLogRules.validate(existing.getStatusLog(), objectMapper);
@@ -116,7 +153,25 @@ public class PlanService {
         existing.setStatus(nextStatus);
         existing.setStatusLog(writeJson(log));
         planMapper.updatePause(existing);
+        notifySyncNudge(userId, "plans");
         return toResponse(planMapper.findById(id));
+    }
+
+    private void notifySyncNudge(Long userId, String... domains) {
+        if (sseEventPublisher == null) {
+            return;
+        }
+        List<String> domainList = List.of(domains);
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    sseEventPublisher.publishSyncNudge(userId, null, domainList);
+                }
+            });
+        } else {
+            sseEventPublisher.publishSyncNudge(userId, null, domainList);
+        }
     }
 
     /**

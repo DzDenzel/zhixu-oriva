@@ -7,6 +7,11 @@ import com.oriva.app.api.dto.*
 import com.oriva.app.record.EffectiveUserPluginsSnapshot
 import com.oriva.app.record.RecordStore
 import com.oriva.app.record.entity.UserPluginEntity
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
@@ -25,6 +30,7 @@ class AppSync private constructor(context: Context) {
     private val api = ApiClient.create()
     private val records = RecordStore(app)
     private val relocationVerifier = RelocationVerifier()
+    private val sseJson = Json { ignoreUnknownKeys = true }
     var beforePlanMapping: suspend (Long, Long) -> Unit = { _, _ -> }
     var afterGuestMerge: suspend (List<String>, String) -> Unit = { _, _ -> }
     var onUserPluginsPulled: (suspend (String, List<UserPluginEntity>) -> Unit)? = null
@@ -55,6 +61,22 @@ class AppSync private constructor(context: Context) {
     private val identityGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private val pluginWriteErrorState = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     val pluginWriteError = pluginWriteErrorState.asStateFlow()
+    private val sseClient = SseEventClient()
+    private val pendingApprovalsState = kotlinx.coroutines.flow.MutableStateFlow<List<PendingApprovalView>>(emptyList())
+    val pendingApprovals = pendingApprovalsState.asStateFlow()
+    private val deviceRevokedState = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val deviceRevokedEvent = deviceRevokedState.asStateFlow()
+    private val latestReleaseState = kotlinx.coroutines.flow.MutableStateFlow<ClientReleaseView?>(null)
+    val latestRelease = latestReleaseState.asStateFlow()
+    var onPlanRemovedForExecution: (() -> Unit)? = null
+
+    private val appForeground = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val pendingApprovalModalActive = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var sseBackgroundDisconnectJob: Job? = null
+    @Volatile private var sseNudgeDebounceJob: Job? = null
+    @Volatile private var activeSseIdentity: Triple<String, String, Long?>? = null
+    private val sseLifecycleLock = Any()
+
     private val pluginWriteQueue = UserPluginWriteQueue(scope) { error ->
         android.util.Log.w("OrivaPluginSync", "Plugin local persistence failed", error)
         pluginWriteErrorState.value = error.message ?: "扩展状态保存失败，请重试"
@@ -82,12 +104,30 @@ class AppSync private constructor(context: Context) {
             }
         }
         scope.launch {
-            TokenStore.state.map { it.dataScope }.distinctUntilChanged().collect {
-                mergeOffer.value = mergeJournal.read(it)
+            var lastScope: String? = null
+            var lastIds = emptySet<Long>()
+            kotlinx.coroutines.flow.combine(
+                TokenStore.state.map { it.dataScope }.distinctUntilChanged(),
+                records.localRevision,
+            ) { dataScope, _ -> dataScope }.collect { dataScope ->
                 val reminders = com.oriva.app.record.ScheduleReminderScheduler(app)
-                reminders.cancelAll()
-                records.schedules().forEach { row -> reminders.schedule(row) }
+                if (lastScope != dataScope) {
+                    mergeOffer.value = mergeJournal.read(dataScope)
+                    reminders.cancelAll()
+                    lastIds = emptySet()
+                    lastScope = dataScope
+                }
+                val activeRows = records.forScope(dataScope).schedules()
+                val currentIds = activeRows.map { it.id }.toSet()
+                (lastIds - currentIds).forEach { removedId -> reminders.cancel(removedId, dataScope) }
+                val nowMs = System.currentTimeMillis()
+                activeRows.forEach { row -> reminders.schedule(row, nowMs) }
+                lastIds = currentIds
             }
+        }
+        scope.launch {
+            kotlinx.coroutines.flow.combine(ConnectionStore.state, TokenStore.state) { conn, auth -> conn to auth }
+                .collect { reconcileSseLifecycle() }
         }
         scope.launch {
             for (ownerScope in uploads) {
@@ -664,7 +704,8 @@ class AppSync private constructor(context: Context) {
                 val capturedFenceEpoch = TokenStore.currentFenceEpoch()
                 val registerConnection = ConnectionStore.state.value
                 val auth = registrationGate.register(registerConnection) {
-                    api.deviceRegister(DeviceRegisterRequest(uid, currentAndroidDeviceName(), "android"))
+                    val req = buildPopGuestRegisterRequest(uid, currentAndroidDeviceName())
+                    api.deviceRegister(req)
                 }
                 localIdentityLock.withLock {
                     TokenStore.save(
@@ -696,6 +737,7 @@ class AppSync private constructor(context: Context) {
                 "实例密码学身份尚未验证，自动同步已阻止"
             }
             if (!TokenStore.signedIn) localIdentityLock.withLock { records.acceptGuestData(listOf("local\nlocal")) }
+            ensureDevicePublicKeyBoundIfNeeded()
         } finally { authLock.unlock() }
     }
     suspend fun awaitPendingPluginWrites() {
@@ -871,6 +913,315 @@ class AppSync private constructor(context: Context) {
             records.approveBulkDeletion(expected)
         }
         coordinator.refresh()
+    }
+
+    fun currentDeviceUid(): String =
+        Settings.Secure.getString(app.contentResolver, Settings.Secure.ANDROID_ID) ?: "android-dev"
+
+    fun setAppForeground(visible: Boolean) {
+        val prev = appForeground.getAndSet(visible)
+        if (visible) {
+            sseBackgroundDisconnectJob?.cancel()
+            sseBackgroundDisconnectJob = null
+            reconcileSseLifecycle()
+            if (!prev) {
+                scope.launch { refreshPendingApprovals() }
+            }
+        } else {
+            sseBackgroundDisconnectJob?.cancel()
+            sseBackgroundDisconnectJob = scope.launch {
+                delay(15_000L)
+                if (!appForeground.get() && !pendingApprovalModalActive.get()) {
+                    synchronized(sseLifecycleLock) {
+                        activeSseIdentity = null
+                        sseClient.stop()
+                    }
+                }
+            }
+        }
+    }
+
+    fun setPendingApprovalModalActive(active: Boolean) {
+        pendingApprovalModalActive.set(active)
+        if (!active && !appForeground.get()) {
+            reconcileSseLifecycle()
+        }
+    }
+
+    private fun reconcileSseLifecycle() {
+        val conn = ConnectionStore.state.value.config
+        val auth = TokenStore.state.value
+        val token = auth.session.token.takeUnless { auth.signedOut }
+        val usable = conn != null && auth.session.usable && !auth.provisional && auth.identityVerified && !token.isNullOrBlank()
+        val shouldKeep = usable && (appForeground.get() || pendingApprovalModalActive.get())
+        synchronized(sseLifecycleLock) {
+            if (!shouldKeep || conn == null || token == null) {
+                activeSseIdentity = null
+                sseClient.stop()
+                return
+            }
+            val nextIdentity = Triple(conn.apiBaseUrl, token, auth.session.deviceId)
+            if (activeSseIdentity == nextIdentity) return
+            activeSseIdentity = nextIdentity
+            sseClient.start(
+                config = conn,
+                token = token,
+                onFrame = { frame -> handleSseFrame(frame) },
+                onTerminalStop = { httpCode, businessCode ->
+                    if (httpCode == 401 || businessCode == 1001) {
+                        scope.launch {
+                            runCatching { TokenStore.signOut(app.orivaPreferences) }
+                            deviceRevokedState.value = true
+                        }
+                    }
+                },
+            )
+        }
+    }
+
+    private fun handleSseFrame(frame: SseEventClient.SseFrame) {
+        when (frame.event) {
+            "sync.nudge" -> {
+                val obj = runCatching { sseJson.parseToJsonElement(frame.data).jsonObject }.getOrNull()
+                val sourceDeviceId = obj?.get("sourceDeviceId")?.jsonPrimitive?.longOrNull
+                if (sourceDeviceId != null && sourceDeviceId == TokenStore.deviceId) return
+                sseNudgeDebounceJob?.cancel()
+                sseNudgeDebounceJob = scope.launch {
+                    delay(500L)
+                    if (appForeground.get() && TokenStore.canSync) {
+                        coordinator.refresh()
+                    }
+                }
+            }
+            "device.approval.requested" -> {
+                val obj = runCatching { sseJson.parseToJsonElement(frame.data).jsonObject }.getOrNull() ?: return
+                val reqId = obj["requestId"]?.jsonPrimitive?.contentOrNull ?: return
+                val view = PendingApprovalView(
+                    requestId = reqId,
+                    candidateDeviceName = obj["candidateDeviceName"]?.jsonPrimitive?.contentOrNull,
+                    candidatePlatform = obj["candidatePlatform"]?.jsonPrimitive?.contentOrNull,
+                    candidateIp = obj["candidateIp"]?.jsonPrimitive?.contentOrNull,
+                    candidateLocation = obj["candidateLocation"]?.jsonPrimitive?.contentOrNull,
+                    verificationCode = obj["verificationCode"]?.jsonPrimitive?.contentOrNull,
+                    createdAt = obj["createdAt"]?.jsonPrimitive?.contentOrNull,
+                    expiresAt = obj["expiresAt"]?.jsonPrimitive?.contentOrNull,
+                )
+                pendingApprovalsState.value = (listOf(view) + pendingApprovalsState.value.filterNot { it.requestId == reqId })
+            }
+            "device.approval.resolved" -> {
+                val obj = runCatching { sseJson.parseToJsonElement(frame.data).jsonObject }.getOrNull() ?: return
+                val reqId = obj["requestId"]?.jsonPrimitive?.contentOrNull ?: return
+                pendingApprovalsState.value = pendingApprovalsState.value.filterNot { it.requestId == reqId }
+            }
+            "device.revoked" -> {
+                synchronized(sseLifecycleLock) {
+                    activeSseIdentity = null
+                    sseClient.stop()
+                }
+                scope.launch {
+                    runCatching { TokenStore.signOut(app.orivaPreferences) }
+                    pendingApprovalsState.value = emptyList()
+                    deviceRevokedState.value = true
+                }
+            }
+        }
+    }
+
+    fun consumeDeviceRevokedEvent() {
+        deviceRevokedState.value = false
+    }
+
+    suspend fun refreshPendingApprovals() {
+        val auth = TokenStore.state.value
+        if (ConnectionStore.state.value.config == null || !TokenStore.canSync || !auth.session.signedIn) return
+        val res = runCatching { withTimeout(5_000) { api.pendingApprovals() } }.getOrNull()
+        if (res?.code == 0 && res.data != null) {
+            pendingApprovalsState.value = res.data.orEmpty()
+        }
+    }
+
+    suspend fun submitApprovalDecision(
+        requestId: String,
+        decision: String,
+        verificationCode: String?,
+        decisionNonce: String = java.util.UUID.randomUUID().toString(),
+    ): ApiResponse<ApprovalDecisionResult> {
+        val res = api.submitApprovalDecision(requestId, ApprovalDecisionRequest(decision, decisionNonce, verificationCode))
+        if (res.code == 0 || res.code == 1005) {
+            pendingApprovalsState.value = pendingApprovalsState.value.filterNot { it.requestId == requestId }
+        }
+        return res
+    }
+
+    suspend fun buildPopLoginRequest(
+        account: String,
+        password: String?,
+        code: String?,
+        deviceName: String? = currentAndroidDeviceName(),
+    ): LoginRequest {
+        val uid = currentDeviceUid()
+        val proof = runCatching {
+            val ch = withTimeout(4_000) { api.loginChallenge(LoginChallengeRequest(uid)) }
+            val d = ch.takeIf { it.code == 0 }?.data ?: return@runCatching null
+            DeviceIdentityKeyStore.buildLoginProof(account, uid, d.challengeId, d.challengeNonce)
+        }.getOrNull()
+        return LoginRequest(
+            account = account,
+            password = password,
+            code = code,
+            deviceUid = uid,
+            deviceName = deviceName,
+            platform = "android",
+            devicePublicKey = proof?.devicePublicKey,
+            challengeId = proof?.challengeId,
+            deviceSignature = proof?.deviceSignature,
+        )
+    }
+
+    suspend fun buildPopRegisterRequest(
+        account: String,
+        code: String,
+        password: String?,
+        deviceName: String? = currentAndroidDeviceName(),
+    ): RegisterRequest {
+        val uid = currentDeviceUid()
+        val proof = runCatching {
+            val ch = withTimeout(4_000) { api.loginChallenge(LoginChallengeRequest(uid)) }
+            val d = ch.takeIf { it.code == 0 }?.data ?: return@runCatching null
+            DeviceIdentityKeyStore.buildRegisterProof(account, uid, d.challengeId, d.challengeNonce)
+        }.getOrNull()
+        return RegisterRequest(
+            account = account,
+            code = code,
+            password = password,
+            deviceUid = uid,
+            deviceName = deviceName,
+            platform = "android",
+            devicePublicKey = proof?.devicePublicKey,
+            challengeId = proof?.challengeId,
+            deviceSignature = proof?.deviceSignature,
+        )
+    }
+
+    private suspend fun buildPopGuestRegisterRequest(uid: String, deviceName: String): DeviceRegisterRequest {
+        val proof = runCatching {
+            val ch = withTimeout(4_000) { api.loginChallenge(LoginChallengeRequest(uid)) }
+            val d = ch.takeIf { it.code == 0 }?.data ?: return@runCatching null
+            DeviceIdentityKeyStore.buildGuestReuseProof(uid, d.challengeId, d.challengeNonce)
+        }.getOrNull()
+        return DeviceRegisterRequest(
+            deviceUid = uid,
+            deviceName = deviceName,
+            platform = "android",
+            devicePublicKey = proof?.devicePublicKey,
+            challengeId = proof?.challengeId,
+            deviceSignature = proof?.deviceSignature,
+        )
+    }
+
+    private suspend fun ensureDevicePublicKeyBoundIfNeeded() {
+        val auth = TokenStore.state.value
+        val conn = ConnectionStore.state.value.config ?: return
+        val uid = auth.session.userId ?: return
+        val did = auth.session.deviceId ?: return
+        if (!TokenStore.hasSession || auth.provisional || !auth.identityVerified || auth.signedOut) return
+        val prefs = app.getSharedPreferences("oriva_device_pop_bound", Context.MODE_PRIVATE)
+        val markerKey = "${conn.apiBaseUrl}|$uid|$did"
+        if (prefs.getBoolean(markerKey, false)) return
+        runCatching {
+            val deviceUid = currentDeviceUid()
+            val ch = withTimeout(4_000) { api.loginChallenge(LoginChallengeRequest(deviceUid)) }
+            val d = ch.takeIf { it.code == 0 }?.data ?: return
+            val pop = DeviceIdentityKeyStore.buildBindPublicKeyProof(uid, did, deviceUid, d.challengeId, d.challengeNonce)
+            val bound = withTimeout(4_000) {
+                api.bindCurrentDevicePublicKey(BindPublicKeyRequest(pop.devicePublicKey, pop.challengeId, pop.deviceSignature))
+            }
+            if (bound.code == 0 || bound.code == 1409) {
+                prefs.edit().putBoolean(markerKey, true).apply()
+            }
+        }
+    }
+
+    suspend fun claimPendingApproval(
+        requestId: String,
+        pendingToken: String,
+        connection: ConnectionState = ConnectionStore.state.value,
+        expectedFenceEpoch: Long = TokenStore.currentFenceEpoch(),
+    ): ApiResponse<AuthResponse> {
+        val res = api.claimApproval(requestId, emptyMap(), "Bearer $pendingToken")
+        val data = res.data
+        if (res.code == 0 && data?.token != null && data.userId != null && data.deviceId != null) {
+            commitLogin(data, connection, expectedFenceEpoch)
+        }
+        return res
+    }
+
+    suspend fun checkClientRelease(clientVersion: String, versionCode: Int): ClientReleaseView? {
+        if (ConnectionStore.state.value.config == null || !TokenStore.canSync) return null
+        return runCatching {
+            val res = withTimeout(5_000) { api.clientRelease("android", clientVersion, versionCode) }
+            res.takeIf { it.code == 0 }?.data?.also { latestReleaseState.value = it }
+        }.getOrNull()
+    }
+
+    suspend fun softDeletePlan(planId: Long, expectedScope: String? = records.currentScope()) = withLocalMutation {
+        records.softDeletePlan(planId, expectedScope)
+        com.oriva.app.record.PlanAlarmScheduler(app).reconcile(records)
+        onPlanRemovedForExecution?.invoke()
+        localChangesCommitted()
+    }
+
+    suspend fun restorePlan(planId: Long, expectedScope: String? = records.currentScope()) = withLocalMutation {
+        records.restorePlan(planId, expectedScope)
+        com.oriva.app.record.PlanAlarmScheduler(app).reconcile(records, System.currentTimeMillis())
+        onPlanRemovedForExecution?.invoke()
+        localChangesCommitted()
+    }
+
+    suspend fun purgePlan(planId: Long, expectedScope: String? = records.currentScope()) = withLocalMutation {
+        records.purgePlan(planId, expectedScope)
+        com.oriva.app.record.PlanAlarmScheduler(app).reconcile(records)
+        onPlanRemovedForExecution?.invoke()
+        localChangesCommitted()
+    }
+
+    suspend fun softDeleteSchedule(scheduleId: Long, expectedScope: String? = records.currentScope()) = withLocalMutation {
+        val scope = expectedScope ?: records.currentScope()
+        val canonical = records.resolveScheduleId(scheduleId)
+        records.softDeleteSchedule(scheduleId, expectedScope)
+        com.oriva.app.record.ScheduleReminderScheduler(app).cancel(canonical, scope)
+        localChangesCommitted()
+    }
+
+    suspend fun restoreSchedule(scheduleId: Long, expectedScope: String? = records.currentScope()) = withLocalMutation {
+        val restored = records.restoreSchedule(scheduleId, expectedScope)
+        if (restored != null) {
+            com.oriva.app.record.ScheduleReminderScheduler(app).schedule(restored, System.currentTimeMillis())
+        }
+        localChangesCommitted()
+    }
+
+    suspend fun purgeSchedule(scheduleId: Long, expectedScope: String? = records.currentScope()) = withLocalMutation {
+        val scope = expectedScope ?: records.currentScope()
+        val canonical = records.resolveScheduleId(scheduleId)
+        records.purgeSchedule(scheduleId, expectedScope)
+        com.oriva.app.record.ScheduleReminderScheduler(app).cancel(canonical, scope)
+        localChangesCommitted()
+    }
+
+    suspend fun softDeleteJournal(journalId: Long, expectedScope: String? = records.currentScope()) = withLocalMutation {
+        records.softDeleteJournal(journalId, expectedScope)
+        localChangesCommitted()
+    }
+
+    suspend fun restoreJournal(journalId: Long, expectedScope: String? = records.currentScope()) = withLocalMutation {
+        records.restoreJournal(journalId, expectedScope)
+        localChangesCommitted()
+    }
+
+    suspend fun purgeJournal(journalId: Long, expectedScope: String? = records.currentScope()) = withLocalMutation {
+        records.purgeJournal(journalId, expectedScope)
+        localChangesCommitted()
     }
 
     companion object {

@@ -113,7 +113,170 @@ internal class PlanStrategyLocalStore(private val runner: RecordScopeRunner) {
     suspend fun saveLocalStrategy(strategy: StrategySnapshotEntity) =
         strategyDao.upsertAll(listOf(strategy))
 
+    suspend fun trashedPlans(): List<PlanSnapshotEntity> = runner.scopedTransaction { planDao.deleted() }
+
+    suspend fun planIncludingDeleted(id: Long): PlanSnapshotEntity? = runner.scopedTransaction {
+        planDao.byIdIncludingDeleted(runner.resolvePlanId(id))
+    }
+
+    suspend fun preparePlanSend(pendingId: Long): PendingRecordEntity? = runner.scopedTransaction {
+        val live = pendingDao.byId(pendingId) ?: return@scopedTransaction null
+        if (live.type == "plan_upsert") {
+            val queued = runCatching { Json.decodeFromString<SyncPlanItem>(live.payload.orEmpty()) }.getOrNull()
+            val cid = queued?.clientId
+            if (queued?.id == null && !cid.isNullOrBlank() && pendingDao.byClientId("plan-attempted:$cid") == null) {
+                pendingDao.insert(
+                    PendingRecordEntity(
+                        type = "plan_attempted",
+                        planId = live.planId,
+                        clientId = "plan-attempted:$cid",
+                        payload = live.planId?.toString(),
+                    )
+                )
+            }
+        }
+        live
+    }
+
+    suspend fun softDeletePlan(inputId: Long, expectedScope: String? = null) = runner.scopedTransaction {
+        check(expectedScope == null || expectedScope == runner.dataScope()) { "账号已变化，请重新打开编辑页" }
+        val id = runner.resolvePlanId(inputId)
+        val existing = planDao.byIdIncludingDeleted(id) ?: return@scopedTransaction
+        if (existing.deletedAt != null) return@scopedTransaction
+        val queuedRows = pendingDao.all().filter { it.type == "plan_upsert" && it.planId == id }
+        val queuedStrategyRows = pendingDao.all().filter { it.type == "strategy_upsert" && it.planId == id }
+        val stableClientId = queuedRows.firstNotNullOfOrNull {
+            runCatching { Json.decodeFromString<SyncPlanItem>(it.payload.orEmpty()).clientId }.getOrNull()
+        }
+        val hasIdentity = id > 0 || pendingDao.byClientId("plan-identity-$id") != null
+        val hasAttempted = !stableClientId.isNullOrBlank() && pendingDao.byClientId("plan-attempted:$stableClientId") != null
+        val trashed = existing.copy(deletedAt = currentLocalIsoTimestamp())
+        planDao.upsertAll(listOf(trashed))
+        if (id < 0 && !hasIdentity && !hasAttempted) {
+            pendingDao.delete((queuedRows + queuedStrategyRows).map { it.id })
+            return@scopedTransaction
+        }
+        if (id < 0 && !hasIdentity) {
+            val cid = stableClientId ?: "plan-${UUID.randomUUID()}"
+            val syncItem = trashed.toSyncItem(cid, operation = "TRASH").copy(id = null, baseVersion = null)
+            pendingDao.delete(queuedRows.map { it.id })
+            pendingDao.insert(
+                PendingRecordEntity(
+                    type = "plan_upsert",
+                    planId = id,
+                    clientId = "plan-trash-${UUID.randomUUID()}",
+                    payload = Json.encodeToString(syncItem),
+                )
+            )
+            return@scopedTransaction
+        }
+        val baseVersion = runner.rebasedVersion("plan", id, existing.version, existing.version)
+        val cid = stableClientId ?: "plan-${UUID.randomUUID()}"
+        val syncItem = trashed.toSyncItem(cid, operation = "TRASH").copy(id = id, baseVersion = baseVersion)
+        pendingDao.insert(
+            PendingRecordEntity(
+                type = "plan_upsert",
+                planId = id,
+                clientId = "plan-trash-${UUID.randomUUID()}",
+                baseVersion = baseVersion,
+                payload = Json.encodeToString(syncItem),
+            )
+        )
+    }
+
+    suspend fun restorePlan(inputId: Long, expectedScope: String? = null) = runner.scopedTransaction {
+        check(expectedScope == null || expectedScope == runner.dataScope()) { "账号已变化，请重新打开编辑页" }
+        val id = runner.resolvePlanId(inputId)
+        val existing = planDao.byIdIncludingDeleted(id) ?: return@scopedTransaction
+        if (existing.deletedAt == null) return@scopedTransaction
+        val deletedType = typeDao.all(runner.dataScope()).any { it.typeKey == existing.type && it.deleted }
+        val restoredType = if (deletedType) "其他" else existing.type
+        val restored = existing.copy(type = restoredType, deletedAt = null)
+        planDao.upsertAll(listOf(restored))
+        historyDao.saveCursor(com.oriva.app.record.entity.RecordHistoryCursor(runner.dataScope()))
+        val marker = "plan-${UUID.randomUUID()}"
+        if (id < 0) {
+            pendingDao.delete(pendingDao.all().filter { it.type == "plan_upsert" && it.planId == id }.map { it.id })
+            pendingDao.insert(
+                PendingRecordEntity(
+                    type = "plan_upsert",
+                    planId = id,
+                    clientId = marker,
+                    payload = Json.encodeToString(restored.toSyncItem(marker, operation = "UPSERT")),
+                )
+            )
+            strategyDao.byPlanId(id)?.let { st ->
+                pendingDao.insert(
+                    PendingRecordEntity(
+                        type = "strategy_upsert",
+                        planId = id,
+                        clientId = "strategy-${UUID.randomUUID()}",
+                        payload = Json.encodeToString(st.toSyncItem()),
+                    )
+                )
+            }
+        } else {
+            val baseVersion = runner.rebasedVersion("plan", id, existing.version, existing.version)
+            val syncItem = restored.toSyncItem(marker, operation = "RESTORE").copy(id = id, baseVersion = baseVersion)
+            pendingDao.insert(
+                PendingRecordEntity(
+                    type = "plan_upsert",
+                    planId = id,
+                    clientId = "plan-restore-${UUID.randomUUID()}",
+                    baseVersion = baseVersion,
+                    payload = Json.encodeToString(syncItem),
+                )
+            )
+        }
+    }
+
+    suspend fun purgePlan(inputId: Long, expectedScope: String? = null) = runner.scopedTransaction {
+        check(expectedScope == null || expectedScope == runner.dataScope()) { "账号已变化，请重新打开编辑页" }
+        val id = runner.resolvePlanId(inputId)
+        val existing = planDao.byIdIncludingDeleted(id)
+        val queuedRows = pendingDao.all().filter { it.type == "plan_upsert" && it.planId == id }
+        val queuedStrategyRows = pendingDao.all().filter { it.type == "strategy_upsert" && it.planId == id }
+        val hasIdentity = id > 0 || pendingDao.byClientId("plan-identity-$id") != null
+        val stableClientId = queuedRows.firstNotNullOfOrNull {
+            runCatching { Json.decodeFromString<SyncPlanItem>(it.payload.orEmpty()).clientId }.getOrNull()
+        }
+        val hasAttempted = !stableClientId.isNullOrBlank() && pendingDao.byClientId("plan-attempted:$stableClientId") != null
+        val previous = runner.confirmation("plan", id) ?: LocalConfirmation("plan", 0, 0)
+        runner.saveConfirmation("plan", id, previous.copy(deleted = true))
+        scheduleDao.markPlanDeleted(id)
+        pendingDao.all().filter { it.type == "schedule_upsert" }.forEach { row ->
+            val queued = Json.decodeFromString<SchedulePendingUpsert>(row.payload.orEmpty())
+            if (queued.request.linkedPlanId?.let { runner.resolvePlanId(it) } == id) {
+                pendingDao.update(row.copy(payload = Json.encodeToString(queued.copy(request = queued.request.copy(linkedPlanId = null)))))
+            }
+        }
+        planDao.delete(id)
+        strategyDao.deleteByPlanId(id)
+        pendingDao.delete((queuedRows + queuedStrategyRows).map { it.id })
+        if (id > 0) {
+            val baseVersion = existing?.version ?: runner.rebasedVersion("plan", id, null, null) ?: 0L
+            val cid = stableClientId ?: "plan-${UUID.randomUUID()}"
+            val syncItem = (existing ?: PlanSnapshotEntity(id, scopeOwner(runner.dataScope()), "", "其他", null, null, null, null, null, null, null, 1, baseVersion))
+                .toSyncItem(cid, operation = "PURGE")
+                .copy(id = id, baseVersion = baseVersion)
+            pendingDao.insert(
+                PendingRecordEntity(
+                    type = "plan_upsert",
+                    planId = id,
+                    clientId = "plan-purge-${UUID.randomUUID()}",
+                    baseVersion = baseVersion,
+                    payload = Json.encodeToString(syncItem),
+                )
+            )
+        } else if (hasIdentity || hasAttempted) {
+            // Unconfirmed offline draft: cannot purge by server ID yet, nothing left locally.
+            stableClientId?.let { pendingDao.deleteByClientId("plan-attempted:$it") }
+        }
+    }
+
     suspend fun plans(): List<PlanSnapshotEntity> = planDao.all()
+
+    suspend fun mapPlanIdOrSkip(localId: Long, serverId: Long) = mapPlanId(localId, serverId)
 
     suspend fun plan(id: Long): PlanSnapshotEntity? = runner.scopedTransaction {
         planDao.byId(runner.resolvePlanId(id))
@@ -135,9 +298,9 @@ internal class PlanStrategyLocalStore(private val runner: RecordScopeRunner) {
             id = canonicalId,
             type = if (deletedType) "其他" else input.type,
             version = if (canonicalId != input.id) {
-                planDao.byId(canonicalId)?.version ?: input.version
+                planDao.byIdIncludingDeleted(canonicalId)?.version ?: input.version
             } else {
-                runner.rebasedVersion("plan", canonicalId, input.version, planDao.byId(canonicalId)?.version)
+                runner.rebasedVersion("plan", canonicalId, input.version, planDao.byIdIncludingDeleted(canonicalId)?.version)
             },
         )
         val marker = "plan-${UUID.randomUUID()}"
@@ -284,8 +447,20 @@ internal class PlanStrategyLocalStore(private val runner: RecordScopeRunner) {
         check(sent.scope == runner.dataScope()) { "上传身份已变化" }
         val localId = requireNotNull(sent.planId)
         if (localId < 0) mapPlanId(localId, serverId)
-        runner.recordAcknowledgement("plan", serverId, Json.decodeFromString<SyncPlanItem>(sent.payload.orEmpty()).baseVersion, version)
-        planDao.updateVersion(serverId, version)
+        val baseVersion = runner.rebasedVersion("plan", serverId, Json.decodeFromString<SyncPlanItem>(sent.payload.orEmpty()).baseVersion, version)
+        val sentItem = Json.decodeFromString<SyncPlanItem>(sent.payload.orEmpty())
+        sentItem.clientId?.takeIf { it.isNotBlank() }?.let { pendingDao.deleteByClientId("plan-attempted:$it") }
+        runner.recordAcknowledgement("plan", serverId, sentItem.baseVersion, version)
+        if (sentItem.operation == "PURGE") {
+            planDao.delete(serverId)
+            strategyDao.deleteByPlanId(serverId)
+        } else {
+            planDao.updateVersion(serverId, version)
+            val current = planDao.byIdIncludingDeleted(serverId)
+            if (current != null && sentItem.operation == "RESTORE" && current.deletedAt != null) {
+                planDao.upsertAll(listOf(current.copy(version = version, deletedAt = null)))
+            }
+        }
         pendingDao.delete(listOf(sent.id))
         pendingDao.all().filter { it.type == "plan_delete" && it.planId == serverId }.forEach { pendingDao.update(it.copy(baseVersion = version)) }
         pendingDao.all().filter { it.type == "plan_upsert" && it.planId == serverId }.forEach { p ->
@@ -329,7 +504,7 @@ internal class PlanStrategyLocalStore(private val runner: RecordScopeRunner) {
             pendingDao.delete(rows.map { it.id })
         }
         // BUG-005 installations could have unmarked negative creates.
-        planDao.all().filter { it.id < 0 && pendingDao.all().none { p -> p.type == "plan_upsert" && p.planId == it.id } }.forEach {
+        planDao.allIncludingDeleted().filter { it.id < 0 && pendingDao.all().none { p -> p.type == "plan_upsert" && p.planId == it.id } }.forEach {
             updateLocalPlan(it, strategyChanged = true)
         }
         pendingDao.all().filter { it.type == "schedule_upsert" }.forEach { p ->

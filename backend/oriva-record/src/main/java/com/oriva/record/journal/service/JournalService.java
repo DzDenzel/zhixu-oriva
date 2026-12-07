@@ -3,14 +3,17 @@ package com.oriva.record.journal.service;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.oriva.common.BusinessException;
 import com.oriva.common.ErrorCode;
+import com.oriva.common.SseEventPublisher;
 import com.oriva.record.journal.JournalRules;
 import com.oriva.record.journal.dto.JournalResponse;
 import com.oriva.record.journal.dto.JournalUpsertRequest;
 import com.oriva.record.journal.entity.JournalEntry;
 import com.oriva.record.journal.mapper.JournalMapper;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -20,11 +23,19 @@ import java.util.List;
  * 日常记录服务：CRUD、所有权隔离、乐观锁、clientId 幂等与 Markdown 导出。
  */
 @Service
-@RequiredArgsConstructor
 public class JournalService {
 
     private final JournalMapper journalMapper;
     private final ObjectMapper objectMapper;
+
+    @Autowired(required = false)
+    private SseEventPublisher sseEventPublisher;
+
+    @Autowired
+    public JournalService(JournalMapper journalMapper, ObjectMapper objectMapper) {
+        this.journalMapper = journalMapper;
+        this.objectMapper = objectMapper;
+    }
 
     public List<JournalResponse> list(Long userId, LocalDate from, LocalDate to, String mood) {
         if (from != null && to != null && from.isAfter(to)) {
@@ -40,6 +51,9 @@ public class JournalService {
     @Transactional
     public JournalResponse create(Long userId, JournalUpsertRequest req) {
         JournalRules.validateClientId(req.getClientId());
+        if (req.getClientId() != null && journalMapper.countCreationTombstone(userId, req.getClientId()) > 0) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "该条目已彻底删除");
+        }
         JournalEntry entry = new JournalEntry();
         entry.setUserId(userId);
         entry.setClientId(req.getClientId());
@@ -47,7 +61,15 @@ public class JournalService {
         entry.setStatus(1);
         entry.setVersion(0L);
         journalMapper.insert(entry);
-        return toResponse(journalMapper.findByIdForUpdate(userId, entry.getId()));
+        if (req.getClientId() != null && journalMapper.countCreationTombstone(userId, req.getClientId()) > 0) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "该条目已彻底删除");
+        }
+        JournalEntry saved = journalMapper.findByIdForUpdate(userId, entry.getId());
+        if (saved == null || Integer.valueOf(0).equals(saved.getStatus()) || saved.getDeletedAt() != null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "条目已移入回收站或已删除");
+        }
+        notifySyncNudge(userId, "journals");
+        return toResponse(saved);
     }
 
     @Transactional
@@ -64,11 +86,12 @@ public class JournalService {
 
         if (journalMapper.updateWithVersion(next) == 0) {
             JournalEntry current = journalMapper.findStateForUpdate(userId, id);
-            if (current == null || Integer.valueOf(0).equals(current.getStatus())) {
+            if (current == null || Integer.valueOf(0).equals(current.getStatus()) || current.getDeletedAt() != null) {
                 throw new BusinessException(ErrorCode.NOT_FOUND, "日常记录不存在");
             }
             throw new BusinessException(ErrorCode.VERSION_CONFLICT);
         }
+        notifySyncNudge(userId, "journals");
         return toResponse(journalMapper.findById(userId, id));
     }
 
@@ -83,6 +106,7 @@ public class JournalService {
         }
         if (baseVersion == null) {
             journalMapper.softDelete(id, userId);
+            notifySyncNudge(userId, "journals", "recycle_bin");
         } else if (journalMapper.softDeleteWithVersion(id, userId, baseVersion) == 0) {
             JournalEntry latest = journalMapper.findStateForUpdate(userId, id);
             if (latest == null) {
@@ -92,6 +116,20 @@ public class JournalService {
                 return;
             }
             throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+        } else {
+            notifySyncNudge(userId, "journals", "recycle_bin");
+        }
+    }
+
+    private void notifySyncNudge(Long userId, String... domains) {
+        if (sseEventPublisher == null) return;
+        List<String> domainList = List.of(domains);
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override public void afterCommit() { sseEventPublisher.publishSyncNudge(userId, null, domainList); }
+            });
+        } else {
+            sseEventPublisher.publishSyncNudge(userId, null, domainList);
         }
     }
 

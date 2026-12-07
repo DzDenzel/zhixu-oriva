@@ -16,7 +16,7 @@ import java.util.List;
 public interface UnlockRecordMapper {
 
     @Select("SELECT u.* FROM unlock_records u JOIN plans p ON u.plan_id = p.id "
-            + "WHERE p.user_id = #{userId} AND u.id > #{afterId} ORDER BY u.id LIMIT #{limit}")
+            + "WHERE p.user_id = #{userId} AND p.deleted_at IS NULL AND u.id > #{afterId} ORDER BY u.id LIMIT #{limit}")
     List<UnlockRecord> findHistoryAfter(@Param("userId") Long userId,
                                       @Param("afterId") long afterId, @Param("limit") int limit);
 
@@ -25,12 +25,12 @@ public interface UnlockRecordMapper {
     int insert(UnlockRecord record);
 
     @Select("SELECT u.* FROM unlock_records u JOIN plans p ON u.plan_id = p.id "
-            + "WHERE p.user_id = #{userId} AND u.unlock_at >= #{start} AND u.unlock_at < #{end} ORDER BY u.unlock_at DESC")
+            + "WHERE p.user_id = #{userId} AND p.deleted_at IS NULL AND u.unlock_at >= #{start} AND u.unlock_at < #{end} ORDER BY u.unlock_at DESC")
     List<UnlockRecord> findByUserBetween(@Param("userId") Long userId,
                                          @Param("start") LocalDateTime start,
                                          @Param("end") LocalDateTime end);
 
     @Select("SELECT u.* FROM unlock_records u JOIN plans p ON u.plan_id = p.id "
-            + "WHERE p.user_id = #{userId} ORDER BY u.id DESC")
+            + "WHERE p.user_id = #{userId} AND p.deleted_at IS NULL ORDER BY u.id DESC")
     List<UnlockRecord> findAllByUser(@Param("userId") Long userId);
 }

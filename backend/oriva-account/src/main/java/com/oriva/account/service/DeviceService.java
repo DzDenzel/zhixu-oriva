@@ -1,14 +1,20 @@
 package com.oriva.account.service;
 
+import com.oriva.account.dto.BindPublicKeyRequest;
 import com.oriva.account.entity.Device;
 import com.oriva.account.mapper.DeviceMapper;
 import com.oriva.account.mapper.UserMapper;
 import com.oriva.common.BusinessException;
+import com.oriva.common.CoarseLocationResolver;
 import com.oriva.common.ErrorCode;
+import com.oriva.common.SseEventPublisher;
+import com.oriva.common.auth.EcdsaPopVerifier;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -24,22 +30,34 @@ public class DeviceService {
     private final DeviceMapper deviceMapper;
     private final UserMapper userMapper;
     private final ThrottledDeviceActivityRecorder activityRecorder;
+    private final LoginChallengeService loginChallengeService;
+    private final SseEventPublisher sseEventPublisher;
 
     @Autowired
     public DeviceService(DeviceMapper deviceMapper,
                          UserMapper userMapper,
-                         @Autowired(required = false) ThrottledDeviceActivityRecorder activityRecorder) {
+                         @Autowired(required = false) ThrottledDeviceActivityRecorder activityRecorder,
+                         @Autowired(required = false) LoginChallengeService loginChallengeService,
+                         @Autowired(required = false) SseEventPublisher sseEventPublisher) {
         this.deviceMapper = deviceMapper;
         this.userMapper = userMapper;
         this.activityRecorder = activityRecorder;
+        this.loginChallengeService = loginChallengeService;
+        this.sseEventPublisher = sseEventPublisher;
+    }
+
+    public DeviceService(DeviceMapper deviceMapper,
+                         UserMapper userMapper,
+                         ThrottledDeviceActivityRecorder activityRecorder) {
+        this(deviceMapper, userMapper, activityRecorder, null, null);
     }
 
     public DeviceService(DeviceMapper deviceMapper, UserMapper userMapper) {
-        this(deviceMapper, userMapper, null);
+        this(deviceMapper, userMapper, null, null, null);
     }
 
     DeviceService(DeviceMapper deviceMapper) {
-        this(deviceMapper, null, null);
+        this(deviceMapper, null, null, null, null);
     }
 
     public List<Device> list(Long userId) {
@@ -47,6 +65,12 @@ public class DeviceService {
         LocalDateTime threshold = LocalDateTime.now().minusMinutes(ONLINE_WINDOW_MINUTES);
         for (Device device : devices) {
             device.setOnline(device.getLastOnlineAt() != null && device.getLastOnlineAt().isAfter(threshold));
+            if (device.getLastLoginIp() != null) {
+                device.setLastLoginIp(CoarseLocationResolver.maskIpForDisplay(device.getLastLoginIp()));
+            }
+            if (device.getLastLoginLocation() == null && device.getLastLoginIp() != null) {
+                device.setLastLoginLocation(CoarseLocationResolver.resolveLocation(device.getLastLoginIp()));
+            }
         }
         return devices;
     }
@@ -66,6 +90,9 @@ public class DeviceService {
         }
     }
 
+    /**
+     * 解绑设备：严禁重置 users.initial_device_claimed 为 0；事务提交后广播 SSE device.revoked 跨节点立即断流。
+     */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void unbind(Long userId, Long deviceId) {
         if (userMapper != null) {
@@ -80,6 +107,72 @@ public class DeviceService {
         }
         if (activityRecorder != null) {
             activityRecorder.evict(userId, deviceId);
+        }
+        if (sseEventPublisher != null) {
+            runAfterCommit(() -> sseEventPublisher.publishDeviceRevoked(userId, deviceId, "UNBOUND_BY_USER"));
+        }
+    }
+
+    /**
+     * 存量已登录设备平滑补绑 ECDSA P-256 公钥（仅允许 device_public_key IS NULL 首次写入或同钥幂等确认；不同公钥返 1409）。
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void bindCurrentDevicePublicKey(Long userId, Long deviceId, BindPublicKeyRequest req) {
+        if (userId == null || deviceId == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        String normalizedKey = EcdsaPopVerifier.normalizeAndValidatePublicKey(req.getDevicePublicKey());
+        if (normalizedKey == null) {
+            throw new BusinessException(ErrorCode.INVALID_PARAM, "设备公钥格式无效");
+        }
+        if (userMapper != null) {
+            userMapper.findByIdForUpdate(userId);
+        }
+        Device device = deviceMapper.findByIdForUpdate(deviceId);
+        if (device == null || !userId.equals(device.getUserId()) || device.getDeviceUid() == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        if (device.getDevicePublicKey() != null && !device.getDevicePublicKey().isBlank()) {
+            if (device.getDevicePublicKey().equals(normalizedKey)) {
+                return;
+            }
+            throw new BusinessException(ErrorCode.VERSION_CONFLICT, "设备已绑定其他密钥，不可直接覆写");
+        }
+        if (loginChallengeService == null) {
+            throw new BusinessException(ErrorCode.INTERNAL_ERROR, "挑战服务不可用");
+        }
+        String nonce = loginChallengeService.consumeChallengeNonce(req.getChallengeId(), device.getDeviceUid());
+        if (nonce == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED, "设备密钥挑战已失效，请重试");
+        }
+        String canonicalPayload = "ORIVA-BIND-KEY-V1\n"
+                + userId + "\n"
+                + device.getId() + "\n"
+                + device.getDeviceUid() + "\n"
+                + req.getChallengeId().trim() + "\n"
+                + nonce;
+        if (!EcdsaPopVerifier.verify(normalizedKey, canonicalPayload, req.getDeviceSignature())) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED, "设备私钥持有证明验签失败");
+        }
+        if (deviceMapper.bindPublicKeyIfNull(device.getId(), userId, normalizedKey) != 1) {
+            Device reloaded = deviceMapper.findByIdForUpdate(deviceId);
+            if (reloaded != null && normalizedKey.equals(reloaded.getDevicePublicKey())) {
+                return;
+            }
+            throw new BusinessException(ErrorCode.VERSION_CONFLICT, "设备已绑定其他密钥，不可直接覆写");
+        }
+    }
+
+    private static void runAfterCommit(Runnable task) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    task.run();
+                }
+            });
+        } else {
+            task.run();
         }
     }
 }

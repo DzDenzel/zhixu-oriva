@@ -1,5 +1,6 @@
 package com.oriva.plan.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -34,6 +35,10 @@ public class PlanResponse {
     private RemindMethods remindMethods;
     private Integer status;
     private Long version;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private LocalDateTime deletedAt;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private LocalDateTime purgeAt;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

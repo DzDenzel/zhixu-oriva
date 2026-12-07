@@ -6,7 +6,10 @@ import com.oriva.app.record.entity.*
 /** Repository adapters bind the mandatory Room scope; no unscoped SQL is exposed. */
 internal class ScopedPlans(private val dao: PlanSnapshotDao, private val scope: () -> String) {
     suspend fun all() = dao.all(scope())
+    suspend fun allIncludingDeleted() = dao.allIncludingDeleted(scope())
+    suspend fun deleted() = dao.deleted(scope())
     suspend fun byId(id: Long) = dao.byId(scope(), id)
+    suspend fun byIdIncludingDeleted(id: Long) = dao.byIdIncludingDeleted(scope(), id)
     suspend fun delete(id: Long) = dao.delete(scope(), id)
     suspend fun replaceId(old: Long, new: Long) = dao.replaceId(scope(), old, new)
     suspend fun updateVersion(id: Long, version: Long) = dao.updateVersion(scope(), id, version)
@@ -23,7 +26,10 @@ internal class ScopedStrategies(private val dao: StrategySnapshotDao, private va
 }
 internal class ScopedSchedules(private val dao: ScheduleSnapshotDao, private val scope: () -> String) {
     suspend fun all() = dao.all(scope())
+    suspend fun allIncludingDeleted() = dao.allIncludingDeleted(scope())
+    suspend fun deleted() = dao.deleted(scope())
     suspend fun byId(id: Long) = dao.byId(scope(), id)
+    suspend fun byIdIncludingDeleted(id: Long) = dao.byIdIncludingDeleted(scope(), id)
     suspend fun delete(id: Long) = dao.delete(scope(), id)
     suspend fun replaceId(old: Long, new: Long) = dao.replaceId(scope(), old, new)
     suspend fun replaceLinkedPlanId(old: Long, new: Long) = dao.replaceLinkedPlanId(scope(), old, new)
@@ -55,8 +61,10 @@ internal class ScopedAggregates(private val dao: BehaviorAggregateDao, private v
 }
 internal class ScopedJournals(private val dao: JournalSnapshotDao, private val scope: () -> String) {
     suspend fun active() = dao.active(scope())
+    suspend fun deleted() = dao.deleted(scope())
     suspend fun all() = dao.all(scope())
     suspend fun byId(id: Long) = dao.byId(scope(), id)
+    suspend fun activeById(id: Long) = dao.activeById(scope(), id)
     suspend fun delete(id: Long) = dao.delete(scope(), id)
     suspend fun replaceId(old: Long, new: Long) = dao.replaceId(scope(), old, new)
     suspend fun upsertAll(rows: List<JournalSnapshotEntity>) = dao.upsertAll(rows.map { it.copy(scope = scope(), userId = scopeOwner(scope())) })

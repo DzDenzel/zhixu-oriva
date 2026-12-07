@@ -51,7 +51,7 @@ import com.oriva.app.record.entity.ScheduleSnapshotEntity
         com.oriva.app.record.entity.PluginRecordEntity::class,
         com.oriva.app.record.entity.ConsumedRelocationNonceEntity::class,
     ],
-    version = 16,
+    version = 17,
     autoMigrations = [
         AutoMigration(from = 2, to = 3),
         AutoMigration(from = 3, to = 4),
@@ -657,7 +657,7 @@ abstract class OrivaDatabase : RoomDatabase() {
                         ?: preferences[androidx.datastore.preferences.core.stringPreferencesKey("auth_data_owner_instance")]
                         ?: com.oriva.app.api.TokenStore.state.value.dataOwnerInstance
                         ?: com.oriva.app.api.ConnectionConfig.legacyInstanceId
-                }, cancelLegacyReminder = { ScheduleReminderScheduler(context).cancelLegacy(it) })).build().also { INSTANCE = it }
+                }, cancelLegacyReminder = { ScheduleReminderScheduler(context).cancelLegacy(it) }), RecycleBinMigration).build().also { INSTANCE = it }
                 }
             }
     }

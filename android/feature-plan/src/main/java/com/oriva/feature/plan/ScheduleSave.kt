@@ -36,9 +36,6 @@ internal fun scheduleWorkspaceOwner(existingOwner: Long?, auth: com.oriva.app.ap
     auth.localDataUserId ?: 0L
 
 suspend fun deleteSchedule(store: RecordStore, reminders: ScheduleReminderScheduler, sync: AppSync, current: ScheduleSnapshotEntity) {
-    sync.withLocalMutation {
-        store.enqueueScheduleDelete(current.id, current.scope)
-        reminders.cancel(current.id)
-    }
-    sync.localChangesCommitted()
+    sync.softDeleteSchedule(current.id, current.scope)
+    reminders.cancel(current.id, current.scope)
 }

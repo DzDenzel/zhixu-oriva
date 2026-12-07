@@ -18,13 +18,16 @@ class SyncClient(private val api: OrivaApi, private val recordStore: RecordStore
         val data = checkNotNull(response.data) { "同步快照缺失" }
         validateSnapshot(data)
         recordStore.saveSnapshots(
-            requireNotNull(data.plans),
-            requireNotNull(data.strategies),
-            requireNotNull(data.schedules),
-            data.planTypes.orEmpty(),
-            data.journals,
-            data.userPlugins,
-            data.pluginRecords,
+            plans = requireNotNull(data.plans),
+            strategies = requireNotNull(data.strategies),
+            schedules = requireNotNull(data.schedules),
+            planTypes = data.planTypes.orEmpty(),
+            journals = data.journals,
+            userPlugins = data.userPlugins,
+            pluginRecords = data.pluginRecords,
+            deletedPlans = data.deletedPlans.orEmpty(),
+            deletedStrategies = data.deletedStrategies.orEmpty(),
+            deletedSchedules = data.deletedSchedules.orEmpty(),
         )
         data
     }
@@ -32,7 +35,7 @@ class SyncClient(private val api: OrivaApi, private val recordStore: RecordStore
     suspend fun pullHistory() = transferMutex.withLock {
         do {
             val cursor = recordStore.historyCursor()
-            val response = api.recordHistory(cursor.executionId,cursor.unlockId, behaviorAfterId = cursor.behaviorId)
+            val response = api.recordHistory(cursor.executionId, cursor.unlockId, behaviorAfterId = cursor.behaviorId)
             check(response.code == 0) { "执行历史同步失败" }
             val page = checkNotNull(response.data)
             check(page.executionCursor >= cursor.executionId && page.unlockCursor >= cursor.unlockId && page.behaviorCursor >= cursor.behaviorId)
@@ -41,7 +44,7 @@ class SyncClient(private val api: OrivaApi, private val recordStore: RecordStore
                 page.behaviors.all { it.id > cursor.behaviorId && it.id <= page.behaviorCursor }) { "执行历史游标无效" }
             check(!page.hasMore || page.executionCursor > cursor.executionId || page.unlockCursor > cursor.unlockId || page.behaviorCursor > cursor.behaviorId) { "执行历史游标未推进" }
             recordStore.mergeHistory(page)
-        } while(page.hasMore)
+        } while (page.hasMore)
     }
 
     suspend fun pushPendingRecords() = transferMutex.withLock {
@@ -57,7 +60,6 @@ class SyncClient(private val api: OrivaApi, private val recordStore: RecordStore
             }.thenBy { it.id }).map { it.id }
             var progressed = false
             for (id in orderedIds) {
-                // An earlier acknowledgement may have mapped IDs/rebased this persisted row.
                 val p = recordStore.pendingById(id) ?: continue
                 val sentGeneration = p.id to p.mutationGeneration()
                 if (sentGeneration in processed) continue
@@ -90,20 +92,26 @@ class SyncClient(private val api: OrivaApi, private val recordStore: RecordStore
             } else false
         }
         "plan_upsert" -> {
-            val item = Json.decodeFromString<SyncPlanItem>(p.payload.orEmpty())
+            val live = recordStore.preparePlanSend(p.id) ?: return true
+            val item = Json.decodeFromString<SyncPlanItem>(live.payload.orEmpty())
             val response = api.syncPush(SyncPushRequest(plans = listOf(item)))
             val result = response.data?.results?.singleOrNull()
             val valid = response.code == 0 && result?.ok == true && result.key == "plan:${item.id}" &&
                 result.id != null && requireNotNull(result.id) > 0 && result.version != null && requireNotNull(result.version) >= 0 &&
                 (item.id == null && result.clientId == item.clientId || item.id != null && result.id == item.id)
+            val errCode = result?.code ?: response.code
             if (valid) {
-                if (requireNotNull(p.planId) < 0) beforePlanMapping(requireNotNull(p.planId), requireNotNull(result?.id))
-                recordStore.acknowledgePlan(p, requireNotNull(result?.id), requireNotNull(result?.version)); true
+                if (requireNotNull(live.planId) < 0) beforePlanMapping(requireNotNull(live.planId), requireNotNull(result?.id))
+                recordStore.acknowledgePlan(live, requireNotNull(result?.id), requireNotNull(result?.version)); true
             } else if (item.id != null) {
-                val remote = remoteSnapshot()?.plans?.firstOrNull { it.id == item.id }
-                if (remote != null && samePlan(item, remote) && remote.version != null && requireNotNull(remote.version) >= 0) {
-                    recordStore.acknowledgePlan(p, remote.id, requireNotNull(remote.version)); true
-                } else confirmConflict(p, result?.code ?: response.code)
+                val snap = remoteSnapshot()
+                val remote = (snap?.plans.orEmpty() + snap?.deletedPlans.orEmpty()).firstOrNull { it.id == item.id }
+                if (remote != null && item.operation != "TRASH" && item.operation != "RESTORE" && item.operation != "PURGE" &&
+                    samePlan(item, remote) && remote.version != null && requireNotNull(remote.version) >= 0) {
+                    recordStore.acknowledgePlan(live, remote.id, requireNotNull(remote.version)); true
+                } else confirmConflict(live, errCode)
+            } else if (errCode == 1003) {
+                confirmTombstoneDraft(live, kind = "plan")
             } else false
         }
         "strategy_upsert" -> {
@@ -114,7 +122,8 @@ class SyncClient(private val api: OrivaApi, private val recordStore: RecordStore
                 if (response.code == 0 && result?.ok == true && result.key == "strategy:${item.planId}" && result.version != null && requireNotNull(result.version) >= 0) {
                     recordStore.acknowledgeStrategy(p, requireNotNull(result.version)); true
                 } else {
-                    val remote = remoteSnapshot()?.strategies?.firstOrNull { it.planId == item.planId }
+                    val snap = remoteSnapshot()
+                    val remote = (snap?.strategies.orEmpty() + snap?.deletedStrategies.orEmpty()).firstOrNull { it.planId == item.planId }
                     if (remote != null && sameStrategy(item, remote) && remote.version != null && requireNotNull(remote.version) >= 0) {
                         recordStore.acknowledgeStrategy(p, requireNotNull(remote.version)); true
                     } else confirmConflict(p, result?.code ?: response.code)
@@ -126,18 +135,55 @@ class SyncClient(private val api: OrivaApi, private val recordStore: RecordStore
             finish(p, response.code == 0) || confirmConflict(p, response.code)
         }
         "schedule_upsert" -> {
-            val item = Json.decodeFromString<SchedulePendingUpsert>(p.payload.orEmpty())
-            if (item.request.linkedPlanId?.let { it <= 0 } == true) false else {
+            val live = recordStore.prepareScheduleSend(p.id) ?: return true
+            val item = Json.decodeFromString<SchedulePendingUpsert>(live.payload.orEmpty())
+            if (item.request.linkedPlanId?.let { it <= 0 } == true) false else if (item.operation in setOf("TRASH", "RESTORE", "PURGE")) {
+                val syncItem = SyncScheduleItem(
+                    id = item.localId.takeIf { it > 0 },
+                    baseVersion = item.baseVersion,
+                    title = item.request.title,
+                    startDate = item.request.startDate,
+                    startTime = item.request.startTime,
+                    endDate = item.request.endDate,
+                    endTime = item.request.endTime,
+                    allDay = item.request.allDay,
+                    location = item.request.location,
+                    note = item.request.note,
+                    remindAdvanceMin = item.request.remindAdvanceMin,
+                    repeatRule = item.request.repeatRule,
+                    linkedPlanId = item.request.linkedPlanId,
+                    tzId = item.request.tzId,
+                    clientId = item.request.clientId,
+                    locationLat = item.request.locationLat,
+                    locationLon = item.request.locationLon,
+                    operation = item.operation,
+                )
+                val response = api.syncPush(SyncPushRequest(schedules = listOf(syncItem)))
+                val result = response.data?.results?.singleOrNull()
+                val valid = response.code == 0 && result?.ok == true && result.key == "schedule:${syncItem.id}" &&
+                    result.id != null && requireNotNull(result.id) > 0 && result.version != null && requireNotNull(result.version) >= 0 &&
+                    (syncItem.id == null && result.clientId == syncItem.clientId || syncItem.id != null && result.id == syncItem.id)
+                val errCode = result?.code ?: response.code
+                if (valid) {
+                    recordStore.acknowledgeSchedule(live, requireNotNull(result?.id), requireNotNull(result?.version)); true
+                } else if (syncItem.id != null) {
+                    confirmConflict(live, errCode)
+                } else if (errCode == 1003) {
+                    confirmTombstoneDraft(live, kind = "schedule")
+                } else false
+            } else {
                 val response = if (item.baseVersion == null) api.createSchedule(item.request)
-                    else api.updateSchedule(item.localId, requireNotNull(item.baseVersion), item.request)
+                else api.updateSchedule(item.localId, requireNotNull(item.baseVersion), item.request)
                 val remote = response.data
                 if (response.code == 0 && remote != null && remote.id > 0 && requireNotNull(remote.version) >= 0 && (item.baseVersion == null && remote.clientId == item.request.clientId || item.baseVersion != null && remote.id == item.localId)) {
-                    recordStore.acknowledgeSchedule(p, remote.id, requireNotNull(remote.version)); true
+                    recordStore.acknowledgeSchedule(live, remote.id, requireNotNull(remote.version)); true
                 } else if (item.baseVersion != null) {
                     val current = remoteSnapshot()?.schedules?.firstOrNull { it.id == item.localId }
                     if (current != null && sameSchedule(item.request, current)) {
-                        recordStore.acknowledgeSchedule(p, current.id, current.version); true
-                    } else confirmConflict(p, response.code)
+                        recordStore.acknowledgeSchedule(live, current.id, current.version); true
+                    } else confirmConflict(live, response.code)
+                } else if (response.code == 1003) {
+                    confirmTombstoneDraft(live, kind = "schedule")
                 } else false
             }
         }
@@ -156,15 +202,19 @@ class SyncClient(private val api: OrivaApi, private val recordStore: RecordStore
             val valid = response.code == 0 && result?.ok == true && result.key == expectedKey &&
                 result.id != null && requireNotNull(result.id) > 0 && result.version != null && requireNotNull(result.version) >= 0 &&
                 (queued.item.id == null && result.clientId == queued.item.clientId || queued.item.id != null && result.id == queued.item.id)
+            val errCode = result?.code ?: response.code
             if (valid) {
                 recordStore.acknowledgeJournal(live, requireNotNull(result?.id), requireNotNull(result?.version), result?.status)
                 true
             } else if (queued.item.id != null) {
                 val remote = remoteSnapshot()?.journals?.firstOrNull { it.id == queued.item.id }
-                if (remote != null && sameJournal(queued.item, remote) && remote.version >= 0) {
+                if (remote != null && queued.item.operation != "TRASH" && queued.item.operation != "RESTORE" && queued.item.operation != "PURGE" &&
+                    sameJournal(queued.item, remote) && remote.version >= 0) {
                     recordStore.acknowledgeJournal(live, remote.id, remote.version, remote.status)
                     true
-                } else confirmConflict(live, result?.code ?: response.code)
+                } else confirmConflict(live, errCode)
+            } else if (errCode == 1003) {
+                confirmTombstoneDraft(live, kind = "journal")
             } else false
         }
         "user_plugin_upsert" -> sendUserPlugin(p, allowRebaseRetry = true)
@@ -177,6 +227,22 @@ class SyncClient(private val api: OrivaApi, private val recordStore: RecordStore
         }
     }
 
+    private suspend fun confirmTombstoneDraft(row: PendingRecordEntity, kind: String): Boolean {
+        val snapshot = remoteSnapshot() ?: return false
+        recordStore.markConflict(row, snapshot)
+        recordStore.removePending(listOf(row.id))
+        when (kind) {
+            "plan" -> row.planId?.takeIf { it < 0 }?.let { recordStore.purgePlan(it, row.scope) }
+            "schedule" -> Json.decodeFromString<SchedulePendingUpsert>(row.payload.orEmpty()).localId.takeIf { it < 0 }?.let {
+                recordStore.purgeSchedule(it, row.scope)
+            }
+            "journal" -> Json.decodeFromString<JournalPendingUpsert>(row.payload.orEmpty()).localId.takeIf { it < 0 }?.let {
+                recordStore.purgeJournal(it, row.scope)
+            }
+        }
+        return true
+    }
+
     private suspend fun sendUserPlugin(p: PendingRecordEntity, allowRebaseRetry: Boolean): Boolean {
         val queued = Json.decodeFromString<UserPluginPendingUpsert>(p.payload.orEmpty())
         val response = api.syncPush(SyncPushRequest(userPlugins = listOf(queued.item)))
@@ -185,7 +251,6 @@ class SyncClient(private val api: OrivaApi, private val recordStore: RecordStore
         val valid = response.code == 0 && result?.ok == true && result.key == expectedKey &&
             result.version != null && requireNotNull(result.version) >= 0
         if (valid) {
-            // Deleting a row that never existed is acknowledged without creating a server tombstone.
             val version = if (queued.item.deleted && queued.item.baseVersion == null && result?.id == null) {
                 null
             } else {
@@ -243,24 +308,32 @@ class SyncClient(private val api: OrivaApi, private val recordStore: RecordStore
     private suspend fun remoteSnapshot(): SyncPullResponse? = api.syncPull().let {
         if (it.code == 0) it.data?.also(::validateSnapshot) else null
     }
+
     private suspend fun confirmConflict(row: PendingRecordEntity, code: Int): Boolean {
         if (code !in setOf(1409, 1003)) return false
         val snapshot = remoteSnapshot() ?: return false
         recordStore.markConflict(row, snapshot)
         return true
     }
+
     private fun validateSnapshot(data: SyncPullResponse) {
         val plans = checkNotNull(data.plans) { "计划快照不完整" }
+        val deletedPlans = data.deletedPlans.orEmpty()
         val schedules = checkNotNull(data.schedules) { "日程快照不完整" }
+        val deletedSchedules = data.deletedSchedules.orEmpty()
         val strategies = checkNotNull(data.strategies) { "设置快照不完整" }
+        val deletedStrategies = data.deletedStrategies.orEmpty()
         val types = data.planTypes.orEmpty()
         val journals = data.journals.orEmpty()
+        val allPlans = plans + deletedPlans
+        val allSchedules = schedules + deletedSchedules
+        val allStrategies = strategies + deletedStrategies
         check(types.map { it.typeKey }.distinct().size == types.size && types.all { it.typeKey.matches(Regex("custom:[A-Za-z0-9-]{1,57}")) && it.version >= 0 && it.color in com.oriva.app.api.PlanTypes.colors && com.oriva.app.api.PlanTypes.validateName(it.name) == it.name }) { "类型快照无效" }
-        check(plans.all { it.id > 0 } && plans.map { it.id }.distinct().size == plans.size)
-        check(schedules.all { it.id > 0 } && schedules.map { it.id }.distinct().size == schedules.size)
+        check(allPlans.all { it.id > 0 } && allPlans.map { it.id }.distinct().size == allPlans.size)
+        check(allSchedules.all { it.id > 0 } && allSchedules.map { it.id }.distinct().size == allSchedules.size)
         check(journals.all { it.id > 0 && com.oriva.app.api.JournalRules.isValidIsoDate(it.entryDate) } &&
             journals.map { it.id }.distinct().size == journals.size)
-        check(strategies.all { s -> plans.any { it.id == s.planId } } && strategies.map { it.planId }.distinct().size == strategies.size)
+        check(allStrategies.all { s -> allPlans.any { it.id == s.planId } } && allStrategies.map { it.planId }.distinct().size == allStrategies.size)
         data.userPlugins?.let { plugins ->
             check(plugins.all { it.pluginId.isNotBlank() && it.pluginVersion.isNotBlank() && it.sourceId.isNotBlank() && it.syncVersion >= 0 } &&
                 plugins.map { it.pluginId }.distinct().size == plugins.size) { "插件清单快照无效" }
@@ -269,12 +342,14 @@ class SyncClient(private val api: OrivaApi, private val recordStore: RecordStore
             check(records.all { it.pluginId.isNotBlank() && it.recordKey.isNotBlank() && it.version >= 0 } &&
                 records.map { it.pluginId to it.recordKey }.distinct().size == records.size) { "插件存储快照无效" }
         }
-        owner()?.let { user -> check(plans.all { it.userId == user } && schedules.all { it.userId == user } && types.all { it.userId == user } && journals.all { it.userId == user }) { "同步快照账号不匹配" } }
+        owner()?.let { user -> check(allPlans.all { it.userId == user } && allSchedules.all { it.userId == user } && types.all { it.userId == user } && journals.all { it.userId == user }) { "同步快照账号不匹配" } }
     }
+
     private suspend fun finish(p: PendingRecordEntity, ok: Boolean): Boolean {
         if (ok) recordStore.removePending(listOf(p.id))
         return ok
     }
+
     companion object { private val transferMutex = Mutex() }
 }
 
@@ -282,7 +357,7 @@ internal fun samePlan(sent: SyncPlanItem, remote: SyncPlanView): Boolean =
     sent.name == remote.name && sent.type == remote.type && sent.startTime == remote.startTime && sent.endTime == remote.endTime &&
         sameJson(sent.repeatRule, remote.repeatRule) && sent.color == remote.color && sent.icon == remote.icon &&
         (sent.remindAdvanceMin ?: 15) == (remote.remindAdvanceMin ?: 15) && sameJson(sent.remindMethods, remote.remindMethods) &&
-        (sent.status ?: 1) == (remote.status ?: 1) && sent.endedOccurrenceDate == remote.endedOccurrenceDate && sameJson(sent.statusLog,remote.statusLog)
+        (sent.status ?: 1) == (remote.status ?: 1) && sent.endedOccurrenceDate == remote.endedOccurrenceDate && sameJson(sent.statusLog, remote.statusLog)
 internal fun sameStrategy(sent: SyncStrategyItem, remote: SyncStrategyView): Boolean =
     sameJson(sent.whitelistApps, remote.whitelistApps) && sent.autoDnd == remote.autoDnd && sent.notifySilence == remote.notifySilence
 internal fun sameSchedule(sent: ScheduleUpsertRequest, remote: SyncScheduleView): Boolean =

@@ -62,6 +62,42 @@ class RoomPluginStorageProvider(
         }
     }
 
+    override fun setWithCommitGate(
+        pluginId: String,
+        key: String,
+        valueJson: String,
+        withCommitLock: (() -> Unit) -> Unit,
+        commitGate: () -> Unit,
+    ) = runBlocking {
+        sync.withLocalMutation {
+            scopedStore(pluginId).setPluginRecordWithCommitGate(
+                pluginId = artifact.dataNamespace,
+                recordKey = key,
+                payloadJson = valueJson,
+                withCommitLock = withCommitLock,
+                commitGate = commitGate,
+            )
+            sync.localChangesCommitted()
+        }
+    }
+
+    override fun removeWithCommitGate(
+        pluginId: String,
+        key: String,
+        withCommitLock: (() -> Unit) -> Unit,
+        commitGate: () -> Unit,
+    ) = runBlocking {
+        sync.withLocalMutation {
+            scopedStore(pluginId).removePluginRecordWithCommitGate(
+                pluginId = artifact.dataNamespace,
+                recordKey = key,
+                withCommitLock = withCommitLock,
+                commitGate = commitGate,
+            )
+            sync.localChangesCommitted()
+        }
+    }
+
     override fun list(pluginId: String, prefix: String?): List<Pair<String, String>> = runBlocking {
         scopedStore(pluginId).listPluginRecords(artifact.dataNamespace, prefix).also { check(isCurrent()) }
     }

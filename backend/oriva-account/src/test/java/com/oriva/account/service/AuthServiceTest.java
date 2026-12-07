@@ -211,6 +211,7 @@ class AuthServiceTest {
             ((User) inv.getArgument(0)).setId(300L);
             return 1;
         }).when(userMapper).insert(any(User.class));
+        when(userMapper.claimInitialDevice(300L)).thenReturn(1);
 
         Device prevDevice = device(400L, 99L, "uid-guest");
         User prevGuest = new User();
@@ -276,6 +277,7 @@ class AuthServiceTest {
         user.setPhone("13900139000");
         user.setPasswordHash("encoded-pw");
         when(userMapper.findByAccount("13900139000")).thenReturn(user);
+        when(userMapper.findByIdForUpdate(10L)).thenReturn(user);
 
         LoginRequest noCred = loginReq("13900139000", null, null);
         assertBusinessError(() -> authService.login(noCred), ErrorCode.INVALID_PARAM);
@@ -290,6 +292,7 @@ class AuthServiceTest {
 
         LoginRequest okCode = loginReq("13900139000", null, "654321");
         when(verificationCodeService.verify("13900139000", "654321")).thenReturn(true);
+        when(userMapper.claimInitialDevice(10L)).thenReturn(1);
         when(deviceMapper.findByDeviceUid("uid-login")).thenReturn(null);
         doAnswer(inv -> {
             ((Device) inv.getArgument(0)).setId(55L);
@@ -324,10 +327,14 @@ class AuthServiceTest {
 
         LoginRequest okPw = loginReq("owner@example.com", "correct", null);
         when(passwordEncoder.matches("correct", "encoded")).thenReturn(true);
+        when(userMapper.findByIdForUpdate(1L)).thenReturn(owner);
+        when(userMapper.claimInitialDevice(1L)).thenReturn(1);
         Device okDevice = device(66L, 1L, "uid-login");
-        when(deviceMapper.findByDeviceUid("uid-login")).thenReturn(okDevice);
-        when(deviceMapper.findByIdForUpdate(66L)).thenReturn(okDevice);
-        when(deviceMapper.updateOwned(any(Device.class))).thenReturn(1);
+        when(deviceMapper.findByDeviceUid("uid-login")).thenReturn(null);
+        doAnswer(inv -> {
+            ((Device) inv.getArgument(0)).setId(66L);
+            return 1;
+        }).when(deviceMapper).insert(any(Device.class));
 
         AuthResponse res = authService.login(okPw);
 
@@ -355,6 +362,7 @@ class AuthServiceTest {
         User guest = new User();
         guest.setId(5L);
         when(userMapper.findById(5L)).thenReturn(guest);
+        when(deviceMapper.existsOwnedDevice(10L, 77L)).thenReturn(true);
         UserContext.set(10L, 77L);
 
         // Wrong deviceId in proof must be rejected
@@ -498,7 +506,7 @@ class AuthServiceTest {
         assertThat(guestProfile.getAccountMasked()).isNull();
         assertThat(guestProfile.getInstanceLabel()).isNull();
         assertThat(guestProfile.isDeploymentEnabled()).isFalse();
-        assertThat(guestProfile.getVersion()).isEqualTo("2.5.0");
+        assertThat(guestProfile.getVersion()).isEqualTo("0.0.0-dev");
 
         // Masking edge cases (R4): normal, 8-digit phone, Unicode/Emoji, format controls, NBSP, domain labels, separator-dense phone.
         assertThat(AuthService.maskAccount("a@b.co", null)).isEqualTo("*@b.co");
@@ -568,7 +576,10 @@ class AuthServiceTest {
         user.setId(10L);
         user.setEmail("owner@example.org");
         user.setPasswordHash("encoded");
+        user.setInitialDeviceClaimed(false);
         when(userMapper.findByAccount("owner@example.org")).thenReturn(user);
+        when(userMapper.findByIdForUpdate(10L)).thenReturn(user);
+        when(userMapper.claimInitialDevice(10L)).thenReturn(1);
         when(passwordEncoder.matches("pw", "encoded")).thenReturn(true);
 
         // 1. First device on account -> isPrimary = true
@@ -591,7 +602,7 @@ class AuthServiceTest {
         assertThat(firstDevice.getIsPrimary()).isTrue();
         assertThat(firstDevice.getDeviceName()).isEqualTo("Chrome · Windows");
 
-        // 2. Second new device on same account -> isPrimary = false
+        // 2. Second new device via direct claim -> isPrimary = false
         when(deviceMapper.findByDeviceUid("uid-second")).thenReturn(null);
         when(deviceMapper.findByUserId(10L)).thenReturn(java.util.List.of(firstDevice));
         LoginRequest secondLogin = loginReq("owner@example.org", "pw", null);
@@ -631,7 +642,7 @@ class AuthServiceTest {
         assertThat(guestDevice.getDeviceName()).isEqualTo("Xiaomi 24031PN0DC · Android 15");
         assertThat(guestDevice.getDeviceNameAuto()).isTrue();
 
-        // 4. If primary device was unbound (no existing primary left), next login becomes primary
+        // 4. If primary device was unbound (no existing primary left), next claim/first login becomes primary
         Device nonPrimaryOnly = device(303L, 10L, "uid-guest-transfer");
         nonPrimaryOnly.setIsPrimary(false);
         when(deviceMapper.findByDeviceUid("uid-third")).thenReturn(null);
@@ -653,7 +664,10 @@ class AuthServiceTest {
         targetAccount.setId(20L);
         targetAccount.setEmail("b@example.org");
         targetAccount.setPasswordHash("encoded");
+        targetAccount.setInitialDeviceClaimed(false);
         when(userMapper.findByAccount("b@example.org")).thenReturn(targetAccount);
+        when(userMapper.findByIdForUpdate(20L)).thenReturn(targetAccount);
+        when(userMapper.claimInitialDevice(20L)).thenReturn(1);
         when(passwordEncoder.matches("pw", "encoded")).thenReturn(true);
 
         // 1. Registered account A owns deviceUid -> account B login with same deviceUid must be rejected without mutating A's device
@@ -706,22 +720,33 @@ class AuthServiceTest {
         user.setEmail("u20@example.org");
         user.setPasswordHash("encoded");
         when(userMapper.findByAccount("u20@example.org")).thenReturn(user);
+        when(userMapper.findByIdForUpdate(20L)).thenReturn(user);
         when(passwordEncoder.matches("pw", "encoded")).thenReturn(true);
         when(deviceMapper.updateOwned(any(Device.class))).thenReturn(1);
 
-        // 1. Legacy placeholder ("Android" / "知序 Web 数字站" / "unknown" / "") with auto=true upgrades to concrete model
+        var kp = generateP256KeyPair();
+        String pubBase64 = java.util.Base64.getEncoder().encodeToString(kp.getPublic().getEncoded());
+        LoginChallengeService challengeService = new LoginChallengeService();
+        ReflectionTestUtils.setField(authService, "loginChallengeService", challengeService);
+
+        // 1. Legacy placeholder ("Android" / "知序 Web 数字站" / "unknown" / "") with auto=true upgrades to concrete model via PoP
         for (String placeholder : java.util.List.of("Android", "知序 Web 数字站", "unknown", "")) {
             Device existing = device(501L, 20L, "uid-ph");
             existing.setDeviceName(placeholder);
             existing.setDeviceNameAuto(true);
+            existing.setDevicePublicKey(pubBase64);
             existing.setIsPrimary(true);
             when(deviceMapper.findByDeviceUid("uid-ph")).thenReturn(existing);
             when(deviceMapper.findByIdForUpdate(501L)).thenReturn(existing);
             when(deviceMapper.findByUserId(20L)).thenReturn(java.util.List.of(existing));
 
+            var chl = challengeService.issue("uid-ph");
             LoginRequest req = loginReq("u20@example.org", "pw", null);
             req.setDeviceUid("uid-ph");
             req.setDeviceName("OPPO PJD110 · Android 15");
+            req.setChallengeId(chl.challengeId());
+            req.setDeviceSignature(signP256(kp.getPrivate(),
+                    "ORIVA-LOGIN-POP-V1\nu20@example.org\nuid-ph\n" + chl.challengeId() + "\n" + chl.challengeNonce()));
             authService.login(req);
             assertThat(existing.getDeviceName()).isEqualTo("OPPO PJD110 · Android 15");
             assertThat(existing.getDeviceNameAuto()).isTrue();
@@ -735,13 +760,18 @@ class AuthServiceTest {
         Device autoDevice = device(502L, 20L, "uid-os");
         autoDevice.setDeviceName("OPPO PJD110 · Android 14");
         autoDevice.setDeviceNameAuto(true);
+        autoDevice.setDevicePublicKey(pubBase64);
         autoDevice.setIsPrimary(true);
         when(deviceMapper.findByDeviceUid("uid-os")).thenReturn(autoDevice);
         when(deviceMapper.findByIdForUpdate(502L)).thenReturn(autoDevice);
         when(deviceMapper.findByUserId(20L)).thenReturn(java.util.List.of(autoDevice));
+        var chlOs = challengeService.issue("uid-os");
         LoginRequest osUpgrade = loginReq("u20@example.org", "pw", null);
         osUpgrade.setDeviceUid("uid-os");
         osUpgrade.setDeviceName("OPPO PJD110 · Android 15");
+        osUpgrade.setChallengeId(chlOs.challengeId());
+        osUpgrade.setDeviceSignature(signP256(kp.getPrivate(),
+                "ORIVA-LOGIN-POP-V1\nu20@example.org\nuid-os\n" + chlOs.challengeId() + "\n" + chlOs.challengeNonce()));
         authService.login(osUpgrade);
         assertThat(autoDevice.getDeviceName()).isEqualTo("OPPO PJD110 · Android 15");
 
@@ -749,13 +779,18 @@ class AuthServiceTest {
         Device customNamed = device(503L, 20L, "uid-custom");
         customNamed.setDeviceName("OPPO PJD110 · 书房主力机");
         customNamed.setDeviceNameAuto(false);
+        customNamed.setDevicePublicKey(pubBase64);
         customNamed.setIsPrimary(true);
         when(deviceMapper.findByDeviceUid("uid-custom")).thenReturn(customNamed);
         when(deviceMapper.findByIdForUpdate(503L)).thenReturn(customNamed);
         when(deviceMapper.findByUserId(20L)).thenReturn(java.util.List.of(customNamed));
+        var chlCustom = challengeService.issue("uid-custom");
         LoginRequest customLogin = loginReq("u20@example.org", "pw", null);
         customLogin.setDeviceUid("uid-custom");
         customLogin.setDeviceName("OPPO PJD110 · Android 15");
+        customLogin.setChallengeId(chlCustom.challengeId());
+        customLogin.setDeviceSignature(signP256(kp.getPrivate(),
+                "ORIVA-LOGIN-POP-V1\nu20@example.org\nuid-custom\n" + chlCustom.challengeId() + "\n" + chlCustom.challengeNonce()));
         authService.login(customLogin);
         assertThat(customNamed.getDeviceName()).isEqualTo("OPPO PJD110 · 书房主力机");
 
@@ -765,7 +800,7 @@ class AuthServiceTest {
         assertThat(AuthService.normalizeDeviceName("\uD83D\uDE00\uDE00\uD83D")).isEqualTo("😀");
         assertThat(AuthService.normalizeDeviceName("A".repeat(79) + "📱").length()).isEqualTo(79);
 
-        // 5. touchAuthenticatedDeploymentDevice also upgrades placeholder with userId constraint and truncates > 80 chars
+        // 5. touchAuthenticatedDeploymentDevice echoes token without TTL extension when public key is null and upgrades placeholder
         ReflectionTestUtils.setField(authService, "deploymentEnabled", true);
         String validToken = jwtUtil.generate(20L, 504L);
         MockHttpServletRequest httpReq = new MockHttpServletRequest();
@@ -780,9 +815,31 @@ class AuthServiceTest {
         when(deviceMapper.updateDeviceName(eq(504L), eq(20L), any())).thenReturn(1);
 
         String longModel = "A".repeat(95) + " · Android 15";
-        authService.deviceRegister(deviceReq("uid-dep-up", longModel, "android"));
+        AuthResponse touchRes = authService.deviceRegister(deviceReq("uid-dep-up", longModel, "android"));
         assertThat(depDevice.getDeviceName()).hasSize(80);
+        assertThat(touchRes.getToken()).isEqualTo(validToken);
         verify(deviceMapper).updateDeviceName(504L, 20L, "A".repeat(80));
+    }
+
+    private static java.security.KeyPair generateP256KeyPair() {
+        try {
+            var kpg = java.security.KeyPairGenerator.getInstance("EC");
+            kpg.initialize(new java.security.spec.ECGenParameterSpec("secp256r1"));
+            return kpg.generateKeyPair();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static String signP256(java.security.PrivateKey key, String payload) {
+        try {
+            var sig = java.security.Signature.getInstance("SHA256withECDSA");
+            sig.initSign(key);
+            sig.update(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(sig.sign());
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static DeviceRegisterRequest deviceReq(String uid, String name, String platform) {

@@ -17,6 +17,7 @@ public class User {
     private String backupPasswordHash;
     private String securityQuestion;
     private String securityAnswerHash;
+    private Boolean initialDeviceClaimed;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

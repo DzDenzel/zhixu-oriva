@@ -70,12 +70,19 @@ private fun parseDeviceInstantMillis(raw: String?): Long? {
 internal fun DeviceRow(device: DeviceDto, onPrimary: () -> Unit, onUnbind: () -> Unit) {
     val online = device.online == true
     val primary = device.isPrimary == true
-    val base = devicePlatformLabel(device.platform) + if (primary) " · 主设备" else ""
+    val base = devicePlatformLabel(device.platform) +
+        (if (primary) " · 主设备" else "") +
+        (if (device.keyBound) " · 密钥已绑定" else " · 未绑定密钥")
+    val loginAt = device.lastLoginAt?.takeIf { it.isNotBlank() }?.let { "上次登录 ${formatDeviceOnlineTime(it)}" }
+    val loginNet = listOfNotNull(
+        device.lastLoginIp?.takeIf { it.isNotBlank() },
+        device.lastLoginLocation?.takeIf { it.isNotBlank() },
+    ).takeIf { it.isNotEmpty() }?.joinToString(" ")
     val seen = device.lastOnlineAt?.takeIf { it.isNotBlank() }?.let { "最近在线 ${formatDeviceOnlineTime(it)}" }
     SettingsGroup {
         SettingsItem(
             title = device.deviceName ?: "未命名设备",
-            detail = listOfNotNull(base, seen).joinToString(" · "),
+            detail = listOfNotNull(base, loginAt, loginNet, seen).joinToString(" · "),
             glyph = if (primary) "主" else "机",
             hue = if (primary) InkHue.seal else InkHue.amber,
             trailing = { SettingsStateTag(if (online) "在线" else "离线", online) },

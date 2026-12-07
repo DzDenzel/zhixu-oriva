@@ -1,12 +1,17 @@
 package com.oriva.app.record.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
-import androidx.room.PrimaryKey
+import androidx.room.Index
 
 /**
- * 计划快照缓存（含 version，用于冲突检测与断网执行）。
+ * 计划快照缓存（含 version 与 recycle-bin deletedAt，用于冲突检测与断网执行）。
  */
-@Entity(tableName = "plan_snapshot", primaryKeys = ["scope", "id"])
+@Entity(
+    tableName = "plan_snapshot",
+    primaryKeys = ["scope", "id"],
+    indices = [Index(value = ["scope", "deletedAt"])],
+)
 @kotlinx.serialization.Serializable
 data class PlanSnapshotEntity(
     val id: Long,
@@ -24,5 +29,6 @@ data class PlanSnapshotEntity(
     val version: Long?,
     val endedOccurrenceDate: String? = null,
     val statusLog: String? = null,
-    @androidx.room.ColumnInfo(defaultValue = "''") val scope: String = "local\nlocal",
+    @ColumnInfo(defaultValue = "''") val scope: String = "local\nlocal",
+    val deletedAt: String? = null,
 )

@@ -24,6 +24,7 @@ public class Schedule {
     private String tzId;
     private Integer status;
     private Long version;
+    private LocalDateTime deletedAt;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

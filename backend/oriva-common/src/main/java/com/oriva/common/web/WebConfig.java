@@ -29,6 +29,7 @@ public class WebConfig implements WebMvcConfigurer {
             "/api/v1/auth/code/send",
             "/api/v1/auth/register",
             "/api/v1/auth/login",
+            "/api/v1/auth/login/challenge",
             "/api/v1/me/backup-password/reset",
             "/api/v1/plugins/catalog/official",
             "/api/v1/plugins/catalog/third-party",

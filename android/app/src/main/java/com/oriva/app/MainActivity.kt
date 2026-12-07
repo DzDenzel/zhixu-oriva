@@ -324,6 +324,106 @@ private fun AppContent(
         android.util.Log.i("OrivaSplash", "startup-effects-after-frame-boundary presented=unverified")
         sync.coordinator.coldStart()
         sync.withLocalMutation { ExecutionService.reconcile(context) }
+        sync.setAppForeground(true)
+        sync.refreshPendingApprovals()
+        sync.checkClientRelease(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+    }
+
+    val pendingApprovals by sync.pendingApprovals.collectAsState()
+    val deviceRevoked by sync.deviceRevokedEvent.collectAsState()
+    val latestRelease by sync.latestRelease.collectAsState()
+    var dismissedApprovalIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var approvalDecisionBusy by remember { mutableStateOf(false) }
+    var approvalDecisionError by remember { mutableStateOf<String?>(null) }
+    var dismissedRequiredUpgrade by remember { mutableStateOf(false) }
+
+    val activeIncomingApproval = pendingApprovals.firstOrNull { it.requestId !in dismissedApprovalIds }
+    if (activeIncomingApproval != null) {
+        com.oriva.feature.settings.IncomingDeviceApprovalDialog(
+            approval = activeIncomingApproval,
+            submitting = approvalDecisionBusy,
+            error = approvalDecisionError,
+            onDecision = { decision, code ->
+                if (!approvalDecisionBusy) {
+                    approvalDecisionBusy = true
+                    approvalDecisionError = null
+                    lifecycleOwner.lifecycleScope.launch {
+                        try {
+                            val res = withContext(Dispatchers.IO) {
+                                sync.submitApprovalDecision(activeIncomingApproval.requestId, decision, code)
+                            }
+                            if (res.code == 0) {
+                                lifecycleOwner.lifecycleScope.launch {
+                                    snackbar.showSnackbar(if (decision == "APPROVE") "已批准新设备登录" else "已拒绝本次登录请求")
+                                }
+                            } else if (res.code == 1005) {
+                                dismissedApprovalIds = dismissedApprovalIds + activeIncomingApproval.requestId
+                                lifecycleOwner.lifecycleScope.launch { snackbar.showSnackbar("该审批请求已处理或已过期") }
+                            } else {
+                                approvalDecisionError = res.message.takeIf { it.isNotBlank() } ?: "审批提交失败"
+                            }
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (_: Exception) {
+                            approvalDecisionError = "网络异常，请重试"
+                        } finally {
+                            approvalDecisionBusy = false
+                        }
+                    }
+                }
+            },
+            onDismissLater = {
+                approvalDecisionError = null
+                dismissedApprovalIds = dismissedApprovalIds + activeIncomingApproval.requestId
+            },
+        )
+    }
+
+    if (deviceRevoked) {
+        AlertDialog(
+            onDismissRequest = { sync.consumeDeviceRevokedEvent() },
+            title = { androidx.compose.material3.Text("当前设备登录已注销") },
+            text = { androidx.compose.material3.Text("你的账号已移除或解绑当前设备，本地离线记录已保留；如需恢复同步，请重新登录。") },
+            confirmButton = {
+                Button(onClick = { sync.consumeDeviceRevokedEvent() }) {
+                    androidx.compose.material3.Text("我知道了")
+                }
+            },
+        )
+    }
+
+    val requiredUpgrade = latestRelease?.takeIf { it.comparison == "UPGRADE_REQUIRED" && !dismissedRequiredUpgrade }
+    if (requiredUpgrade != null) {
+        val dlUrl = (requiredUpgrade.androidDownloadUrl ?: requiredUpgrade.releasePageUrl)
+            ?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+        AlertDialog(
+            onDismissRequest = { dismissedRequiredUpgrade = true },
+            title = { androidx.compose.material3.Text("需要升级知序客户端") },
+            text = {
+                androidx.compose.material3.Text(
+                    "当前后端 v${requiredUpgrade.serverVersion} 要求客户端至少为 v${requiredUpgrade.minClientVersion}（推荐 v${requiredUpgrade.recommendedClientVersion}）。",
+                )
+            },
+            confirmButton = {
+                if (dlUrl != null) {
+                    Button(onClick = {
+                        dismissedRequiredUpgrade = true
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(dlUrl)))
+                        }
+                    }) { androidx.compose.material3.Text("前往下载") }
+                } else {
+                    Button(onClick = { dismissedRequiredUpgrade = true }) {
+                        androidx.compose.material3.Text("确定")
+                    }
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { dismissedRequiredUpgrade = true }) {
+                    androidx.compose.material3.Text("稍后")
+                }
+            },
+        )
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -526,6 +626,9 @@ private fun AppContent(
                     themeMode = themeMode,
                     onOpenDomain = { domain -> navController.navigate("settings/${domain.route}") },
                     onOpenPermissions = { navController.navigate("settings/permissions") },
+                    onOpenRecycleBin = { navController.navigate("recycle-bin") { launchSingleTop = true } },
+                    clientVersion = BuildConfig.VERSION_NAME,
+                    clientVersionCode = BuildConfig.VERSION_CODE,
                 )
             }
             SettingsDomain.entries.filterNot { it == SettingsDomain.PLUGINS || it == SettingsDomain.CONNECTION || it == SettingsDomain.ACCOUNT }.forEach { domain ->
@@ -563,6 +666,9 @@ private fun AppContent(
                     themeMode = themeMode,
                     onOpenDomain = { domain -> navController.navigate("settings/${domain.route}") },
                     onOpenPermissions = { navController.navigate("settings/permissions") },
+                    onOpenRecycleBin = { navController.navigate("recycle-bin") { launchSingleTop = true } },
+                    clientVersion = BuildConfig.VERSION_NAME,
+                    clientVersionCode = BuildConfig.VERSION_CODE,
                 )
             }
             composable("settings/basic-tools") {
@@ -570,6 +676,26 @@ private fun AppContent(
                     themeMode = themeMode,
                     onOpenDomain = { domain -> navController.navigate("settings/${domain.route}") },
                     onOpenPermissions = { navController.navigate("settings/permissions") },
+                    onOpenRecycleBin = { navController.navigate("recycle-bin") { launchSingleTop = true } },
+                    clientVersion = BuildConfig.VERSION_NAME,
+                    clientVersionCode = BuildConfig.VERSION_CODE,
+                )
+            }
+            composable("recycle-bin") {
+                com.oriva.feature.plan.RecycleBinScreen(
+                    onBack = { navController.popBackStack() },
+                    onNotice = { msg -> lifecycleOwner.lifecycleScope.launch { snackbar.showSnackbar(msg) } },
+                )
+            }
+            composable("settings/recycle-bin") {
+                com.oriva.feature.plan.RecycleBinScreen(
+                    onBack = { navController.popBackStack() },
+                    onNotice = { msg -> lifecycleOwner.lifecycleScope.launch { snackbar.showSnackbar(msg) } },
+                )
+            }
+            composable("settings/wizard") {
+                com.oriva.feature.settings.DeploymentWizardScreen(
+                    onBack = { navController.popBackStack() },
                 )
             }
             composable("settings/plugins") {
@@ -583,6 +709,7 @@ private fun AppContent(
                 com.oriva.feature.settings.ConnectionSettingsScreen(
                     onBack = { navController.popBackStack() },
                     onLogin = { navController.navigate("settings/${SettingsDomain.ACCOUNT.route}?autoLogin=true") { launchSingleTop = true } },
+                    onOpenWizard = { navController.navigate("settings/wizard") { launchSingleTop = true } },
                 )
             }
             composable(

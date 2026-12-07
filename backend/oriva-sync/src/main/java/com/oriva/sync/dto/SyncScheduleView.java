@@ -14,5 +14,5 @@ public class SyncScheduleView {
     private Boolean allDay; private String location; private Double locationLat; private Double locationLon; private String note;
     private Integer remindAdvanceMin; private String repeatRule;
     private Long linkedPlanId; private String tzId; private Integer status;
-    private Long version; private LocalDateTime createdAt; private LocalDateTime updatedAt;
+    private Long version; private LocalDateTime deletedAt; private LocalDateTime createdAt; private LocalDateTime updatedAt;
 }

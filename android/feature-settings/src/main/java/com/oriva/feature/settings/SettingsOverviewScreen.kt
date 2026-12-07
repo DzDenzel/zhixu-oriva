@@ -177,10 +177,16 @@ fun SettingsScreen(
     themeMode: ThemeMode,
     onOpenDomain: (SettingsDomain) -> Unit,
     onOpenPermissions: () -> Unit,
+    onOpenRecycleBin: () -> Unit = {},
+    clientVersion: String = "",
+    clientVersionCode: Int = 0,
 ) {
     val context = LocalContext.current
     val sync = remember { AppSync.get(context) }
     val syncState by sync.coordinator.state.collectAsState()
+    val latestRelease by sync.latestRelease.collectAsState()
+    var checkingRelease by remember { mutableStateOf(false) }
+    var releaseDialogUrl by remember { mutableStateOf<String?>(null) }
     val authState by TokenStore.state.collectAsState()
     val connection by com.oriva.app.api.ConnectionStore.state.collectAsState()
     val located by SystemLocationProvider.get(context).state.collectAsState()
@@ -340,7 +346,103 @@ fun SettingsScreen(
                     }
                 }
             }
+            item {
+                Text(
+                    "数据与版本",
+                    style = InkText.meta,
+                    color = InkTone.faint,
+                    modifier = Modifier.padding(top = 14.dp, start = 6.dp),
+                )
+            }
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = InkTone.raised,
+                ) {
+                    Column {
+                        com.oriva.design.SettingsItem(
+                            title = "回收站",
+                            detail = "恢复或彻底删除计划、日程与日志（保留 30 天）",
+                            glyph = "废",
+                            hue = InkHue.amber,
+                            onClick = onOpenRecycleBin,
+                        )
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 62.dp, end = 16.dp),
+                            color = InkTone.hairline.copy(alpha = .6f),
+                        )
+                        val displayVer = clientVersion.ifBlank { "2.8.0" }
+                        val rel = latestRelease
+                        val releaseDetail = when {
+                            checkingRelease -> "正在检查服务端发布状态…"
+                            rel == null -> "客户端 v$displayVer · 点击检查兼容与更新"
+                            rel.comparison == "UPGRADE_REQUIRED" ->
+                                "服务端 v${rel.serverVersion} 要求升级至 v${rel.minClientVersion}"
+                            rel.comparison == "UPDATE_AVAILABLE" ->
+                                "发现新版本 v${rel.recommendedClientVersion}（服务端 v${rel.serverVersion}）"
+                            else -> "客户端 v$displayVer · 服务端 v${rel.serverVersion}"
+                        }
+                        com.oriva.design.SettingsItem(
+                            title = if (rel?.comparison == "UPGRADE_REQUIRED" || rel?.comparison == "UPDATE_AVAILABLE") {
+                                "发现可用更新"
+                            } else {
+                                "关于与版本检查"
+                            },
+                            detail = releaseDetail,
+                            glyph = "版",
+                            hue = InkHue.sleep,
+                            onClick = {
+                                if (!checkingRelease) {
+                                    checkingRelease = true
+                                    scope.launch {
+                                        try {
+                                            val fetched = sync.checkClientRelease(
+                                                displayVer,
+                                                clientVersionCode.takeIf { it > 0 } ?: 11,
+                                            )
+                                            val url = (fetched?.androidDownloadUrl ?: fetched?.releasePageUrl)
+                                                ?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+                                            if (fetched == null) {
+                                                snackbar.showSnackbar("当前未连接后端或检查超时")
+                                            } else if (url != null && (fetched.comparison == "UPDATE_AVAILABLE" || fetched.comparison == "UPGRADE_REQUIRED")) {
+                                                releaseDialogUrl = url
+                                            } else {
+                                                snackbar.showSnackbar("当前 v$displayVer 已与服务端 v${fetched.serverVersion} 适配")
+                                            }
+                                        } finally {
+                                            checkingRelease = false
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
         }
+    }
+    releaseDialogUrl?.let { targetUrl ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { releaseDialogUrl = null },
+            title = { Text("前往下载客户端更新") },
+            text = { Text("将打开安全外部链接查看或下载新版本：\n$targetUrl") },
+            confirmButton = {
+                androidx.compose.material3.Button(onClick = {
+                    releaseDialogUrl = null
+                    runCatching {
+                        val intent = android.content.Intent(
+                            android.content.Intent.ACTION_VIEW,
+                            android.net.Uri.parse(targetUrl),
+                        )
+                        context.startActivity(intent)
+                    }
+                }) { Text("打开链接") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { releaseDialogUrl = null }) { Text("稍后") }
+            },
+        )
     }
 }
 

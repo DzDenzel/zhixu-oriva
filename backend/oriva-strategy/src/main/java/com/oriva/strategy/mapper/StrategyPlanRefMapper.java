@@ -11,6 +11,6 @@ import org.apache.ibatis.annotations.Select;
 @Mapper
 public interface StrategyPlanRefMapper {
 
-    @Select("SELECT COUNT(*) FROM plans WHERE id = #{planId} AND user_id = #{userId}")
+    @Select("SELECT COUNT(*) FROM plans WHERE id = #{planId} AND user_id = #{userId} AND deleted_at IS NULL")
     int countOwnedPlan(@Param("planId") Long planId, @Param("userId") Long userId);
 }

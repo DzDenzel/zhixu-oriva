@@ -41,8 +41,8 @@ import com.oriva.app.api.WeatherLocation
 import com.oriva.app.api.WeatherStore
 import com.oriva.app.api.classifyAuthError
 import com.oriva.app.api.currentAndroidDeviceName
+import com.oriva.app.api.dto.AuthResponse
 import com.oriva.app.api.dto.DeviceDto
-import com.oriva.app.api.dto.LoginRequest
 import com.oriva.app.api.dto.SendCodeRequest
 import com.oriva.app.api.orivaPreferences
 import com.oriva.app.security.Capability
@@ -93,6 +93,8 @@ fun SettingsDetailScreen(
     val loginAttempts = remember { LoginAttemptGuard() }
     val loginSubmitting by loginAttempts.submitting.collectAsState()
     var loginJob by remember { mutableStateOf<Job?>(null) }
+    var pendingApprovalState by remember { mutableStateOf<Triple<AuthResponse, com.oriva.app.api.ConnectionState, Long>?>(null) }
+    var pendingApprovalAccount by remember { mutableStateOf("") }
     LaunchedEffect(dialog) { dialogError = null }
     val snackbar = remember { SnackbarHostState() }
     var deviceReadError by remember { mutableStateOf<String?>(null) }
@@ -224,18 +226,14 @@ fun SettingsDetailScreen(
                         val loginConnection = ConnectionStore.state.value
                         val loginFenceEpoch = TokenStore.currentFenceEpoch()
                         try {
-                            val deviceUid = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) ?: "android-dev"
+                            val req = sync.buildPopLoginRequest(
+                                account = account,
+                                password = credential.takeUnless { useCode },
+                                code = credential.takeIf { useCode },
+                                deviceName = currentAndroidDeviceName(),
+                            )
                             val result = try {
-                                api.login(
-                                    LoginRequest(
-                                        account,
-                                        password = credential.takeUnless { useCode },
-                                        code = credential.takeIf { useCode },
-                                        deviceUid = deviceUid,
-                                        deviceName = currentAndroidDeviceName(),
-                                        platform = "android"
-                                    )
-                                )
+                                api.login(req)
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (error: Exception) {
@@ -243,7 +241,13 @@ fun SettingsDetailScreen(
                                 return@launch
                             }
                             val auth = result.data
-                            if (result.code == 0 && auth?.token != null) {
+                            if (result.code == 0 && auth?.approvalStatus == "PENDING_APPROVAL" &&
+                                !auth.approvalRequestId.isNullOrBlank() && !auth.pendingToken.isNullOrBlank()
+                            ) {
+                                pendingApprovalAccount = account
+                                pendingApprovalState = Triple(auth, loginConnection, loginFenceEpoch)
+                                dialog = null
+                            } else if (result.code == 0 && auth?.token != null) {
                                 try {
                                     if (!loginAttempts.isCurrent(attempt)) throw CancellationException("登录操作已取消")
                                     val merged = sync.commitLogin(auth, loginConnection, loginFenceEpoch)
@@ -282,6 +286,27 @@ fun SettingsDetailScreen(
                 searchResult = weatherClient::searchCitiesResult,
             )
         }
+    }
+
+    pendingApprovalState?.let { (authResp, expectedConn, expectedFence) ->
+        PendingApprovalWaitingDialog(
+            api = api,
+            sync = sync,
+            connection = expectedConn.config,
+            authResponse = authResp,
+            expectedConnection = expectedConn,
+            expectedFenceEpoch = expectedFence,
+            onApproved = {
+                pendingApprovalState = null
+                accountLabel = pendingApprovalAccount
+                feedback("新设备审批已通过，登录成功")
+                scope.launch {
+                    sync.coordinator.refresh()
+                    loadDevices()
+                }
+            },
+            onCancel = { pendingApprovalState = null },
+        )
     }
 
     Scaffold(

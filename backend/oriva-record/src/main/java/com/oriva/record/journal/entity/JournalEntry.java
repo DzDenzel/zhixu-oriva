@@ -18,6 +18,8 @@ public class JournalEntry {
     private String tags;
     private String content;
     private Integer status;
+    private LocalDateTime deletedAt;
+    private LocalDateTime purgedAt;
     private Long version;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;

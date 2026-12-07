@@ -85,6 +85,7 @@ public class SyncPushRequest {
         @Size(max = 20000, message = "正文长度超出限制")
         private String content;
         private Integer status;
+        private String operation;
     }
 
     @Data
@@ -105,6 +106,7 @@ public class SyncPushRequest {
         private Boolean allDay; private String location; private Double locationLat; private Double locationLon; private String note;
         private Integer remindAdvanceMin; private String repeatRule;
         private Long linkedPlanId; private String tzId; private Integer status;
+        private String operation;
     }
 
     @Data
@@ -124,6 +126,7 @@ public class SyncPushRequest {
         private Integer remindAdvanceMin;
         private String remindMethods;
         private Integer status;
+        private String operation;
     }
 
     @Data

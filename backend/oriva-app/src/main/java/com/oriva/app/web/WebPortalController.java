@@ -73,6 +73,7 @@ public class WebPortalController {
             "/journal",
             "/rhythm",
             "/devices",
+            "/recycle-bin",
             "/plugins",
             "/extension",
             "/login"

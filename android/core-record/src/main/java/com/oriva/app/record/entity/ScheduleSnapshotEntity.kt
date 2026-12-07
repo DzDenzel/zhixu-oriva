@@ -1,10 +1,15 @@
 package com.oriva.app.record.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
-import androidx.room.PrimaryKey
+import androidx.room.Index
 
 /** 日程本地快照。与计划独立，不被执行引擎读取。 */
-@Entity(tableName = "schedule_snapshot", primaryKeys = ["scope", "id"])
+@Entity(
+    tableName = "schedule_snapshot",
+    primaryKeys = ["scope", "id"],
+    indices = [Index(value = ["scope", "deletedAt"])],
+)
 @kotlinx.serialization.Serializable
 data class ScheduleSnapshotEntity(
     val id: Long,
@@ -24,7 +29,8 @@ data class ScheduleSnapshotEntity(
     val tzId: String?,
     val status: Int,
     val version: Long,
-    @androidx.room.ColumnInfo(defaultValue = "''") val scope: String = "local\nlocal",
+    @ColumnInfo(defaultValue = "''") val scope: String = "local\nlocal",
     val locationLat: Double? = null,
     val locationLon: Double? = null,
+    val deletedAt: String? = null,
 )

@@ -17,16 +17,22 @@ import java.util.List;
 @Mapper
 public interface JournalMapper {
 
+    @Select("SELECT COUNT(1) FROM creation_tombstones WHERE user_id = #{userId} AND entity_type = 'JOURNAL' AND client_id = #{clientId} FOR SHARE")
+    int countCreationTombstone(@Param("userId") Long userId, @Param("clientId") String clientId);
+
     @Select("SELECT * FROM journal_entries WHERE id = #{id} AND user_id = #{userId}")
     JournalEntry findById(@Param("userId") Long userId, @Param("id") Long id);
+
+    @Select("SELECT * FROM journal_entries WHERE id = #{id} AND user_id = #{userId} AND status = 1 AND deleted_at IS NULL")
+    JournalEntry findActiveById(@Param("userId") Long userId, @Param("id") Long id);
 
     @Select("SELECT * FROM journal_entries WHERE id = #{id} AND user_id = #{userId} FOR UPDATE")
     JournalEntry findByIdForUpdate(@Param("userId") Long userId, @Param("id") Long id);
 
-    @Select("SELECT id, user_id, status, version FROM journal_entries WHERE id = #{id} AND user_id = #{userId} FOR UPDATE")
+    @Select("SELECT id, user_id, status, deleted_at, purged_at, version FROM journal_entries WHERE id = #{id} AND user_id = #{userId} FOR UPDATE")
     JournalEntry findStateForUpdate(@Param("userId") Long userId, @Param("id") Long id);
 
-    @Select("SELECT * FROM journal_entries WHERE user_id = #{userId} AND status = 1 "
+    @Select("SELECT * FROM journal_entries WHERE user_id = #{userId} AND status = 1 AND deleted_at IS NULL "
             + "AND (#{from} IS NULL OR entry_date >= #{from}) "
             + "AND (#{to} IS NULL OR entry_date <= #{to}) "
             + "AND (#{mood} IS NULL OR mood = #{mood}) "
@@ -36,7 +42,7 @@ public interface JournalMapper {
                                             @Param("to") LocalDate to,
                                             @Param("mood") String mood);
 
-    @Select("SELECT * FROM journal_entries WHERE user_id = #{userId} AND status = 1 ORDER BY entry_date DESC, id DESC")
+    @Select("SELECT * FROM journal_entries WHERE user_id = #{userId} AND status = 1 AND deleted_at IS NULL ORDER BY entry_date DESC, id DESC")
     List<JournalEntry> findAllActiveByUserId(@Param("userId") Long userId);
 
     @Insert("INSERT INTO journal_entries(user_id, client_id, entry_date, mood, tags, content, status, version) "
@@ -47,14 +53,14 @@ public interface JournalMapper {
 
     @Update("UPDATE journal_entries SET entry_date = #{entryDate}, mood = #{mood}, tags = #{tags}, content = #{content}, "
             + "version = version + 1 "
-            + "WHERE id = #{id} AND user_id = #{userId} AND status = 1 AND version = #{version}")
+            + "WHERE id = #{id} AND user_id = #{userId} AND status = 1 AND deleted_at IS NULL AND version = #{version}")
     int updateWithVersion(JournalEntry entry);
 
-    @Update("UPDATE journal_entries SET status = 0, version = version + 1 "
-            + "WHERE id = #{id} AND user_id = #{userId} AND status = 1")
+    @Update("UPDATE journal_entries SET status = 0, deleted_at = CURRENT_TIMESTAMP(3), version = version + 1 "
+            + "WHERE id = #{id} AND user_id = #{userId} AND status = 1 AND deleted_at IS NULL")
     int softDelete(@Param("id") Long id, @Param("userId") Long userId);
 
-    @Update("UPDATE journal_entries SET status = 0, version = version + 1 "
-            + "WHERE id = #{id} AND user_id = #{userId} AND status = 1 AND version = #{baseVersion}")
+    @Update("UPDATE journal_entries SET status = 0, deleted_at = CURRENT_TIMESTAMP(3), version = version + 1 "
+            + "WHERE id = #{id} AND user_id = #{userId} AND status = 1 AND deleted_at IS NULL AND version = #{baseVersion}")
     int softDeleteWithVersion(@Param("id") Long id, @Param("userId") Long userId, @Param("baseVersion") Long baseVersion);
 }

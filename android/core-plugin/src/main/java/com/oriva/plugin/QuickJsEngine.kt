@@ -19,7 +19,7 @@ internal object QuickJsEngine {
     fun execute(source: String, entryPoint: String, event: String, bridge: JsPluginBridge, limits: JsRuntimeLimits): String {
         require(source.toByteArray(Charsets.UTF_8).size <= 1024 * 1024) { "JS source exceeds 1 MiB" }
         require(entryPoint.matches(Regex("[A-Za-z_$][A-Za-z0-9_$]*"))) { "Invalid JS entry point" }
-        require(event.length <= JsPluginBridge.MAX_JSON_CHARS) { "JS event is too large" }
+        require(event.toByteArray(Charsets.UTF_8).size <= JsPluginBridge.MAX_JSON_CHARS) { "JS event is too large" }
         return evaluateNative(source.toByteArray(Charsets.UTF_8), entryPoint.toByteArray(Charsets.UTF_8),
             event.toByteArray(Charsets.UTF_8), bridge, limits.memoryBytes, limits.stackBytes, limits.timeoutMillis)
             .toString(Charsets.UTF_8)
