@@ -13,7 +13,7 @@
 
     <groupId>com.oriva</groupId>
     <artifactId>oriva-backend</artifactId>
-    <version>2.6.0</version>
+    <version>2.7.0</version>
     <packaging>pom</packaging>
     <name>oriva-backend</name>
     <description>知序 ORIVA Backend（Maven 多模块）</description>

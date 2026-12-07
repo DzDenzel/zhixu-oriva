@@ -163,7 +163,7 @@ cd android
 ```sh
 cd backend
 mvn clean verify
-java -jar oriva-app/target/oriva-app-2.6.0.jar
+java -jar oriva-app/target/oriva-app-2.7.0.jar
 ```
 
 默认监听 8080 端口。Flyway 会在空库上自动建表；已有数据库接入前请先备份并核对迁移历史，不要对存量库直接导入建表脚本。
@@ -207,10 +207,10 @@ npm run verify
 
 ```sh
 sha256sum -c SHA256SUMS
-apksigner verify --print-certs zhixu-oriva-2.6.0.apk
+apksigner verify --print-certs zhixu-oriva-2.7.0.apk
 ```
 
-Windows 可用 `Get-FileHash .\zhixu-oriva-2.6.0.apk -Algorithm SHA256`。将 `Signer #1 certificate SHA-256 digest` 与 Release 说明中公布的证书指纹比对，一致即为官方构建。
+Windows 可用 `Get-FileHash .\zhixu-oriva-2.7.0.apk -Algorithm SHA256`。将 `Signer #1 certificate SHA-256 digest` 与 Release 说明中公布的证书指纹比对，一致即为官方构建。
 
 ## 已知限制
 
@@ -231,6 +231,7 @@ Windows 可用 `Get-FileHash .\zhixu-oriva-2.6.0.apk -Algorithm SHA256`。将 `S
 | v2.2.0 | 新增：日常记录（小日记/心情标签/离线同步/Markdown 导出）、插件目录规范与多第三方来源安全隔离、通用容器构建与 ColorOS 监听加固 |
 | v2.5.0 | 新增：Web 个人数字站与开源插件 PR 收录校验、唯一主设备与 `oriva://connect` 随时扫码入网、设备活跃心跳保活与 ISO 时区契约、全端秒级分心可解释性与细节打磨（含下线内置 `force-blocker` 插件） |
 | v2.6.0 | 新增：跨端通用插件存储同步（`plugin_records`/`user_plugins`）、Web 沙箱与双向商店、官方「每日轻单」插件、全仓去 `PlanLock` 品牌收口、今日页每日记录内联随记、插件平滑更新过渡与双端 UX 精修 |
+| v2.7.0 | 安全与工程加固：实例公钥签名绑定与无损换域名迁移证明（Flyway `V12`）、账号/游客命名空间严格隔离与连接切换 `writerFence` 并发防重、LegacyBridge 签名校验与单次消费原子加固、`oriva-*.p12` 插件证书对齐、日记软删 ACK 回执修复、六大核心文件模块化拆仓、去除备用密码冗余锁与提醒/设备展示细节收口 |
 | 之后 | App 版本发布检查与推送、iOS |
 | v3.0 | AI 内核：在你自己的后端上理解你的习惯，生成可迁移的个人档案（暂缓） |
 

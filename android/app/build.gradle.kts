@@ -22,8 +22,8 @@ android {
         applicationId = resolvedAppId
         minSdk = 24
         targetSdk = 35
-        versionCode = 9
-        versionName = if (legacyBridge) "2.6.0-bridge" else "2.6.0"
+        versionCode = 10
+        versionName = if (legacyBridge) "2.7.0-bridge" else "2.7.0"
         buildConfigField("boolean", "IS_LEGACY_BRIDGE", "$legacyBridge")
         manifestPlaceholders["legacyBridgeEnabled"] = legacyBridge.toString()
         manifestPlaceholders["legacyBridgeAuthority"] = if (legacyBridge) {

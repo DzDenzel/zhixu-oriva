@@ -30,7 +30,7 @@ mybatis:
   type-aliases-package: com.oriva
 
 oriva:
-  version: ${ORIVA_VERSION:${PLANLOCK_VERSION:2.6.0}}
+  version: ${ORIVA_VERSION:${PLANLOCK_VERSION:2.7.0}}
   deployment:
     enabled: ${ORIVA_DEPLOYMENT_ENABLED:${PLANLOCK_DEPLOYMENT_ENABLED:false}}
     trusted-proxies: ${ORIVA_TRUSTED_PROXIES:${PLANLOCK_TRUSTED_PROXIES:}}

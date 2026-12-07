@@ -153,7 +153,7 @@ internal fun LegacyBridgeScreen() {
                 onClick = { refreshState() },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
             ) {
-                Text("请安装新版 zhixu-oriva-2.6.0.apk（点击刷新检测）")
+                Text("请安装新版 zhixu-oriva-2.7.0.apk（点击刷新检测）")
             }
         }
 

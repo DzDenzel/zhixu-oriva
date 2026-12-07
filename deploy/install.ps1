@@ -13,7 +13,7 @@ if (!(Test-Path -LiteralPath $script:EnvFile)) {
     }
     $configuration = @(
         'COMPOSE_PROJECT_NAME=oriva',
-        'ORIVA_IMAGE=ghcr.io/dzdenzel/zhixu-oriva-backend:2.6.0',
+        'ORIVA_IMAGE=ghcr.io/dzdenzel/zhixu-oriva-backend:2.7.0',
         'ORIVA_BIND_ADDRESS=0.0.0.0', 'ORIVA_PORT=8080', 'ORIVA_TIMEZONE=UTC', 'ORIVA_DB_NAME=oriva',
         "MYSQL_ROOT_PASSWORD=$(New-OrivaSecret)", "ORIVA_DB_PASSWORD=$(New-OrivaSecret)",
         "ORIVA_REDIS_PASSWORD=$(New-OrivaSecret)", "ORIVA_JWT_SECRET=$(New-OrivaSecret)",
