@@ -23,7 +23,6 @@ import com.oriva.design.SettingsDivider
 import com.oriva.design.SettingsGroup
 import com.oriva.design.SettingsHero
 import com.oriva.design.SettingsItem
-import com.oriva.design.SettingsSwitchItem
 import com.oriva.design.ThemeMode
 import com.oriva.design.ThemeStyle
 import com.oriva.design.ThemeStyleCards
@@ -41,8 +40,6 @@ internal fun SettingsDetailHero(
     canManageDevices: Boolean,
     loadingDevices: Boolean,
     deviceCount: Int,
-    hasPassword: Boolean?,
-    actionGateEnabled: Boolean,
 ) {
     val mark = settingsMark(domain)
     when (domain) {
@@ -64,14 +61,6 @@ internal fun SettingsDetailHero(
             accountUi.title,
             authState.session.signedIn && !authState.signedOut && !authState.expired && !authState.ownershipMismatch,
             if (canManageDevices && !loadingDevices) "${accountUi.description} · $deviceCount 台已关联设备" else accountUi.description,
-        )
-        SettingsDomain.SECURITY -> SettingsHero(
-            mark.glyph,
-            mark.hue,
-            domain.title,
-            when (hasPassword) { null -> "读取中"; true -> "已设置"; false -> "未设置" },
-            hasPassword == true,
-            if (actionGateEnabled) "执行期确认已开启" else "执行期确认未开启",
         )
         SettingsDomain.PLUGINS, SettingsDomain.CONNECTION -> SettingsHero(mark.glyph, mark.hue, domain.title)
     }
@@ -225,44 +214,6 @@ internal fun LazyListScope.accountSettingsItems(
                 onPrimary = { onSetPrimaryDevice(device) },
                 onUnbind = { onUnbindDevice(device) },
             )
-        }
-    }
-}
-
-internal fun LazyListScope.securitySettingsItems(
-    hasPassword: Boolean?,
-    actionGateEnabled: Boolean,
-    isSelfHosted: Boolean,
-    onToggleActionGate: (Boolean) -> Unit,
-    onOpenSetPassword: () -> Unit,
-    onOpenResetPassword: () -> Unit,
-) {
-    item {
-        SettingsGroup {
-            SettingsSwitchItem(
-                "执行期动作确认",
-                if (hasPassword == false) "需先设置备用密码；开启后，执行期间暂停、编辑或删除计划需要输入"
-                else "开启后，执行期间暂停、编辑或删除计划需要备用密码",
-                actionGateEnabled,
-                onCheckedChange = onToggleActionGate,
-            )
-        }
-    }
-    item {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            SettingsCaption("密码")
-            SettingsGroup {
-                val resetDetail = if (isSelfHosted) "通过密保问题重置" else "通过验证码或密保问题重置"
-                if (hasPassword == true) {
-                    SettingsItem("修改备用密码", "设置一个新的 4–16 位密码", onClick = onOpenSetPassword)
-                    SettingsDivider(inset = 14.dp)
-                    SettingsItem("忘记密码", resetDetail, onClick = onOpenResetPassword)
-                } else {
-                    SettingsItem("设置备用密码", "4–16 位，用于敏感操作确认", onClick = onOpenSetPassword)
-                    SettingsDivider(inset = 14.dp)
-                    SettingsItem("已在其他设备设置过", "${resetDetail}后在本机使用", onClick = onOpenResetPassword)
-                }
-            }
         }
     }
 }

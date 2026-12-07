@@ -75,48 +75,6 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
-@Composable
-internal fun CreateActionSheet(
-    onDismiss: () -> Unit,
-    onPlan: () -> Unit,
-    onSchedule: () -> Unit,
-    onJournal: (() -> Unit)? = null,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("新建") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                CreateChoice("行", "计划", "需要执行与进度追踪的时间块", com.oriva.design.InkTone.slab, onPlan)
-                CreateChoice("记", "日程", "事件、纪念日与提醒", com.oriva.design.InkTone.brass, onSchedule)
-                onJournal?.let { openJournal ->
-                    CreateChoice("随", "日常记录", "心情、标签与随手记", com.oriva.design.InkTone.jade, openJournal)
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = { TextButton(modifier = Modifier.heightIn(min = 48.dp), onClick = onDismiss) { Text("取消") } },
-    )
-}
-
-@Composable
-private fun CreateChoice(glyph: String, title: String, detail: String, seal: androidx.compose.ui.graphics.Color, onClick: () -> Unit) {
-    Surface(
-        Modifier.fillMaxWidth().heightIn(min = 72.dp).clickable(onClick = onClick),
-        shape = MaterialTheme.shapes.medium,
-        color = com.oriva.design.InkTone.raised,
-        border = androidx.compose.foundation.BorderStroke(1.dp, com.oriva.design.InkTone.hairline),
-    ) {
-        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            com.oriva.design.InkSeal(glyph, sealSize = 42.dp, color = seal)
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium)
-                Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-}
-
 /** 删除确认的说明：重复日程说明所有重复一起删除；有提醒的说明提醒一并取消。 */
 internal fun scheduleDeleteDetail(schedule: ScheduleSnapshotEntity): String = buildString {
     append(if (schedule.repeatRule.isNullOrBlank()) "这条日程会被删除" else "这是一条重复日程，每一次都会一起删除")

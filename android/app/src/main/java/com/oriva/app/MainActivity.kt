@@ -306,8 +306,7 @@ private fun AppContent(
     val sync = remember { AppSync.get(context) }
     val notificationStore by remember { lazy { RecordStore(context) } }
     val notificationGate by remember { lazy {
-        PlanActionGate(notificationStore, com.oriva.app.api.ApiClient.create(),
-            com.oriva.app.security.BackupPasswordStore(context.orivaPreferences), context.orivaPreferences, sync = sync)
+        PlanActionGate(notificationStore, sync = sync)
     } }
     val notificationScope = rememberCoroutineScope()
     var notificationAction by remember { mutableStateOf<PendingPlanAction?>(null) }
@@ -482,7 +481,6 @@ private fun AppContent(
         ) {
             composable(TopLevelDestination.TODAY.route) {
                 TodayScreen(
-                    onCreate = { navController.navigate("edit/-1") },
                     onOpenDetail = { navController.navigate("detail/$it") },
                     localHolder = todayHolder,
                     localKey = todayKey,
@@ -561,7 +559,11 @@ private fun AppContent(
                 SettingsDetailScreen(SettingsDomain.ACCOUNT, themeMode, onThemeModeChange, onBack = { navController.popBackStack() })
             }
             composable("settings/password") {
-                SettingsDetailScreen(SettingsDomain.SECURITY, themeMode, onThemeModeChange, onBack = { navController.popBackStack() })
+                SettingsScreen(
+                    themeMode = themeMode,
+                    onOpenDomain = { domain -> navController.navigate("settings/${domain.route}") },
+                    onOpenPermissions = { navController.navigate("settings/permissions") },
+                )
             }
             composable("settings/basic-tools") {
                 SettingsScreen(

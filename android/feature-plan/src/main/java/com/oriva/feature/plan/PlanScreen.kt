@@ -90,7 +90,6 @@ import com.oriva.app.record.DayTimeline
 import com.oriva.app.record.ScheduleReminderScheduler
 import com.oriva.app.record.entity.PlanSnapshotEntity
 import com.oriva.app.record.entity.ScheduleSnapshotEntity
-import com.oriva.app.security.BackupPasswordStore
 import com.oriva.app.sync.AppSync
 import androidx.compose.runtime.collectAsState
 import com.oriva.design.SectionHeading
@@ -132,7 +131,7 @@ fun PlanScreen(onCreate: (Boolean) -> Unit = {}, onOpenDetail: (Long) -> Unit = 
         if (canShowConfirmations) filterConfirmationsForScope(storedConfirmations, currentScope) else emptyList()
     }
     val bulkDeletion = storedBulkDeletion.takeIf { canShowConfirmations }
-    val actionGate = remember { PlanActionGate(store, api, BackupPasswordStore(context.orivaPreferences), context.orivaPreferences, sync = syncClient) }
+    val actionGate = remember { PlanActionGate(store, sync = syncClient) }
     val scope = rememberCoroutineScope()
     val clock = rememberPlanClock()
     val typeCatalog = remember(store, syncClient, scope) { PlanTypeCatalog(store, syncClient, scope) }

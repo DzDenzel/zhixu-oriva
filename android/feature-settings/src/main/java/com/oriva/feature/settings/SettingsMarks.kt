@@ -11,7 +11,6 @@ internal fun settingsMark(domain: SettingsDomain): SettingsMark = when (domain) 
     SettingsDomain.PLUGINS -> SettingsMark("插", InkHue.sleep)
     SettingsDomain.ACCOUNT -> SettingsMark("户", InkHue.sport)
     SettingsDomain.CONNECTION -> SettingsMark("连", InkHue.work)
-    SettingsDomain.SECURITY -> SettingsMark("钥", InkHue.seal)
 }
 
 internal val basicToolsMark = SettingsMark("具", InkHue.work)

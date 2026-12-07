@@ -30,12 +30,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.datastore.preferences.core.edit
 import com.oriva.app.api.ApiClient
 import com.oriva.app.api.ConnectionProbe
 import com.oriva.app.api.ConnectionStore
 import com.oriva.app.api.LoginAttemptGuard
-import com.oriva.app.api.OrivaPreferenceKeys
 import com.oriva.app.api.SystemLocationProvider
 import com.oriva.app.api.TokenStore
 import com.oriva.app.api.WeatherClient
@@ -43,13 +41,10 @@ import com.oriva.app.api.WeatherLocation
 import com.oriva.app.api.WeatherStore
 import com.oriva.app.api.classifyAuthError
 import com.oriva.app.api.currentAndroidDeviceName
-import com.oriva.app.api.dto.BackupPasswordResetRequest
-import com.oriva.app.api.dto.BackupPasswordSetRequest
 import com.oriva.app.api.dto.DeviceDto
 import com.oriva.app.api.dto.LoginRequest
 import com.oriva.app.api.dto.SendCodeRequest
 import com.oriva.app.api.orivaPreferences
-import com.oriva.app.security.BackupPasswordStore
 import com.oriva.app.security.Capability
 import com.oriva.app.sync.AppSync
 import com.oriva.core.api.BuildConfig
@@ -59,7 +54,6 @@ import com.oriva.design.PersistentStatus
 import com.oriva.design.ThemeMode
 import com.oriva.design.orivaAtmosphere
 import com.oriva.design.rememberCapabilityPermissionGate
-import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -67,7 +61,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class SettingsDetailDialog { LOGIN, SET_PASSWORD, RESET_PASSWORD, WEATHER_CITY }
+private enum class SettingsDetailDialog { LOGIN, WEATHER_CITY }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,7 +77,6 @@ fun SettingsDetailScreen(
     val sync = remember { AppSync.get(context) }
     val syncState by sync.coordinator.state.collectAsState()
     val connection by ConnectionStore.state.collectAsState()
-    val passwordStore = remember { BackupPasswordStore(context.orivaPreferences) }
     val weatherStore = remember { WeatherStore(context.orivaPreferences) }
     val weatherClient = remember { WeatherClient() }
     val scope = rememberCoroutineScope()
@@ -97,14 +90,12 @@ fun SettingsDetailScreen(
     var healthSelfHosted by remember { mutableStateOf<Boolean?>(null) }
     var dialog by remember { mutableStateOf<SettingsDetailDialog?>(null) }
     var dialogError by remember { mutableStateOf<String?>(null) }
-    var passwordSubmitting by remember { mutableStateOf(false) }
     val loginAttempts = remember { LoginAttemptGuard() }
     val loginSubmitting by loginAttempts.submitting.collectAsState()
     var loginJob by remember { mutableStateOf<Job?>(null) }
-    LaunchedEffect(dialog) { dialogError = null; passwordSubmitting = false }
+    LaunchedEffect(dialog) { dialogError = null }
     val snackbar = remember { SnackbarHostState() }
     var deviceReadError by remember { mutableStateOf<String?>(null) }
-    var preferencesReadError by remember { mutableStateOf<String?>(null) }
     fun feedback(text: String) { scope.launch { snackbar.showSnackbar(text) } }
     val authState by TokenStore.state.collectAsState()
     val effectiveInstanceLabel = serverInstanceLabel ?: connection.config?.instanceLabel
@@ -120,7 +111,7 @@ fun SettingsDetailScreen(
     }
     LaunchedEffect(connection.config) {
         val cfg = connection.config
-        if (cfg != null && (domain == SettingsDomain.ACCOUNT || domain == SettingsDomain.SECURITY)) {
+        if (cfg != null && domain == SettingsDomain.ACCOUNT) {
             val health = withContext(Dispatchers.IO) { ConnectionProbe.probeHealth(cfg) }
             ConnectionStore.publishReachability(cfg.apiBaseUrl, health.reachable)
             if (health.reachable) {
@@ -129,7 +120,6 @@ fun SettingsDetailScreen(
             }
         }
     }
-    var actionGateEnabled by remember { mutableStateOf(false) }
     var weatherLocation by remember { mutableStateOf<WeatherLocation?>(null) }
     var cachedWeatherLocation by remember { mutableStateOf<WeatherLocation?>(null) }
     var parkedCity by remember { mutableStateOf(ParkedCity.get(context)) }
@@ -139,8 +129,6 @@ fun SettingsDetailScreen(
     LaunchedEffect(domain, weatherLocation) {
         if (domain == SettingsDomain.APPEARANCE && weatherLocation == null) runCatching { SystemLocationProvider.get(context).resolve() }
     }
-    var hasPassword by remember { mutableStateOf<Boolean?>(null) }
-    var securityQuestion by remember { mutableStateOf<String?>(null) }
     // 设备只在「已登录且未退出」时可管理；退出后不展示上一个账号残留的设备快照（v4.1）。
     val canManageDevices = settingsDevicesManageable(authState)
 
@@ -185,21 +173,10 @@ fun SettingsDetailScreen(
         loadDevices(liveRefresh = false)
         weatherLocation = weatherStore.location()
         cachedWeatherLocation = runCatching { weatherStore.cachedSnapshot()?.location }.getOrNull()
-        hasPassword = runCatching { passwordStore.hasPassword() }.getOrDefault(false)
-        securityQuestion = runCatching { passwordStore.securityQuestion() }.getOrNull()
     }
     LaunchedEffect(domain, canManageDevices, connection.config) {
         if (domain == SettingsDomain.ACCOUNT && canManageDevices) {
             loadDevices(liveRefresh = true)
-        }
-    }
-    LaunchedEffect(context) {
-        try {
-            context.orivaPreferences.data.collect { preferences ->
-                actionGateEnabled = preferences[OrivaPreferenceKeys.actionGateEnabled] ?: false
-            }
-        } catch (_: IOException) {
-            preferencesReadError = "安全保护设置读取失败，请重新打开设置页"
         }
     }
 
@@ -289,68 +266,6 @@ fun SettingsDetailScreen(
                     }
                 }
             )
-            SettingsDetailDialog.SET_PASSWORD -> SetPasswordDialog(
-                submitting = passwordSubmitting,
-                error = dialogError,
-                onDismiss = { if (!passwordSubmitting) dialog = null },
-                onSubmit = { password, question, answer ->
-                    if (passwordSubmitting) return@SetPasswordDialog
-                    passwordSubmitting = true
-                    dialogError = null
-                    scope.launch {
-                        try {
-                            val response = runCatching { api.setBackupPassword(BackupPasswordSetRequest(password, question, answer)) }.getOrNull()
-                            if (response?.code == 0) {
-                                passwordStore.set(password)
-                                passwordStore.saveSecurityQuestion(question)
-                                securityQuestion = question?.trim()?.takeIf { it.isNotEmpty() }
-                                hasPassword = true
-                                feedback("备用密码已设置")
-                                dialog = null
-                            } else {
-                                dialogError = response?.message?.takeIf { it.isNotBlank() } ?: "设置失败，请检查输入或网络"
-                            }
-                        } finally {
-                            passwordSubmitting = false
-                        }
-                    }
-                }
-            )
-            SettingsDetailDialog.RESET_PASSWORD -> ResetPasswordDialog(
-                submitting = passwordSubmitting,
-                isSelfHosted = isSelfHosted,
-                securityQuestion = securityQuestion,
-                error = dialogError,
-                onDismiss = { if (!passwordSubmitting) dialog = null },
-                onSubmit = { account, credential, useCode, password ->
-                    if (passwordSubmitting) return@ResetPasswordDialog
-                    passwordSubmitting = true
-                    dialogError = null
-                    scope.launch {
-                        try {
-                            val effectiveUseCode = useCode && !isSelfHosted
-                            val request = BackupPasswordResetRequest(
-                                account,
-                                code = credential.takeIf { effectiveUseCode },
-                                securityAnswer = credential.takeUnless { effectiveUseCode },
-                                newBackupPassword = password,
-                            )
-                            val response = runCatching { api.resetBackupPassword(request) }.getOrNull()
-                            if (response?.code == 0) {
-                                passwordStore.set(password)
-                                hasPassword = true
-                                feedback("备用密码已重置")
-                                dialog = null
-                            } else {
-                                dialogError = response?.message?.takeIf { it.isNotBlank() }
-                                    ?: if (isSelfHosted) "重置失败，请检查账号、密保答案或网络" else "重置失败，请检查验证码或密保答案"
-                            }
-                        } finally {
-                            passwordSubmitting = false
-                        }
-                    }
-                }
-            )
             SettingsDetailDialog.WEATHER_CITY -> WeatherCitySearchPage(
                 search = weatherClient::searchCities,
                 onDismiss = { dialog = null },
@@ -402,8 +317,6 @@ fun SettingsDetailScreen(
                     canManageDevices = canManageDevices,
                     loadingDevices = loadingDevices,
                     deviceCount = devices.size,
-                    hasPassword = hasPassword,
-                    actionGateEnabled = actionGateEnabled,
                 )
             }
             when (domain) {
@@ -491,29 +404,11 @@ fun SettingsDetailScreen(
                         }
                     },
                 )
-                SettingsDomain.SECURITY -> securitySettingsItems(
-                    hasPassword = hasPassword,
-                    actionGateEnabled = actionGateEnabled,
-                    isSelfHosted = isSelfHosted,
-                    onToggleActionGate = { enabled ->
-                        scope.launch {
-                            runCatching { context.orivaPreferences.edit { it[OrivaPreferenceKeys.actionGateEnabled] = enabled } }
-                                .onFailure { feedback("动作确认设置保存失败，请重试") }
-                        }
-                    },
-                    onOpenSetPassword = { dialog = SettingsDetailDialog.SET_PASSWORD },
-                    onOpenResetPassword = { dialog = SettingsDetailDialog.RESET_PASSWORD },
-                )
                 SettingsDomain.PLUGINS, SettingsDomain.CONNECTION -> Unit
             }
             if (domain == SettingsDomain.ACCOUNT) {
                 deviceReadError?.let {
                     item { PersistentStatus("设备读取异常 · 详情", it) }
-                }
-            }
-            if (domain == SettingsDomain.SECURITY) {
-                preferencesReadError?.let {
-                    item { PersistentStatus("设置读取异常 · 详情", it) }
                 }
             }
         }

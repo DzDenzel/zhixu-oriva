@@ -4,8 +4,6 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.test.platform.app.InstrumentationRegistry
 import com.oriva.app.api.TokenStore
-import com.oriva.app.api.OrivaPreferenceKeys
-import com.oriva.app.security.BackupPasswordStore
 import com.oriva.app.api.orivaPreferences
 import com.oriva.app.record.OrivaDatabase
 import com.oriva.app.record.RecordStore
@@ -37,12 +35,10 @@ class ExecutionHistoryUiFixture {
         assertEquals(1,store.executionHistory().count { it.status==1 })
         assertTrue(store.unlockHistory().isEmpty())
     }
-    @Test fun addPasswordGatedEntirePlanScenario() = runBlocking {
+    @Test fun addEntirePlanScenario() = runBlocking {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         check(context.packageName=="com.oriva.qapack3a")
         TokenStore.restore(context.orivaPreferences)
-        BackupPasswordStore(context.orivaPreferences).set("1234")
-        context.orivaPreferences.edit { it[OrivaPreferenceKeys.actionGateEnabled]=true }
         val now=System.currentTimeMillis()
         fun clock(at: Long)=SimpleDateFormat("HH:mm:00",Locale.ROOT).format(Date(at))
         RecordStore(context).saveLocalPlan(PlanSnapshotEntity(-5703,0,"QA-整个计划","study",clock(now-60_000),clock(now+60*60_000),null,null,null,15,null,1,0))

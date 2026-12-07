@@ -37,44 +37,27 @@ class PlanEndChoiceTest {
         assertTrue(needsEndChoice(overnight, ProtectedPlanAction.PAUSE, 60, OccurrenceDate.from(clock(17, 1))))
     }
 
-    @Test fun `choice stage performs neither password lookup nor writes and cancellation stays empty`() = runBlocking {
+    @Test fun `choice stage performs no writes and cancellation stays empty`() = runBlocking {
         var prompts = 0
-        var checks = 0
         var writes = 0
         dispatchPlanAction(
-            PendingPlanAction(plan, ProtectedPlanAction.PAUSE, false, onCompleted = { fail("Not completed") }),
+            PendingPlanAction(plan, ProtectedPlanAction.PAUSE, onCompleted = { fail("Not completed") }),
             choosingEnd = true,
-            requirement = { checks++; PlanActionRequirement.PASSWORD },
             perform = { writes++; PlanActionResult.Completed() },
             onPrompt = { prompts++; assertTrue(it.choosingEnd) },
         )
-        // Dismissing the returned prompt has no continuation to execute.
         assertEquals(1, prompts)
-        assertEquals(0, checks)
         assertEquals(0, writes)
     }
 
-    @Test fun `selected choice prompts for password before writing and survives prompt`() = runBlocking {
-        var writes = 0
-        dispatchPlanAction(
-            PendingPlanAction(plan, ProtectedPlanAction.PAUSE, false, onCompleted = {}, endChoice = EndPlanChoice.TODAY),
-            choosingEnd = false,
-            requirement = { PlanActionRequirement.PASSWORD },
-            perform = { writes++; PlanActionResult.Completed() },
-            onPrompt = { assertFalse(it.choosingEnd); assertEquals(EndPlanChoice.TODAY, it.endChoice) },
-        )
-        assertEquals(0, writes)
-    }
-
-    @Test fun `selected choice with default free gate runs once without password prompt`() = runBlocking {
+    @Test fun `selected choice runs once without extra prompt`() = runBlocking {
         var writes = 0
         var completions = 0
         dispatchPlanAction(
-            PendingPlanAction(plan, ProtectedPlanAction.PAUSE, false, onCompleted = { completions++ }, endChoice = EndPlanChoice.ENTIRE_PLAN),
+            PendingPlanAction(plan, ProtectedPlanAction.PAUSE, onCompleted = { completions++ }, endChoice = EndPlanChoice.ENTIRE_PLAN),
             choosingEnd = false,
-            requirement = { PlanActionRequirement.FREE },
             perform = { writes++; PlanActionResult.Completed() },
-            onPrompt = { fail("No password prompt") },
+            onPrompt = { fail("Unexpected prompt") },
         )
         assertEquals(1, writes)
         assertEquals(1, completions)

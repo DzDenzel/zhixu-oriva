@@ -75,7 +75,6 @@ import com.oriva.app.engine.executionHaptic
 import com.oriva.app.record.RecordStore
 import com.oriva.app.record.entity.PlanSnapshotEntity
 import com.oriva.app.record.entity.StrategySnapshotEntity
-import com.oriva.app.security.BackupPasswordStore
 import com.oriva.design.ExecutionStatusCard
 import com.oriva.design.PlanCard
 import com.oriva.design.OrivaColors
@@ -93,12 +92,11 @@ fun PlanDetailScreen(planId: Long, onEdit: () -> Unit = {}, onBack: () -> Unit =
     val context = LocalContext.current
     val reminderAccess = com.oriva.design.rememberCapabilityPermissionGate()
     val reminderCapabilities by reminderAccess.access.state.collectAsState()
-    val api = remember { ApiClient.create() }
     val store = remember { RecordStore(context) }
     val clock = rememberPlanClock()
     val authState by com.oriva.app.api.TokenStore.state.collectAsState()
     val localRevision by store.localRevision.collectAsState()
-    val actionGate = remember { PlanActionGate(store, api, BackupPasswordStore(context.orivaPreferences), context.orivaPreferences, sync = com.oriva.app.sync.AppSync.get(context)) }
+    val actionGate = remember { PlanActionGate(store, sync = com.oriva.app.sync.AppSync.get(context)) }
     val scope = rememberCoroutineScope()
     var plan by remember { mutableStateOf<PlanSnapshotEntity?>(null) }
     var strategy by remember { mutableStateOf<StrategySnapshotEntity?>(null) }

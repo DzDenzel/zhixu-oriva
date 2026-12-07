@@ -44,7 +44,6 @@ class AuthResponseTest {
         assertEquals(AuthValidity.VALID, TokenStore.state.value.validity)
         response("auth/login", 401, "{\"code\":1001}", isPost = true)
         response("auth/device", 401, "{\"code\":1001}", isPost = true)
-        response("me/backup-password/reset", 401, "{\"code\":1001}", isPost = true)
         response("records/today", 401, "", "old-token")
         response("records/today", 503, "unavailable")
         assertEquals(AuthValidity.VALID, TokenStore.state.value.validity)

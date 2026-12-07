@@ -400,12 +400,8 @@ class DurableOutboxInstrumentedTest {
         val captured=plan(41); store.saveLocalPlan(captured)
         store.updateLocalPlan(captured.copy(name="new-local-name",color="new-color"))
         val sent=store.pending().single(); store.acknowledgePlan(sent,41,1)
-        val data=object : androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences> {
-            override val data=kotlinx.coroutines.flow.flowOf(androidx.datastore.preferences.core.emptyPreferences())
-            override suspend fun updateData(transform: suspend (androidx.datastore.preferences.core.Preferences) -> androidx.datastore.preferences.core.Preferences)=transform(androidx.datastore.preferences.core.emptyPreferences())
-        }
-        val gate=com.oriva.feature.plan.PlanActionGate(store,Remote(),com.oriva.app.security.BackupPasswordStore(data),nowMillis={0L})
-        assertTrue(gate.perform(captured,com.oriva.feature.plan.ProtectedPlanAction.PAUSE,null) is com.oriva.feature.plan.PlanActionResult.Completed)
+        val gate=com.oriva.feature.plan.PlanActionGate(store,nowMillis={0L})
+        assertTrue(gate.perform(captured,com.oriva.feature.plan.ProtectedPlanAction.PAUSE) is com.oriva.feature.plan.PlanActionResult.Completed)
         assertEquals("new-local-name",store.plan(41)!!.name); assertEquals("new-color",store.plan(41)!!.color); assertEquals(0,store.plan(41)!!.status)
         assertEquals(1L,Json.decodeFromString<SyncPlanItem>(store.pending().single().payload!!).baseVersion)
     } }

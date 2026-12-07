@@ -102,21 +102,6 @@ data class DeviceDto(
 )
 
 @Serializable
-data class BackupPasswordSetRequest(
-    val backupPassword: String,
-    val securityQuestion: String? = null,
-    val securityAnswer: String? = null
-)
-
-@Serializable
-data class BackupPasswordResetRequest(
-    val account: String,
-    val code: String? = null,
-    val securityAnswer: String? = null,
-    val newBackupPassword: String
-)
-
-@Serializable
 data class RepeatRule(
     val type: String? = null,
     val weekdays: List<Int>? = null,

@@ -1,7 +1,7 @@
 package com.oriva.feature.plan
 
-import com.oriva.app.record.entity.PlanSnapshotEntity
 import com.oriva.app.record.OccurrenceDate
+import com.oriva.app.record.entity.PlanSnapshotEntity
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -11,27 +11,10 @@ class PlanActionGateTest {
     private fun date(iso: Int) = OccurrenceDate(2026, 10, 4 + iso, iso)
 
     @Test
-    fun `active pause delete and edit require password`() {
-        assertTrue(PlanActionGate.requiresPassword(active, ProtectedPlanAction.PAUSE, 600, date(1), true))
-        assertTrue(PlanActionGate.requiresPassword(active, ProtectedPlanAction.DELETE, 600, date(1), true))
-        assertTrue(PlanActionGate.requiresPassword(active, ProtectedPlanAction.EDIT, 600, date(1), true))
-    }
-
-    @Test
-    fun `resume and actions outside window are free`() {
-        assertFalse(PlanActionGate.requiresPassword(active.copy(status = 0), ProtectedPlanAction.PAUSE, 600, date(1), true))
-        assertFalse(PlanActionGate.requiresPassword(active, ProtectedPlanAction.DELETE, 720, date(1), true))
-        assertFalse(PlanActionGate.requiresPassword(active, ProtectedPlanAction.EDIT, 720, date(1), true))
-    }
-
-    @Test
-    fun `non occurrence day does not trigger protected action`() {
-        val mondayOnly = active.copy(repeatRule = "{\"type\":\"weekly\",\"weekdays\":[1]}")
-        assertFalse(PlanActionGate.requiresPassword(mondayOnly, ProtectedPlanAction.PAUSE, 600, date(2), true))
-        assertTrue(PlanActionGate.requiresPassword(mondayOnly, ProtectedPlanAction.PAUSE, 600, date(1), true))
-    }
-
-    @Test fun `password gate is optional and off by default`() {
-        assertFalse(PlanActionGate.requiresPassword(active, ProtectedPlanAction.DELETE, 600, date(1), false))
+    fun `active pause prompts end choice while delete and edit do not`() {
+        assertTrue(needsEndChoice(active, ProtectedPlanAction.PAUSE, 600, date(1)))
+        assertFalse(needsEndChoice(active, ProtectedPlanAction.DELETE, 600, date(1)))
+        assertFalse(needsEndChoice(active, ProtectedPlanAction.EDIT, 600, date(1)))
+        assertFalse(needsEndChoice(active.copy(status = 0), ProtectedPlanAction.PAUSE, 600, date(1)))
     }
 }

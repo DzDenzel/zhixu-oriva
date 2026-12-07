@@ -129,7 +129,6 @@ private val PUBLIC_AUTH_ROUTES = setOf(
     "auth/login",
     "auth/register",
     "auth/code/send",
-    "me/backup-password/reset",
 )
 
 private val PROVISIONAL_GET_ROUTES = setOf(

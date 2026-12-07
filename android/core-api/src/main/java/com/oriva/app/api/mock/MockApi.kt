@@ -5,8 +5,6 @@ import com.oriva.app.api.JournalRules
 import com.oriva.app.api.OrivaApi
 import com.oriva.app.api.dto.ApiResponse
 import com.oriva.app.api.dto.AuthResponse
-import com.oriva.app.api.dto.BackupPasswordResetRequest
-import com.oriva.app.api.dto.BackupPasswordSetRequest
 import com.oriva.app.api.dto.DeviceDto
 import com.oriva.app.api.dto.DeviceRegisterRequest
 import com.oriva.app.api.dto.ExecutionRecordRequest
@@ -96,10 +94,6 @@ class MockApi : OrivaApi {
     override suspend fun setPrimaryDevice(id: Long): ApiResponse<Unit> = ApiResponse(0, "ok", Unit)
 
     override suspend fun unbindDevice(id: Long): ApiResponse<Unit> = ApiResponse(0, "ok", Unit)
-
-    override suspend fun setBackupPassword(req: BackupPasswordSetRequest): ApiResponse<Unit> = ApiResponse(0, "ok", Unit)
-
-    override suspend fun resetBackupPassword(req: BackupPasswordResetRequest): ApiResponse<Unit> = ApiResponse(0, "ok", Unit)
 
     override suspend fun plans(): ApiResponse<List<PlanDto>> = ApiResponse(0, "ok", emptyList())
 

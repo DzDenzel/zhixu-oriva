@@ -34,7 +34,6 @@ import com.oriva.app.record.PlanOccurrence
 import com.oriva.app.record.RecordStore
 import com.oriva.app.record.ScheduleReminderScheduler
 import com.oriva.app.record.entity.PlanSnapshotEntity
-import com.oriva.app.security.BackupPasswordStore
 import com.oriva.app.sync.AppSync
 import com.oriva.design.PageAtmosphere
 import com.oriva.design.Ink
@@ -92,8 +91,7 @@ fun AssistantScreen(
     val sync = remember { AppSync.get(context) }
     val reminders = remember { ScheduleReminderScheduler(context) }
     val gate = remember {
-        PlanActionGate(store, ApiClient.create(), BackupPasswordStore(context.orivaPreferences),
-            context.orivaPreferences, sync = sync)
+        PlanActionGate(store, sync = sync)
     }
     val scope = rememberCoroutineScope()
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()

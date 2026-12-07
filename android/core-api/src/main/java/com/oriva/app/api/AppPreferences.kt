@@ -25,7 +25,6 @@ import java.util.concurrent.atomic.AtomicLong
 object OrivaPreferenceKeys {
     val basicToolsEnabled = booleanPreferencesKey("basic_tools_enabled")
     val pluginsEnabled = booleanPreferencesKey("plugins_enabled")
-    val actionGateEnabled = booleanPreferencesKey("action_gate_enabled")
     val cachedContinuousDays = intPreferencesKey("cached_continuous_days")
     val cachedTodayUnlocks = intPreferencesKey("cached_today_unlocks")
     val dndPreviousFilter = intPreferencesKey("dnd_previous_filter")

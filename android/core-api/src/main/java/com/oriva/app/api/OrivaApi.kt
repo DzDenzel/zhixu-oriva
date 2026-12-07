@@ -2,8 +2,6 @@ package com.oriva.app.api
 
 import com.oriva.app.api.dto.ApiResponse
 import com.oriva.app.api.dto.AuthResponse
-import com.oriva.app.api.dto.BackupPasswordResetRequest
-import com.oriva.app.api.dto.BackupPasswordSetRequest
 import com.oriva.app.api.dto.DeviceDto
 import com.oriva.app.api.dto.DeviceRegisterRequest
 import com.oriva.app.api.dto.ExecutionRecordRequest
@@ -72,12 +70,6 @@ interface OrivaApi {
 
     @DELETE("devices/{id}")
     suspend fun unbindDevice(@Path("id") id: Long): ApiResponse<Unit>
-
-    @PUT("me/backup-password")
-    suspend fun setBackupPassword(@Body req: BackupPasswordSetRequest): ApiResponse<Unit>
-
-    @POST("me/backup-password/reset")
-    suspend fun resetBackupPassword(@Body req: BackupPasswordResetRequest): ApiResponse<Unit>
 
     @GET("plans")
     suspend fun plans(): ApiResponse<List<PlanDto>>

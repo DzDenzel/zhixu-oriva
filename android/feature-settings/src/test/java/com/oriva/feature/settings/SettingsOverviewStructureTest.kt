@@ -29,13 +29,13 @@ class SettingsOverviewStructureTest {
             sections[1].items.map { it.title },
         )
         assertEquals(
-            listOf("安全保护与备用密码", "权限与系统能力"),
+            listOf("权限与系统能力"),
             sections[2].items.map { it.title },
         )
 
         val items = sections.flatMap { it.items }
         assertEquals(SettingsOverviewItem.entries.toList(), items)
-        assertEquals(7, items.distinct().size)
+        assertEquals(6, items.distinct().size)
         assertTrue(sections.all { it.items.isNotEmpty() })
     }
 
@@ -50,7 +50,7 @@ class SettingsOverviewStructureTest {
         assertEquals(SettingsDomain.entries.toList(), domainItems.map { it.domain })
         assertTrue(domainItems.none { it.isInlineSwitch })
         assertEquals(
-            listOf("appearance", "plugins", "account", "connection", "security"),
+            listOf("appearance", "plugins", "account", "connection"),
             SettingsDomain.entries.map { it.route },
         )
     }
@@ -61,15 +61,12 @@ class SettingsOverviewStructureTest {
             readPreferences = { throw IOException("persistent datastore read error") },
             readPluginSummary = { "总开关开启 · 安全模式开启 · 1 个已安装" },
             readWeather = { throw IOException("weather datastore read error") },
-            readHasPassword = { throw IOException("password datastore read error") },
             readPermissions = { basePermissionSummary(emptyMap()) },
             readDeviceCount = { -1 },
         )
         assertEquals("设置读取失败，请点击重试", failed.preferencesReadError)
         assertTrue(failed.summary.basicToolsEnabled)
         assertEquals("天气未设置", failed.summary.weather)
-        assertEquals("未设置", failed.summary.password)
-        assertFalse(failed.summary.actionGate)
         assertEquals("总开关开启 · 安全模式开启 · 1 个已安装", failed.summary.pluginSummary)
 
         val recovered = loadSettingsOverviewSummary(
@@ -77,20 +74,16 @@ class SettingsOverviewStructureTest {
             readPreferences = {
                 preferencesOf(
                     OrivaPreferenceKeys.basicToolsEnabled to false,
-                    OrivaPreferenceKeys.actionGateEnabled to true,
                 )
             },
             readPluginSummary = { "总开关开启 · 安全模式开启 · 1 个已安装" },
             readWeather = { "北京" },
-            readHasPassword = { true },
             readPermissions = { basePermissionSummary(emptyMap()) },
             readDeviceCount = { 2 },
         )
         assertNull(recovered.preferencesReadError)
         assertFalse(recovered.summary.basicToolsEnabled)
         assertEquals("北京", recovered.summary.weather)
-        assertEquals("已设置", recovered.summary.password)
-        assertTrue(recovered.summary.actionGate)
         assertEquals(2, recovered.summary.deviceCount)
     }
 
@@ -101,7 +94,6 @@ class SettingsOverviewStructureTest {
                 readPreferences = { throw CancellationException("cancelled") },
                 readPluginSummary = { "ok" },
                 readWeather = { "ok" },
-                readHasPassword = { false },
                 readPermissions = { basePermissionSummary(emptyMap()) },
                 readDeviceCount = { -1 },
             )

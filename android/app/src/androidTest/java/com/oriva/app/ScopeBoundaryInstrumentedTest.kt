@@ -1,23 +1,16 @@
 package com.oriva.app
 
-import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.emptyPreferences
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
-import com.oriva.app.api.mock.MockApi
 import com.oriva.app.record.OrivaDatabase
 import com.oriva.app.record.RecordStore
 import com.oriva.app.record.entity.PlanSnapshotEntity
-import com.oriva.app.security.BackupPasswordStore
 import com.oriva.app.sync.AppSync
 import com.oriva.feature.plan.PlanActionGate
 import com.oriva.feature.plan.PlanActionResult
 import com.oriva.feature.plan.ProtectedPlanAction
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -74,10 +67,6 @@ class ScopeBoundaryInstrumentedTest {
         val db = Room.inMemoryDatabaseBuilder(context, OrivaDatabase::class.java).build()
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
-        val preferences = object : DataStore<Preferences> {
-            override val data: Flow<Preferences> = flow { entered.complete(Unit); release.await(); emit(emptyPreferences()) }
-            override suspend fun updateData(transform: suspend (Preferences) -> Preferences) = transform(emptyPreferences())
-        }
         try {
             var scope = "instance-a\n1"
             val store = RecordStore(db, { scope })
@@ -86,8 +75,8 @@ class ScopeBoundaryInstrumentedTest {
             scope = "instance-b\n1"
             store.saveLocalPlan(accountA.copy(name = "B"))
             scope = accountA.scope
-            val gate = PlanActionGate(store, MockApi(), BackupPasswordStore(preferences), preferences)
-            val operation = async { gate.perform(accountA, ProtectedPlanAction.DELETE, null) }
+            val gate = PlanActionGate(store, preflight = { entered.complete(Unit); release.await() })
+            val operation = async { gate.perform(accountA, ProtectedPlanAction.DELETE) }
             entered.await()
             scope = "instance-b\n1"
             release.complete(Unit)

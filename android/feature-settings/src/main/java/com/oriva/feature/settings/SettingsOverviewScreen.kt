@@ -45,7 +45,6 @@ import com.oriva.app.api.TokenStore
 import com.oriva.app.api.WeatherLocation
 import com.oriva.app.api.WeatherStore
 import com.oriva.app.api.orivaPreferences
-import com.oriva.app.security.BackupPasswordStore
 import com.oriva.app.security.PermissionChecker
 import com.oriva.app.security.BasePermissionSummary
 import com.oriva.app.security.basePermissionSummary
@@ -65,7 +64,6 @@ enum class SettingsDomain(val route: String, val title: String) {
     PLUGINS("plugins", "插件与工坊"),
     ACCOUNT("account", "账号与设备"),
     CONNECTION("connection", "后端连接"),
-    SECURITY("security", "安全保护与备用密码"),
 }
 
 internal enum class SettingsOverviewItem(
@@ -78,7 +76,6 @@ internal enum class SettingsOverviewItem(
     PLUGINS(SettingsDomain.PLUGINS, SettingsDomain.PLUGINS.title),
     ACCOUNT(SettingsDomain.ACCOUNT, SettingsDomain.ACCOUNT.title),
     CONNECTION(SettingsDomain.CONNECTION, SettingsDomain.CONNECTION.title),
-    SECURITY(SettingsDomain.SECURITY, SettingsDomain.SECURITY.title),
     PERMISSIONS(null, "权限与系统能力"),
 }
 
@@ -99,7 +96,7 @@ internal object SettingsOverviewStructure {
         ),
         SettingsOverviewSection(
             "安全与系统",
-            listOf(SettingsOverviewItem.SECURITY, SettingsOverviewItem.PERMISSIONS),
+            listOf(SettingsOverviewItem.PERMISSIONS),
         ),
     )
 }
@@ -108,8 +105,6 @@ internal data class SettingsSummary(
     val basicToolsEnabled: Boolean = true,
     val pluginSummary: String = "暂未安装扩展",
     val weather: String = "天气未设置",
-    val password: String = "未设置",
-    val actionGate: Boolean = false,
     val deviceCount: Int? = null,
     val accountLabel: String? = null,
     val instanceLabel: String? = null,
@@ -137,7 +132,6 @@ internal suspend fun loadSettingsOverviewSummary(
     readPreferences: suspend () -> Preferences,
     readPluginSummary: suspend () -> String,
     readWeather: suspend () -> String,
-    readHasPassword: suspend () -> Boolean,
     readPermissions: suspend () -> BasePermissionSummary,
     readDeviceCount: suspend () -> Int?,
 ): SettingsSummaryLoadResult {
@@ -157,7 +151,6 @@ internal suspend fun loadSettingsOverviewSummary(
     val preferences = safeRead<Preferences?>(null) { readPreferences() }
     val pluginSummary = safeRead(fallback.pluginSummary) { readPluginSummary() }
     val weather = safeRead(fallback.weather) { readWeather() }
-    val hasPassword = safeRead<Boolean?>(null) { readHasPassword() }
     val permissions = safeRead(fallback.permissions) { readPermissions() }
     val devices = try {
         readDeviceCount()
@@ -172,12 +165,6 @@ internal suspend fun loadSettingsOverviewSummary(
             basicToolsEnabled = preferences?.get(OrivaPreferenceKeys.basicToolsEnabled) ?: fallback.basicToolsEnabled,
             pluginSummary = pluginSummary,
             weather = weather,
-            password = when (hasPassword) {
-                true -> "已设置"
-                false -> "未设置"
-                null -> fallback.password
-            },
-            actionGate = preferences?.get(OrivaPreferenceKeys.actionGateEnabled) ?: fallback.actionGate,
             deviceCount = devices,
             permissions = permissions,
         ),
@@ -223,9 +210,6 @@ fun SettingsScreen(
                     located = located.location,
                     cached = weatherStore.cachedSnapshot()?.location,
                 )
-            },
-            readHasPassword = {
-                BackupPasswordStore(context.orivaPreferences).hasPassword()
             },
             readPermissions = {
                 basePermissionSummary(PermissionChecker.check(context))
@@ -330,8 +314,6 @@ fun SettingsScreen(
                                 }
                                 SettingsOverviewItem.CONNECTION -> summary.instanceLabel?.takeIf { it.isNotBlank() }
                                     ?: connection.config?.instanceLabel ?: "仅本地使用"
-                                SettingsOverviewItem.SECURITY ->
-                                    summary.password + if (summary.actionGate) " · 执行期确认开启" else " · 执行期确认关闭"
                                 SettingsOverviewItem.PERMISSIONS ->
                                     "${summary.permissions.enabled}/${summary.permissions.total} 已开启"
                             }

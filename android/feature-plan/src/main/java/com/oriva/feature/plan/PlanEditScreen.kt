@@ -65,7 +65,6 @@ import com.oriva.app.engine.AppPackageResolver
 import com.oriva.app.record.RecordStore
 import com.oriva.app.record.entity.PlanSnapshotEntity
 import com.oriva.app.record.entity.StrategySnapshotEntity
-import com.oriva.app.security.BackupPasswordStore
 import com.oriva.app.security.PermissionChecker
 import com.oriva.app.security.PermissionIntent
 import com.oriva.app.security.PermissionKind
@@ -102,7 +101,7 @@ fun PlanEditScreen(planId: Long?, initialTitle: String? = null, onDone: () -> Un
     val store = remember { RecordStore(context) }
     val editorScope = remember(planId) { store.currentScope() }
     val sync = remember { com.oriva.app.sync.AppSync.get(context) }
-    val actionGate = remember { PlanActionGate(store, api, BackupPasswordStore(context.orivaPreferences), context.orivaPreferences, sync = sync) }
+    val actionGate = remember { PlanActionGate(store, sync = sync) }
     val resolver = remember { AppPackageResolver(context) }
     val scope = rememberCoroutineScope()
     val punctualStart by remember(context) { com.oriva.app.api.PlanTimingPreferences.enabled(context.orivaPreferences) }.collectAsState(initial = true)

@@ -163,8 +163,11 @@ fun PermissionSettingsScreen(
                         val granted = states[kind] == true
                         val inheritedDnd = kind == PermissionKind.DND && granted &&
                             com.oriva.app.security.CapabilityAccess(context).dndSource() == com.oriva.app.security.DndAccessSource.NOTIFICATION_LISTENER
+                        val notificationUi = if (kind == PermissionKind.NOTIFICATIONS) {
+                            notificationPermissionUi(granted, reminderCanAlert)
+                        } else null
                         val status = when {
-                            kind == PermissionKind.NOTIFICATIONS && !reminderCanAlert -> "不会弹出"
+                            notificationUi != null -> notificationUi.status
                             granted -> "已开启"
                             kind == PermissionKind.LOCATION && locationGrantHeld -> "需开定位"
                             else -> "去开启"
@@ -173,7 +176,7 @@ fun PermissionSettingsScreen(
                         SettingsItem(
                             title = kind.title,
                             detail = when {
-                                kind == PermissionKind.NOTIFICATIONS && !reminderCanAlert -> "提醒不会弹出，点按前往系统设置调整"
+                                notificationUi != null -> notificationUi.detail
                                 kind == PermissionKind.LOCATION && !granted && locationGrantHeld -> "已授予应用定位权限，点按前往打开系统位置服务"
                                 inheritedDnd -> "随通知使用权获得；关闭通知使用权后，此来源的勿扰访问也会失效"
                                 else -> kind.consequence
@@ -182,10 +185,11 @@ fun PermissionSettingsScreen(
                             hue = mark.hue,
                             onClick = {
                                 val latest = readPermissionFacts().also { permissionFacts = it }
+                                val latestGranted = latest.states[kind] == true
                                 when {
-                                    kind == PermissionKind.NOTIFICATIONS && latest.states[kind] == true && !latest.reminderCanAlert ->
+                                    kind == PermissionKind.NOTIFICATIONS && latestGranted && !latest.reminderCanAlert ->
                                         runCatching { context.startActivity(PlanReminderChannel.settingsIntent(context)) }
-                                    latest.states[kind] == true -> grantedPermission = kind
+                                    latestGranted -> grantedPermission = kind
                                     kind == PermissionKind.LOCATION || kind == PermissionKind.NOTIFICATIONS -> {
                                         gate.request(if (kind == PermissionKind.LOCATION) Capability.LOCATION else Capability.NOTIFICATIONS) {
                                             permissionFacts = readPermissionFacts()
@@ -196,7 +200,7 @@ fun PermissionSettingsScreen(
                             },
                             trailing = {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    SettingsStateTag(status, granted && (kind != PermissionKind.NOTIFICATIONS || reminderCanAlert))
+                                    SettingsStateTag(status, notificationUi?.healthy ?: granted)
                                     SettingsChevron()
                                 }
                             },
@@ -292,6 +296,30 @@ private data class PermissionFacts(
     val locationGrantHeld: Boolean,
     val reminderCanAlert: Boolean,
 )
+
+internal data class NotificationPermissionUi(
+    val status: String,
+    val detail: String,
+    val healthy: Boolean,
+)
+
+internal fun notificationPermissionUi(granted: Boolean, reminderCanAlert: Boolean): NotificationPermissionUi = when {
+    !granted -> NotificationPermissionUi(
+        status = "去开启",
+        detail = PermissionKind.NOTIFICATIONS.consequence,
+        healthy = false,
+    )
+    !reminderCanAlert -> NotificationPermissionUi(
+        status = "不会弹出",
+        detail = "提醒不会弹出，点按前往系统设置调整",
+        healthy = false,
+    )
+    else -> NotificationPermissionUi(
+        status = "已开启",
+        detail = PermissionKind.NOTIFICATIONS.consequence,
+        healthy = true,
+    )
+}
 
 private fun permissionMark(kind: PermissionKind): SettingsMark = when (kind) {
     PermissionKind.USAGE_STATS -> SettingsMark("用", com.oriva.design.InkHue.work)

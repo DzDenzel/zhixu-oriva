@@ -3,7 +3,6 @@ package com.oriva.feature.plan
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -11,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,10 +40,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import com.oriva.app.api.ApiClient
 import com.oriva.app.api.PlanTypeDefinition
 import com.oriva.app.api.WeatherSnapshot
-import com.oriva.app.api.orivaPreferences
 import com.oriva.app.engine.ExecutionEngine
 import com.oriva.app.engine.ExecutionFeedback
 import com.oriva.app.engine.executionHaptic
@@ -58,10 +54,8 @@ import com.oriva.app.record.TimelineKind
 import com.oriva.app.record.entity.JournalSnapshotEntity
 import com.oriva.app.record.entity.PlanSnapshotEntity
 import com.oriva.app.record.entity.ScheduleSnapshotEntity
-import com.oriva.app.security.BackupPasswordStore
 import com.oriva.app.sync.AppSync
 import com.oriva.design.DialArc
-import com.oriva.design.InkFab
 import com.oriva.design.InkText
 import com.oriva.design.InkTone
 import com.oriva.design.PageAtmosphere
@@ -97,10 +91,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun TodayScreen(
-    onCreate: (Boolean) -> Unit,
     onOpenDetail: (Long) -> Unit,
     localHolder: TodayLocalStateHolder,
     localKey: TodayLocalKey,
@@ -110,10 +103,9 @@ fun TodayScreen(
     onOpenJournalEntry: (Long) -> Unit = { onOpenJournal(false) },
 ) {
     val context = LocalContext.current
-    val api = remember { ApiClient.create() }
     val store = remember { RecordStore(context) }
     val reminderScheduler = remember { ScheduleReminderScheduler(context) }
-    val actionGate = remember { PlanActionGate(store, api, BackupPasswordStore(context.orivaPreferences), context.orivaPreferences, sync = AppSync.get(context)) }
+    val actionGate = remember { PlanActionGate(store, sync = AppSync.get(context)) }
     val syncClient = remember { AppSync.get(context) }
     val syncState by syncClient.coordinator.state.collectAsState()
     val authState by com.oriva.app.api.TokenStore.state.collectAsState()
@@ -141,7 +133,6 @@ fun TodayScreen(
     var showWeatherInfo by remember { mutableStateOf(false) }
     var pendingAction by remember { mutableStateOf<PendingPlanAction?>(null) }
     val snackbar = remember { androidx.compose.material3.SnackbarHostState() }
-    var showCreateActions by remember { mutableStateOf(false) }
     var showScheduleEditor by remember { mutableStateOf(false) }
     var savingSchedule by remember { mutableStateOf(false) }
     var editingSchedule by remember { mutableStateOf<ScheduleSnapshotEntity?>(null) }
@@ -205,12 +196,6 @@ fun TodayScreen(
         }
     }
 
-    if (showCreateActions) CreateActionSheet(
-        onDismiss = { showCreateActions = false },
-        onPlan = { showCreateActions = false; onCreate(plans.isEmpty()) },
-        onSchedule = { showCreateActions = false; editingSchedule = null; showScheduleEditor = true },
-        onJournal = { showCreateActions = false; onOpenJournal(true) },
-    )
     if (showScheduleEditor) ScheduleEditorSheet(
         current = editingSchedule,
         plans = plans,
@@ -245,7 +230,6 @@ fun TodayScreen(
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         snackbarHost = { com.oriva.design.InkSnackbarHost(snackbar) },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        floatingActionButton = { if (!loading && !WindowInsets.isImeVisible) InkFab({ showCreateActions = true }, "新建安排") },
     ) { padding ->
         SyncRefreshHost(syncState.running, readError ?: syncState.error, { localHolder.refresh(currentLocalKey); syncClient.coordinator.refresh() },
             Modifier.fillMaxSize().padding(padding),

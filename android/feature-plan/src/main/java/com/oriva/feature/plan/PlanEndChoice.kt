@@ -26,11 +26,10 @@ internal fun nextRepeatDescription(plan: PlanSnapshotEntity, now: Calendar): Str
     return "$day ${String.format(Locale.ROOT, "%02d:%02d", next.get(Calendar.HOUR_OF_DAY), next.get(Calendar.MINUTE))}"
 }
 
-/** Choice precedes all password access; dismissing a prompt never schedules a write. */
+/** Dismissing the end-choice sheet never schedules a write. */
 internal suspend fun dispatchPlanAction(
     pending: PendingPlanAction,
     choosingEnd: Boolean,
-    requirement: suspend () -> PlanActionRequirement,
     perform: suspend () -> PlanActionResult,
     onPrompt: (PendingPlanAction) -> Unit,
 ) {
@@ -38,13 +37,8 @@ internal suspend fun dispatchPlanAction(
         onPrompt(pending.copy(choosingEnd = true))
         return
     }
-    when (requirement()) {
-        PlanActionRequirement.FREE -> when (val result = perform()) {
-            is PlanActionResult.Completed -> pending.onCompleted(result.warning)
-            is PlanActionResult.Failed -> onPrompt(pending.copy(choosingEnd = false, failure = result.message))
-            else -> onPrompt(pending.copy(choosingEnd = false, failure = "计划保护状态已变化，请重新确认。"))
-        }
-        PlanActionRequirement.PASSWORD -> onPrompt(pending.copy(choosingEnd = false, setupRequired = false))
-        PlanActionRequirement.SETUP -> onPrompt(pending.copy(choosingEnd = false, setupRequired = true))
+    when (val result = perform()) {
+        is PlanActionResult.Completed -> pending.onCompleted(result.warning)
+        is PlanActionResult.Failed -> onPrompt(pending.copy(choosingEnd = false, failure = result.message))
     }
 }

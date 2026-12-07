@@ -18,7 +18,7 @@ class SettingsMarksTest {
     @Test
     fun everyOverviewItemHasADistinctGlyph() {
         val glyphs = SettingsOverviewItem.entries.map { settingsMark(it).glyph }
-        assertEquals(7, glyphs.size)
+        assertEquals(6, glyphs.size)
         assertEquals(glyphs.size, glyphs.toSet().size)
     }
 
