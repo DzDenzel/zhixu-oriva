@@ -53,6 +53,7 @@ public class InternalLoopbackAdminController {
     private final ApprovalService approvalService;
     private final ObjectMapper objectMapper;
     private final StringRedisTemplate redis;
+    private final boolean allowInMemoryNonceFallbackForTest;
     private final Map<String, Long> fallbackNonces = new ConcurrentHashMap<>();
 
     @Value("${oriva.deployment.enabled:false}")
@@ -71,9 +72,24 @@ public class InternalLoopbackAdminController {
             ApprovalService approvalService,
             ObjectMapper objectMapper,
             @Autowired(required = false) StringRedisTemplate redis) {
+        this(approvalService, objectMapper, redis, false);
+    }
+
+    private InternalLoopbackAdminController(
+            ApprovalService approvalService,
+            ObjectMapper objectMapper,
+            StringRedisTemplate redis,
+            boolean allowInMemoryNonceFallbackForTest) {
         this.approvalService = approvalService;
         this.objectMapper = objectMapper;
         this.redis = redis;
+        this.allowInMemoryNonceFallbackForTest = allowInMemoryNonceFallbackForTest;
+    }
+
+    public static InternalLoopbackAdminController forUnitTestWithInMemoryNonceFallback(
+            ApprovalService approvalService,
+            ObjectMapper objectMapper) {
+        return new InternalLoopbackAdminController(approvalService, objectMapper, null, true);
     }
 
     public void setClockForTest(java.time.Clock clock) {
@@ -174,8 +190,11 @@ public class InternalLoopbackAdminController {
                 );
                 return Boolean.TRUE.equals(ok);
             } catch (Exception ignored) {
-                // Fall back only when Redis is absent/mocked in isolated tests.
+                return false;
             }
+        }
+        if (!allowInMemoryNonceFallbackForTest) {
+            return false;
         }
         fallbackNonces.entrySet().removeIf(e -> e.getValue() <= nowEpochSec);
         return fallbackNonces.putIfAbsent(nonce, nowEpochSec + NONCE_TTL_SECONDS) == null;

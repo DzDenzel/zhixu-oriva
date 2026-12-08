@@ -33,4 +33,6 @@ class ProcessBinderBudget(
     }
 
     fun currentReservedBytes(): Int = synchronized(lock) { reservedBytes }
+
+    fun availableBytes(): Int = synchronized(lock) { (maxTotalWireBytes - reservedBytes).coerceAtLeast(0) }
 }

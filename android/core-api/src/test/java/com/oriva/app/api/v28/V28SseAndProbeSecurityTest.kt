@@ -250,6 +250,7 @@ class V28SseAndProbeSecurityTest {
             credMirror,
             "https://127.0.0.1/repo",
             "https://mirror.example.com/a/../b",
+            "https://mirror.example.com/repo/",
             "https://mirror.example.com/repo?x=1",
             "https://mirror.example.com/repo</url>",
         )) {

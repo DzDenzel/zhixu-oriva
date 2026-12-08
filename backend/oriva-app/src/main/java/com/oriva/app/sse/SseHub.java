@@ -164,6 +164,10 @@ public class SseHub implements SseEventPublisher, MessageListener {
         activeNodeConnections.updateAndGet(c -> Math.max(0, c - 1));
     }
 
+    public int activeNodeSlotCount() {
+        return activeNodeConnections.get();
+    }
+
     public void registerSession(SseSession session) {
         sessionsByConnId.put(session.getConnId(), session);
         sessionsByUser.computeIfAbsent(session.getUserId(), k -> ConcurrentHashMap.newKeySet()).add(session);

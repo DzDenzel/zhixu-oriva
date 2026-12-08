@@ -15,6 +15,6 @@ public interface RecordPlanRefMapper {
     @Select("SELECT id FROM users WHERE id = #{userId} FOR UPDATE")
     Long lockOwner(@Param("userId") Long userId);
 
-    @Select("SELECT COUNT(*) FROM plans WHERE id = #{planId} AND user_id = #{userId}")
+    @Select("SELECT COUNT(*) FROM plans WHERE id = #{planId} AND user_id = #{userId} AND deleted_at IS NULL")
     int countOwnedPlan(@Param("planId") Long planId, @Param("userId") Long userId);
 }

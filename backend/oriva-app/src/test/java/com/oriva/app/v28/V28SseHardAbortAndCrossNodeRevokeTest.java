@@ -20,6 +20,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import java.io.BufferedInputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.net.Socket;
 import java.net.SocketException;
@@ -76,7 +77,12 @@ class V28SseHardAbortAndCrossNodeRevokeTest {
                                 delegate.getClass().getClassLoader(),
                                 org.springframework.util.ClassUtils.getAllInterfaces(delegate),
                                 (proxy, method, args) -> {
-                                    Object res = method.invoke(delegate, args);
+                                    final Object res;
+                                    try {
+                                        res = method.invoke(delegate, args);
+                                    } catch (InvocationTargetException ex) {
+                                        throw ex.getTargetException();
+                                    }
                                     if ("getConnection".equals(method.getName()) && res instanceof RedisConnection conn) {
                                         return wrapConnection(conn);
                                     }
@@ -101,11 +107,17 @@ class V28SseHardAbortAndCrossNodeRevokeTest {
                             Thread.sleep(INJECTED_REDIS_CLEANUP_DELAY_MS);
                             try {
                                 return method.invoke(delegate, args);
+                            } catch (InvocationTargetException ex) {
+                                throw ex.getTargetException();
                             } finally {
                                 COMPLETED_CLEANUP_CALLS.incrementAndGet();
                             }
                         }
-                        return method.invoke(delegate, args);
+                        try {
+                            return method.invoke(delegate, args);
+                        } catch (InvocationTargetException ex) {
+                            throw ex.getTargetException();
+                        }
                     });
         }
     }

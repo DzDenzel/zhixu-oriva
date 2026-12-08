@@ -223,6 +223,21 @@ class V28F37RecycleBinSavepointAndConcurrencyTest {
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{\"name\":\"Edited\",\"type\":\"学习\",\"startTime\":\"09:00\",\"endTime\":\"10:00\"}"))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(ErrorCode.NOT_FOUND.getCode()));
+            mvc.perform(post("/api/v1/records/execution")
+                            .header("Authorization", "Bearer " + jwt)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"planId\":9101,\"planDate\":\"2026-12-08\",\"status\":1,\"clientId\":\"trashed-exec-1\"}"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(ErrorCode.NOT_FOUND.getCode()));
+            mvc.perform(post("/api/v1/records/violation")
+                            .header("Authorization", "Bearer " + jwt)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"planId\":9101,\"recordAt\":\"2026-12-08T09:05:00\",\"appName\":\"Browser\",\"packageName\":\"com.example.browser\",\"clientId\":\"trashed-viol-1\"}"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(ErrorCode.NOT_FOUND.getCode()));
+            mvc.perform(post("/api/v1/records/unlock")
+                            .header("Authorization", "Bearer " + jwt)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"planId\":9101,\"unlockAt\":\"2026-12-08T09:10:00\",\"method\":\"backup_password\",\"clientId\":\"trashed-unlock-1\"}"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(ErrorCode.NOT_FOUND.getCode()));
 
             var icsRes = mvc.perform(get("/api/v1/plans/export").header("Authorization", "Bearer " + jwt))
                     .andReturn();

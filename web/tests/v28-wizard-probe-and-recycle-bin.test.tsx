@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalDialog } from '../src/components/ApprovalDialog';
 import { DeploymentWizard } from '../src/components/DeploymentWizard';
 import { RecycleBinPage } from '../src/pages/RecycleBinPage';
+import { validateDeployment } from '../src/utils/deployWizard';
 import { PORTAL_ROUTES, resolveRoute } from '../src/utils/router';
 import { baseClientStub, flushUi } from './viewTestHarness';
 
@@ -245,10 +246,23 @@ describe('v2.8 Deployment Wizard allowlist parity & Recycle Bin sync payload con
       'https://127.0.0.1/repo',
       'https://mirror.example.com:3306/repo',
       'https://mirror.example.com/a/../b',
+      'https://mirror.example.com/repo/',
       'https://mirror.example.com/repo?x=1',
       'https://mirror.example.com/repo</url>',
     ]) {
       expect(isValidMavenMirrorUrl(badMirror)).toBe(false);
+      expect(() =>
+        validateDeployment({
+          topology: 'PUBLIC_CADDY_HTTPS',
+          domain: 'oriva.example.com',
+          lanHost: '',
+          port: '8080',
+          externalHttpsPort: '',
+          projectName: 'oriva',
+          timezone: 'UTC',
+          mavenMirrorUrl: badMirror,
+        }),
+      ).toThrow();
     }
   });
 

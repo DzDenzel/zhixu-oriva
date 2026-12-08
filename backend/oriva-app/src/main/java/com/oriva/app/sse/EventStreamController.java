@@ -158,73 +158,117 @@ public class EventStreamController {
         }
 
         String connId = sseHub.getNodeId() + ":" + UUID.randomUUID().toString().replace("-", "");
-        SseLeaseManager.LeaseAcquireResult lease = pendingApproval
-                ? leaseManager.acquirePending(userId, apr, connId, nowMs)
-                : leaseManager.acquireFull(userId, deviceId, connId, nowMs);
-        if (!lease.allowed()) {
-            sseHub.releaseNodeSlot();
-            writeJsonError(response, HttpServletResponse.SC_OK, ErrorCode.TOO_MANY_REQUESTS.getCode(),
-                    ErrorCode.TOO_MANY_REQUESTS.getDefaultMessage());
-            return;
-        }
-        if (lease.evictedConnId() != null) {
-            sseHub.dispatchEvict(userId, lease.evictedConnId());
-        }
+        boolean leaseAcquired = false;
+        boolean sessionRegistered = false;
+        AsyncContext asyncContext = null;
+        SseSession registeredSession = null;
+        try {
+            SseLeaseManager.LeaseAcquireResult lease = pendingApproval
+                    ? leaseManager.acquirePending(userId, apr, connId, nowMs)
+                    : leaseManager.acquireFull(userId, deviceId, connId, nowMs);
+            if (!lease.allowed()) {
+                writeJsonError(response, HttpServletResponse.SC_OK, ErrorCode.TOO_MANY_REQUESTS.getCode(),
+                        ErrorCode.TOO_MANY_REQUESTS.getDefaultMessage());
+                return;
+            }
+            leaseAcquired = true;
+            if (lease.evictedConnId() != null) {
+                sseHub.dispatchEvict(userId, lease.evictedConnId());
+            }
 
-        response.setStatus(HttpServletResponse.SC_OK);
-        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
-        response.setContentType("text/event-stream;charset=UTF-8");
-        response.setHeader("Cache-Control", "no-store, no-transform");
-        response.setHeader("X-Accel-Buffering", "no");
-        response.setHeader("X-Content-Type-Options", "nosniff");
-        response.flushBuffer();
+            response.setStatus(HttpServletResponse.SC_OK);
+            response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+            response.setContentType("text/event-stream;charset=UTF-8");
+            response.setHeader("Cache-Control", "no-store, no-transform");
+            response.setHeader("X-Accel-Buffering", "no");
+            response.setHeader("X-Content-Type-Options", "nosniff");
+            response.flushBuffer();
 
-        AsyncContext asyncContext = request.isAsyncSupported() ? request.startAsync(request, response) : null;
-        if (asyncContext != null) {
-            asyncContext.setTimeout(0L);
-        }
-        OutputStream out = response.getOutputStream();
+            asyncContext = request.isAsyncSupported() ? request.startAsync(request, response) : null;
+            if (asyncContext != null) {
+                asyncContext.setTimeout(0L);
+            }
+            OutputStream out = response.getOutputStream();
 
-        SseSession session = new SseSession(
-                connId,
-                userId,
-                pendingApproval ? null : deviceId,
-                apr,
-                jti,
-                pendingApproval,
-                hardExpiresAtMs,
-                ttlLimitedByRotation,
-                asyncContext,
-                response,
-                out,
-                null
-        );
+            SseSession session = new SseSession(
+                    connId,
+                    userId,
+                    pendingApproval ? null : deviceId,
+                    apr,
+                    jti,
+                    pendingApproval,
+                    hardExpiresAtMs,
+                    ttlLimitedByRotation,
+                    asyncContext,
+                    response,
+                    out,
+                    null
+            );
 
-        if (asyncContext != null) {
-            asyncContext.addListener(new AsyncListener() {
-                @Override
-                public void onComplete(AsyncEvent event) {
-                    sseHub.terminateSessionHard(session, "async_complete");
+            if (asyncContext != null) {
+                asyncContext.addListener(new AsyncListener() {
+                    @Override
+                    public void onComplete(AsyncEvent event) {
+                        sseHub.terminateSessionHard(session, "async_complete");
+                    }
+
+                    @Override
+                    public void onTimeout(AsyncEvent event) {
+                        sseHub.terminateSessionHard(session, "async_timeout");
+                    }
+
+                    @Override
+                    public void onError(AsyncEvent event) {
+                        sseHub.terminateSessionHard(session, "async_error");
+                    }
+
+                    @Override
+                    public void onStartAsync(AsyncEvent event) {
+                    }
+                });
+            }
+
+            sseHub.registerSession(session);
+            registeredSession = session;
+            sessionRegistered = true;
+            if (!sseHub.sendConnectedFrame(session, resolveServerVersion())) {
+                sseHub.terminateSessionHard(session, "connected_frame_failed");
+            }
+        } catch (Throwable ex) {
+            if (registeredSession != null) {
+                sseHub.terminateSessionHard(registeredSession, "setup_error");
+            }
+            throw ex;
+        } finally {
+            if (!sessionRegistered) {
+                if (asyncContext != null) {
+                    try {
+                        asyncContext.complete();
+                    } catch (Throwable ignored) {
+                    }
                 }
-
-                @Override
-                public void onTimeout(AsyncEvent event) {
-                    sseHub.terminateSessionHard(session, "async_timeout");
+                if (leaseAcquired) {
+                    try {
+                        leaseManager.release(new SseSession(
+                                connId,
+                                userId,
+                                pendingApproval ? null : deviceId,
+                                apr,
+                                jti,
+                                pendingApproval,
+                                hardExpiresAtMs,
+                                ttlLimitedByRotation,
+                                null,
+                                response,
+                                null,
+                                null
+                        ));
+                    } catch (Throwable ignored) {
+                    }
                 }
-
-                @Override
-                public void onError(AsyncEvent event) {
-                    sseHub.terminateSessionHard(session, "async_error");
-                }
-
-                @Override
-                public void onStartAsync(AsyncEvent event) {
-                }
-            });
+                sseHub.releaseNodeSlot();
+            }
         }
-
-        sseHub.registerSession(session);
-        sseHub.sendConnectedFrame(session, resolveServerVersion());
     }
 
     private String resolveServerVersion() {

@@ -43,7 +43,7 @@ sealed class SandboxEvalResult {
 internal interface SandboxSlotConnector {
     fun bindSlot(serviceClass: Class<out QuickJsSandboxService>, connection: ServiceConnection): Boolean
     fun unbindSlot(connection: ServiceConnection)
-    fun openReadOnlyPfd(file: File): ParcelFileDescriptor
+    fun openReadOnlyPfd(file: File): ParcelFileDescriptor?
 }
 
 internal class AndroidSandboxSlotConnector(
@@ -79,6 +79,21 @@ class IsolatedJsSandboxPool internal constructor(
     private val random: SecureRandom = SecureRandom(),
     private val evalTimeoutMs: Long = DEFAULT_EVAL_WATCHDOG_MS,
     private val idleUnbindMs: Long = DEFAULT_IDLE_UNBIND_MS,
+    private val workerFromBinder: (IBinder) -> IPluginSandboxWorker = { IPluginSandboxWorker.Stub.asInterface(it) },
+    private val handshakeCallbackFactory: ((ByteArray?) -> Unit) -> IPluginSlotHandshakeCallback = { handler ->
+        object : IPluginSlotHandshakeCallback.Stub() {
+            override fun confirmSlotIdentity(slotAuthNonce: ByteArray?) = handler(slotAuthNonce)
+        }
+    },
+    private val hostCallbackFactory: ((Long, Long, ByteArray?) -> ByteArray) -> IPluginHostCallback = { handler ->
+        object : IPluginHostCallback.Stub() {
+            override fun postHostMessage(
+                invocationId: Long,
+                slotGenerationEpoch: Long,
+                requestUtf8: ByteArray?,
+            ): ByteArray = handler(invocationId, slotGenerationEpoch, requestUtf8)
+        }
+    },
 ) {
     constructor(context: Context) : this(
         connector = AndroidSandboxSlotConnector(context.applicationContext),
@@ -123,6 +138,7 @@ class IsolatedJsSandboxPool internal constructor(
         var invocationDeadlineNanos: Long = 0L
         var activeCallbackStub: IPluginHostCallback? = null
         var budgetReservedForSlot: Boolean = false
+        var budgetReservationEpoch: Long = 0L
         var idleUnbindTask: ScheduledFuture<*>? = null
         var pendingNonce: ByteArray? = null
         var pendingBindFuture: CompletableFuture<IBinder>? = null
@@ -218,7 +234,7 @@ class IsolatedJsSandboxPool internal constructor(
             return SandboxEvalResult.FailedOpen("沙箱 Binder 并发预算已满，宿主功能不受影响")
         }
 
-        var reservedTransferredToRetiring = false
+        var setupEpoch: Long? = null
         var watchdogFuture: ScheduledFuture<*>? = null
         var artifactPfd: ParcelFileDescriptor? = null
 
@@ -252,6 +268,7 @@ class IsolatedJsSandboxPool internal constructor(
                 slot.activeInvocationId = invId
                 slot.invocationDeadlineNanos = deadlineNanos
                 slot.budgetReservedForSlot = true
+                slot.budgetReservationEpoch = epoch
 
                 val callbackStub = createHostCallbackStub(
                     slot = slot,
@@ -270,11 +287,11 @@ class IsolatedJsSandboxPool internal constructor(
                 slot.activeCallbackStub = callbackStub
                 ActiveInvocationSetup(invId, epoch, needsPfd, worker, callbackStub)
             } ?: return SandboxEvalResult.FailedOpen("沙箱槽位状态已变更")
+            setupEpoch = setup.epoch
 
             if (setup.needsPfd) {
                 artifactPfd = runCatching { connector.openReadOnlyPfd(artifactFile) }.getOrElse {
                     retireAfterError(slotIndex, setup.epoch)
-                    reservedTransferredToRetiring = true
                     return recordStrikeAndFailOpen(boundDataScope, identity, "无法安全打开插件包")
                 }
             }
@@ -308,11 +325,9 @@ class IsolatedJsSandboxPool internal constructor(
             } catch (timeout: TimeoutException) {
                 rpcFuture.cancel(true)
                 retireAfterError(slotIndex, setup.epoch)
-                reservedTransferredToRetiring = true
                 return recordStrikeAndFailOpen(boundDataScope, identity, "扩展运行超时，已隔离终止")
             } catch (err: Throwable) {
                 retireAfterError(slotIndex, setup.epoch)
-                reservedTransferredToRetiring = true
                 return recordStrikeAndFailOpen(
                     boundDataScope,
                     identity,
@@ -330,7 +345,6 @@ class IsolatedJsSandboxPool internal constructor(
             val (ok, obj) = runCatching { QuickJsSandboxService.parseResultEnvelope(rawResponse) }
                 .getOrElse {
                     retireAfterError(slotIndex, setup.epoch)
-                    reservedTransferredToRetiring = true
                     return recordStrikeAndFailOpen(boundDataScope, identity, "无效沙箱响应")
                 }
 
@@ -339,7 +353,6 @@ class IsolatedJsSandboxPool internal constructor(
                 slot.invocationActive && slot.slotGenerationEpoch == setup.epoch && slot.state == SlotState.RUNNING
             }
             if (!stillClean) {
-                reservedTransferredToRetiring = isBudgetStillHeldForRetiring(slotIndex)
                 return SandboxEvalResult.FailedOpen("插件调用已撤销")
             }
 
@@ -354,7 +367,6 @@ class IsolatedJsSandboxPool internal constructor(
             return when (errCode) {
                 "TIMEOUT" -> {
                     retireAfterError(slotIndex, setup.epoch)
-                    reservedTransferredToRetiring = true
                     recordStrikeAndFailOpen(boundDataScope, identity, errMsg.ifBlank { "扩展运行超时" })
                 }
                 "INVOCATION_REVOKED" -> {
@@ -369,8 +381,23 @@ class IsolatedJsSandboxPool internal constructor(
         } finally {
             watchdogFuture?.cancel(false)
             runCatching { artifactPfd?.close() }
-            if (!reservedTransferredToRetiring) {
-                clearBudgetFlagIfNotRetiring(slotIndex)
+            val claimedEpoch = setupEpoch
+            val shouldRelease = if (claimedEpoch == null) {
+                true
+            } else {
+                synchronized(slotLock) {
+                    val slot = slots[slotIndex]
+                    val claim = slot.state != SlotState.RETIRING &&
+                        slot.budgetReservedForSlot &&
+                        slot.budgetReservationEpoch == claimedEpoch
+                    if (claim) {
+                        slot.budgetReservedForSlot = false
+                        slot.budgetReservationEpoch = 0L
+                    }
+                    claim
+                }
+            }
+            if (shouldRelease) {
                 binderBudget.releaseSlot(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES)
             }
         }
@@ -389,27 +416,24 @@ class IsolatedJsSandboxPool internal constructor(
         storage: PluginStorageProvider,
         invocationBudget: InvocationBudgetTracker,
         isCurrent: () -> Boolean,
-    ): IPluginHostCallback.Stub = object : IPluginHostCallback.Stub() {
-        override fun postHostMessage(
-            invocationId: Long,
-            slotGenerationEpoch: Long,
-            requestUtf8: ByteArray?,
-        ): ByteArray {
+    ): IPluginHostCallback {
+        lateinit var callbackRef: IPluginHostCallback
+        callbackRef = hostCallbackFactory { invocationId, slotGenerationEpoch, requestUtf8 ->
             if (callerUidProvider() != expectedIsolatedUid) {
                 throw SecurityException("Unexpected callback caller UID")
             }
             if (invocationId != expectedInvocationId || slotGenerationEpoch != expectedEpoch) {
-                return INVOCATION_REVOKED_BYTES
+                return@hostCallbackFactory INVOCATION_REVOKED_BYTES
             }
             val callbackActive = synchronized(slotLock) {
-                isInvocationActiveAndFreshLocked(slot, expectedEpoch, this, boundDataScope, identity, null)
+                isInvocationActiveAndFreshLocked(slot, expectedEpoch, callbackRef, boundDataScope, identity, null)
             }
             if (!callbackActive || !isCurrent()) {
-                return INVOCATION_REVOKED_BYTES
+                return@hostCallbackFactory INVOCATION_REVOKED_BYTES
             }
-            val req = requestUtf8 ?: return INVOCATION_REVOKED_BYTES
+            val req = requestUtf8 ?: return@hostCallbackFactory INVOCATION_REVOKED_BYTES
             if (!invocationBudget.tryConsumeRequest(req.size)) {
-                return InvocationBudgetTracker.compactPayloadTooLargeJson()
+                return@hostCallbackFactory InvocationBudgetTracker.compactPayloadTooLargeJson()
             }
             val bridge = JsPluginBridge(
                 declared = declaredCapabilities,
@@ -418,16 +442,16 @@ class IsolatedJsSandboxPool internal constructor(
                 pluginId = identity.pluginId,
                 storage = storage,
                 isCurrent = {
-                    isCurrent() && synchronized(slotLock) {
-                        isInvocationActiveAndFreshLocked(slot, expectedEpoch, this, boundDataScope, identity, null)
+                    synchronized(slotLock) {
+                        isInvocationActiveAndFreshLocked(slot, expectedEpoch, callbackRef, boundDataScope, identity, null)
                     }
                 },
                 withCommitLock = { block -> synchronized(slotLock) { block() } },
                 commitGate = { requiredCapability ->
-                    val ok = isCurrent() && isInvocationActiveAndFreshLocked(
+                    val ok = isInvocationActiveAndFreshLocked(
                         slot = slot,
                         expectedEpoch = expectedEpoch,
-                        expectedCallback = this,
+                        expectedCallback = callbackRef,
                         boundDataScope = boundDataScope,
                         identity = identity,
                         requiredCapability = requiredCapability,
@@ -440,13 +464,14 @@ class IsolatedJsSandboxPool internal constructor(
             val respBytes = try {
                 bridge.postMessage(req.toString(Charsets.UTF_8)).toByteArray(Charsets.UTF_8)
             } catch (_: InvocationRevokedException) {
-                return INVOCATION_REVOKED_BYTES
+                return@hostCallbackFactory INVOCATION_REVOKED_BYTES
             }
             if (!invocationBudget.tryConsumeResponse(respBytes.size)) {
-                return InvocationBudgetTracker.compactPayloadTooLargeJson()
+                return@hostCallbackFactory InvocationBudgetTracker.compactPayloadTooLargeJson()
             }
-            return respBytes
+            respBytes
         }
+        return callbackRef
     }
 
     /**
@@ -603,7 +628,7 @@ class IsolatedJsSandboxPool internal constructor(
             return false
         }
 
-        val worker = IPluginSandboxWorker.Stub.asInterface(serviceBinder)
+        val worker = workerFromBinder(serviceBinder)
         synchronized(slotLock) {
             val slot = slots[slotIndex]
             if (slot.connection !== conn || slot.state != SlotState.BINDING) {
@@ -614,36 +639,34 @@ class IsolatedJsSandboxPool internal constructor(
             slot.worker = worker
         }
 
-        val handshakeStub = object : IPluginSlotHandshakeCallback.Stub() {
-            override fun confirmSlotIdentity(slotAuthNonce: ByteArray?) {
-                val kernelIsolatedUid = callerUidProvider()
-                val myHostUid = hostUidProvider()
-                synchronized(slotLock) {
-                    val slot = slots[slotIndex]
-                    val expected = slot.pendingNonce
-                    slot.pendingNonce = null
-                    if (expected == null ||
-                        slotAuthNonce == null ||
-                        !MessageDigest.isEqual(slotAuthNonce, expected)
-                    ) {
-                        throw SecurityException("Sandbox slotAuthNonce mismatch")
-                    }
-                    if (!IsolatedProcessGuard.isIsolatedUid(kernelIsolatedUid) ||
-                        kernelIsolatedUid == myHostUid ||
-                        kernelIsolatedUid == slot.lastRetiredIsolatedUid
-                    ) {
-                        throw SecurityException("Invalid kernel isolated UID: $kernelIsolatedUid")
-                    }
-                    val duplicateUid = slots.any {
-                        it.slotIndex != slotIndex &&
-                            it.pinnedIsolatedUid == kernelIsolatedUid &&
-                            it.state != SlotState.UNBOUND_READY
-                    }
-                    if (duplicateUid) {
-                        throw SecurityException("Duplicate isolated UID across slots")
-                    }
-                    slot.pinnedIsolatedUid = kernelIsolatedUid
+        val handshakeStub = handshakeCallbackFactory { slotAuthNonce ->
+            val kernelIsolatedUid = callerUidProvider()
+            val myHostUid = hostUidProvider()
+            synchronized(slotLock) {
+                val slot = slots[slotIndex]
+                val expected = slot.pendingNonce
+                slot.pendingNonce = null
+                if (expected == null ||
+                    slotAuthNonce == null ||
+                    !MessageDigest.isEqual(slotAuthNonce, expected)
+                ) {
+                    throw SecurityException("Sandbox slotAuthNonce mismatch")
                 }
+                if (!IsolatedProcessGuard.isIsolatedUid(kernelIsolatedUid) ||
+                    kernelIsolatedUid == myHostUid ||
+                    kernelIsolatedUid == slot.lastRetiredIsolatedUid
+                ) {
+                    throw SecurityException("Invalid kernel isolated UID: $kernelIsolatedUid")
+                }
+                val duplicateUid = slots.any {
+                    it.slotIndex != slotIndex &&
+                        it.pinnedIsolatedUid == kernelIsolatedUid &&
+                        it.state != SlotState.UNBOUND_READY
+                }
+                if (duplicateUid) {
+                    throw SecurityException("Duplicate isolated UID across slots")
+                }
+                slot.pinnedIsolatedUid = kernelIsolatedUid
             }
         }
 
@@ -716,7 +739,9 @@ class IsolatedJsSandboxPool internal constructor(
             }
             slot.pendingBindFuture?.completeExceptionally(DeadObjectException("Sandbox process died"))
             resetUnboundBeforeBinderLocked(slot)
+            slot.slotGenerationEpoch++
             slot.budgetReservedForSlot = false
+            slot.budgetReservationEpoch = 0L
         }
         oldRecipient?.let { runCatching { deadBinder.unlinkToDeath(it, 0) } }
         if (releaseBudget) {
@@ -725,12 +750,17 @@ class IsolatedJsSandboxPool internal constructor(
     }
 
     private fun finishNormalInvocation(slotIndex: Int, expectedEpoch: Long, artifactUploaded: Boolean) {
+        var releaseBudget = false
         synchronized(slotLock) {
             val slot = slots[slotIndex]
             if (slot.slotGenerationEpoch != expectedEpoch) return
             slot.invocationActive = false
             slot.activeCallbackStub = null
-            slot.budgetReservedForSlot = false
+            if (slot.budgetReservedForSlot && slot.budgetReservationEpoch == expectedEpoch) {
+                slot.budgetReservedForSlot = false
+                slot.budgetReservationEpoch = 0L
+                releaseBudget = true
+            }
             if (artifactUploaded) {
                 slot.artifactUploadedToProcess = true
             }
@@ -738,6 +768,9 @@ class IsolatedJsSandboxPool internal constructor(
                 slot.state = SlotState.READY
                 scheduleIdleUnbindLocked(slot, expectedEpoch)
             }
+        }
+        if (releaseBudget) {
+            binderBudget.releaseSlot(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES)
         }
     }
 
@@ -777,7 +810,7 @@ class IsolatedJsSandboxPool internal constructor(
     private fun retireAfterError(slotIndex: Int, expectedEpoch: Long) {
         val connToUnbind = synchronized(slotLock) {
             val slot = slots[slotIndex]
-            if (slot.slotGenerationEpoch != expectedEpoch && slot.state != SlotState.RUNNING) return
+            if (slot.slotGenerationEpoch != expectedEpoch || slot.state != SlotState.RUNNING) return
             val list = mutableListOf<ServiceConnection>()
             collectRevokeLocked(slot, list)
             list.firstOrNull()
@@ -794,18 +827,6 @@ class IsolatedJsSandboxPool internal constructor(
             list.firstOrNull()
         }
         shouldUnbind?.let { connector.unbindSlot(it) }
-    }
-
-    private fun isBudgetStillHeldForRetiring(slotIndex: Int): Boolean = synchronized(slotLock) {
-        val slot = slots[slotIndex]
-        slot.state == SlotState.RETIRING && slot.budgetReservedForSlot
-    }
-
-    private fun clearBudgetFlagIfNotRetiring(slotIndex: Int) = synchronized(slotLock) {
-        val slot = slots[slotIndex]
-        if (slot.state != SlotState.RETIRING) {
-            slot.budgetReservedForSlot = false
-        }
     }
 
     private fun collectRevokeLocked(slot: SlotEntry, outConnections: MutableList<ServiceConnection>) {
@@ -866,6 +887,6 @@ class IsolatedJsSandboxPool internal constructor(
         val epoch: Long,
         val needsPfd: Boolean,
         val worker: IPluginSandboxWorker,
-        val callbackStub: IPluginHostCallback.Stub,
+        val callbackStub: IPluginHostCallback,
     )
 }

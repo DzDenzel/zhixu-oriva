@@ -440,10 +440,9 @@ public final class DeploymentWizardValidator {
         if (segments.isEmpty()) {
             throw invalid("Maven 镜像路径不能为空");
         }
-        for (int i = 0; i < segments.size(); i++) {
-            String seg = segments.get(i);
-            if (".".equals(seg) || "..".equals(seg) || (seg.isEmpty() && i < segments.size() - 1)) {
-                throw invalid("Maven 镜像路径禁止包含相对段");
+        for (String seg : segments) {
+            if (seg.isEmpty() || ".".equals(seg) || "..".equals(seg)) {
+                throw invalid("Maven 镜像路径禁止包含空段或相对段");
             }
         }
         return "https://" + lowerHost + (colon >= 0 ? ":" + authority.substring(colon + 1) : "") + path;

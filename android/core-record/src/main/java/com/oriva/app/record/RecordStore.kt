@@ -33,12 +33,19 @@ import kotlinx.coroutines.flow.flatMapLatest
  * 本地记录采集 + 计划/策略快照缓存 + 离线补传队列（Room）统一门面。
  */
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-class RecordStore(
+class RecordStore private constructor(
     private val database: OrivaDatabase,
     private val historyScope: () -> String = ::currentHistoryScope,
     private val cancelReminder: (Long) -> Unit = {},
+    private val txRunner: (suspend (suspend () -> Any?) -> Any?)? = null,
 ) {
-    private val runner = RecordScopeRunner(database, historyScope)
+    constructor(
+        database: OrivaDatabase,
+        historyScope: () -> String = ::currentHistoryScope,
+        cancelReminder: (Long) -> Unit = {},
+    ) : this(database, historyScope, cancelReminder, null)
+
+    private val runner = RecordScopeRunner(database, historyScope, txRunner)
     private val planStrategyStore = PlanStrategyLocalStore(runner)
     private val historyStore = ExecutionHistoryStore(runner, planStrategyStore)
     private val scheduleStore = ScheduleLocalStore(runner)
@@ -318,5 +325,11 @@ class RecordStore(
     companion object {
         const val MAX_PLUGIN_RECORD_JSON_BYTES = 16 * 1024
         const val MAX_PLUGIN_RECORDS_PER_PLUGIN = 200
+
+        fun forUnitTest(
+            database: OrivaDatabase,
+            historyScope: () -> String,
+            txRunner: suspend (suspend () -> Any?) -> Any? = { it() },
+        ): RecordStore = RecordStore(database, historyScope, {}, txRunner)
     }
 }

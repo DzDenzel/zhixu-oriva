@@ -1,10 +1,15 @@
 package com.oriva.record.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.oriva.common.BusinessException;
+import com.oriva.common.ErrorCode;
+import com.oriva.record.dto.ExecutionRecordRequest;
 import com.oriva.record.dto.PlanExecutionStat;
 import com.oriva.record.dto.StatsResponse;
 import com.oriva.record.dto.TodaySummary;
+import com.oriva.record.dto.UnlockRecordRequest;
 import com.oriva.record.dto.ViolationAppStat;
+import com.oriva.record.dto.ViolationRecordRequest;
 import com.oriva.record.entity.UnlockRecord;
 import com.oriva.record.entity.ExecutionRecord;
 import com.oriva.record.entity.ViolationRecord;
@@ -22,10 +27,12 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -34,6 +41,7 @@ class RecordServiceStatsTest {
     private ExecutionRecordMapper executions;
     private ViolationRecordMapper violations;
     private UnlockRecordMapper unlocks;
+    private RecordPlanRefMapper planRefs;
     private RecordService service;
 
     @BeforeEach
@@ -41,11 +49,12 @@ class RecordServiceStatsTest {
         executions = mock(ExecutionRecordMapper.class);
         violations = mock(ViolationRecordMapper.class);
         unlocks = mock(UnlockRecordMapper.class);
+        planRefs = mock(RecordPlanRefMapper.class);
         service = new RecordService(
                 executions,
                 violations,
                 unlocks,
-                mock(RecordPlanRefMapper.class),
+                planRefs,
                 new ObjectMapper().findAndRegisterModules());
     }
 
@@ -239,5 +248,49 @@ class RecordServiceStatsTest {
         assertFalse(violationSql.contains("BETWEEN"), violationSql);
         assertTrue(unlockSql.contains("u.unlock_at >= #{start} AND u.unlock_at < #{end}"), unlockSql);
         assertFalse(unlockSql.contains("BETWEEN"), unlockSql);
+    }
+
+    @Test
+    void historyWritesExcludeTrashedPlansAndRejectWithNotFound1003() throws Exception {
+        String countSql = String.join(" ",
+                RecordPlanRefMapper.class
+                        .getMethod("countOwnedPlan", Long.class, Long.class)
+                        .getAnnotation(org.apache.ibatis.annotations.Select.class)
+                        .value());
+        assertTrue(countSql.contains("deleted_at IS NULL"), countSql);
+
+        when(planRefs.lockOwner(15L)).thenReturn(15L);
+        when(planRefs.countOwnedPlan(99L, 15L)).thenReturn(0);
+
+        ExecutionRecordRequest execReq = new ExecutionRecordRequest();
+        execReq.setPlanId(99L);
+        execReq.setPlanDate(LocalDate.of(2026, 12, 8));
+        execReq.setStatus(1);
+        execReq.setClientId("exec-trashed-1");
+        BusinessException ex1 = assertThrows(BusinessException.class,
+                () -> service.reportExecution(15L, 1L, execReq));
+        assertEquals(ErrorCode.NOT_FOUND.getCode(), ex1.getCode());
+        verify(executions, never()).insert(any());
+
+        ViolationRecordRequest violReq = new ViolationRecordRequest();
+        violReq.setPlanId(99L);
+        violReq.setRecordAt(LocalDateTime.of(2026, 12, 8, 9, 5));
+        violReq.setAppName("Browser");
+        violReq.setPackageName("com.example.browser");
+        violReq.setClientId("viol-trashed-1");
+        BusinessException ex2 = assertThrows(BusinessException.class,
+                () -> service.reportViolation(15L, 1L, violReq));
+        assertEquals(ErrorCode.NOT_FOUND.getCode(), ex2.getCode());
+        verify(violations, never()).insert(any());
+
+        UnlockRecordRequest unlockReq = new UnlockRecordRequest();
+        unlockReq.setPlanId(99L);
+        unlockReq.setUnlockAt(LocalDateTime.of(2026, 12, 8, 9, 10));
+        unlockReq.setMethod("backup_password");
+        unlockReq.setClientId("unlock-trashed-1");
+        BusinessException ex3 = assertThrows(BusinessException.class,
+                () -> service.reportUnlock(15L, 1L, unlockReq));
+        assertEquals(ErrorCode.NOT_FOUND.getCode(), ex3.getCode());
+        verify(unlocks, never()).insert(any());
     }
 }

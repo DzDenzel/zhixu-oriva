@@ -226,6 +226,7 @@ class V28DeploymentWizardAllowlistTest {
                 "https://mirror.example.com/a/../b",
                 "https://mirror.example.com/a/./b",
                 "https://mirror.example.com/a//b",
+                "https://mirror.example.com/repo/",
                 "https://mirror.example.com/repo?x=1",
                 "https://mirror.example.com/repo#frag",
                 "https://mirror.example.com/repo;matrix=1",

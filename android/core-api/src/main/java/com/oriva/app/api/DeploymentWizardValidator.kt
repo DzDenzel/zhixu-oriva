@@ -304,9 +304,8 @@ object DeploymentWizardValidator {
         require(MIRROR_PATH_REGEX.matches(path) && !path.contains("//")) { "Maven 镜像路径不合法" }
         val segments = path.substring(1).split('/')
         require(segments.isNotEmpty()) { "Maven 镜像路径不能为空" }
-        for (i in segments.indices) {
-            val seg = segments[i]
-            require(seg != "." && seg != ".." && !(seg.isEmpty() && i < segments.size - 1)) { "Maven 镜像路径禁止包含相对段" }
+        for (seg in segments) {
+            require(seg.isNotEmpty() && seg != "." && seg != "..") { "Maven 镜像路径禁止包含空段或相对段" }
         }
         val portSuffix = if (colon >= 0) ":" + authority.substring(colon + 1) else ""
         return "https://$lowerHost$portSuffix$path"

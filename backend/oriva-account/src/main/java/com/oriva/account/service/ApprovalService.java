@@ -25,15 +25,9 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -52,9 +46,24 @@ public class ApprovalService {
     private final VerificationCodeService verificationCodeService;
     private final ClientIpResolver clientIpResolver;
     private final SseEventPublisher sseEventPublisher;
+    private final ApprovalCommitTxService commitTxService;
 
     @Value("${oriva.deployment.enabled:false}")
     private boolean deploymentEnabled;
+
+    public ApprovalService(
+            DeviceLoginApprovalMapper approvalMapper,
+            UserMapper userMapper,
+            DeviceMapper deviceMapper,
+            AuthService authService,
+            ApprovalAttemptRecorder attemptRecorder,
+            VerificationCodeService verificationCodeService,
+            ClientIpResolver clientIpResolver,
+            SseEventPublisher sseEventPublisher) {
+        this(approvalMapper, userMapper, deviceMapper, authService, attemptRecorder, verificationCodeService,
+                clientIpResolver, sseEventPublisher,
+                new ApprovalCommitTxService(approvalMapper, userMapper, deviceMapper, verificationCodeService, sseEventPublisher));
+    }
 
     @Autowired
     public ApprovalService(
@@ -65,7 +74,8 @@ public class ApprovalService {
             ApprovalAttemptRecorder attemptRecorder,
             VerificationCodeService verificationCodeService,
             @Autowired(required = false) ClientIpResolver clientIpResolver,
-            @Autowired(required = false) SseEventPublisher sseEventPublisher) {
+            @Autowired(required = false) SseEventPublisher sseEventPublisher,
+            ApprovalCommitTxService commitTxService) {
         this.approvalMapper = approvalMapper;
         this.userMapper = userMapper;
         this.deviceMapper = deviceMapper;
@@ -74,6 +84,7 @@ public class ApprovalService {
         this.verificationCodeService = verificationCodeService;
         this.clientIpResolver = clientIpResolver;
         this.sseEventPublisher = sseEventPublisher;
+        this.commitTxService = commitTxService;
     }
 
     public List<PendingApprovalView> listPending(Long userId, Long approverDeviceId) {
@@ -147,38 +158,14 @@ public class ApprovalService {
             throw new BusinessException(ErrorCode.INVALID_PARAM, "安全核对码或审批凭据不正确");
         }
 
-        // 阶段二：短事务严格按全局单向锁序 users FOR UPDATE -> device_login_approvals FOR UPDATE -> devices FOR UPDATE
+        // 阶段二：通过独立 Spring Bean 开启短事务，严格按全局单向锁序 users FOR UPDATE -> device_login_approvals FOR UPDATE -> devices FOR UPDATE
         String resolvedStatus = "APPROVE".equals(req.getDecision()) ? "APPROVED" : "DENIED";
-        return commitDecisionInStrictLockOrder(userId, approverDeviceId, requestId, resolvedStatus, "TRUSTED_DEVICE");
+        return commitTxService.commitDecisionInStrictLockOrder(userId, approverDeviceId, requestId, resolvedStatus, "TRUSTED_DEVICE");
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ApprovalDecisionResult commitDecisionInStrictLockOrder(
             Long userId, Long approverDeviceId, String requestId, String resolvedStatus, String method) {
-        userMapper.findByIdForUpdate(userId);
-        DeviceLoginApproval locked = approvalMapper.findByRequestIdForUpdate(requestId);
-        if (locked == null || !userId.equals(locked.getUserId())
-                || !"PENDING".equals(locked.getStatus()) || isExpired(locked)) {
-            throw new BusinessException(ErrorCode.APPROVAL_REJECTED_OR_EXPIRED);
-        }
-        Device approverDevice = deviceMapper.findByIdForUpdate(approverDeviceId);
-        if (approverDevice == null || !userId.equals(approverDevice.getUserId())) {
-            throw new BusinessException(ErrorCode.UNAUTHORIZED);
-        }
-        if (Objects.equals(approverDevice.getDeviceUid(), locked.getDeviceUid())) {
-            throw new BusinessException(ErrorCode.UNAUTHORIZED, "不能使用同一设备自我审批");
-        }
-        if (approvalMapper.resolvePendingCas(locked.getId(), resolvedStatus, approverDeviceId, method) != 1) {
-            throw new BusinessException(ErrorCode.APPROVAL_REJECTED_OR_EXPIRED);
-        }
-        LocalDateTime resolvedAt = LocalDateTime.now();
-        String resolvedAtIso = formatIsoOffset(resolvedAt);
-        if (sseEventPublisher != null) {
-            final var payload = new SseEventPublisher.ApprovalResolvedPayload(
-                    requestId, resolvedStatus, approverDeviceId, resolvedAtIso);
-            runAfterCommit(() -> sseEventPublisher.publishApprovalResolved(userId, payload));
-        }
-        return new ApprovalDecisionResult(requestId, resolvedStatus, resolvedAtIso);
+        return commitTxService.commitDecisionInStrictLockOrder(userId, approverDeviceId, requestId, resolvedStatus, method);
     }
 
     public ApprovalPollView pollStatus(Long userId, String pendingApr, String requestId) {
@@ -263,30 +250,11 @@ public class ApprovalService {
             throw new BusinessException(ErrorCode.INVALID_PARAM, "验证码错误或已过期");
         }
 
-        return commitFallbackApprovalInTx(userId, requestId, req.getCode(), clientIp);
+        return commitTxService.commitFallbackApprovalInTx(userId, requestId, req.getCode(), clientIp);
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ApprovalDecisionResult commitFallbackApprovalInTx(Long userId, String requestId, String code, String clientIp) {
-        DeviceLoginApproval locked = approvalMapper.findByRequestIdForUpdate(requestId);
-        if (locked == null || !userId.equals(locked.getUserId())
-                || !constantTimeEquals(locked.getPendingTokenJti(), UserContext.tokenId())
-                || !"PENDING".equals(locked.getStatus()) || isExpired(locked)) {
-            throw new BusinessException(ErrorCode.APPROVAL_REJECTED_OR_EXPIRED);
-        }
-        if (!verificationCodeService.verifyAndConsumeForApproval(requestId, code)) {
-            throw new BusinessException(ErrorCode.INVALID_PARAM, "验证码错误或已过期");
-        }
-        if (approvalMapper.resolvePendingCas(locked.getId(), "APPROVED", null, "ACCOUNT_OTP") != 1) {
-            throw new BusinessException(ErrorCode.APPROVAL_REJECTED_OR_EXPIRED);
-        }
-        String resolvedAtIso = formatIsoOffset(LocalDateTime.now());
-        if (sseEventPublisher != null) {
-            final var payload = new SseEventPublisher.ApprovalResolvedPayload(
-                    requestId, "APPROVED", null, resolvedAtIso);
-            runAfterCommit(() -> sseEventPublisher.publishApprovalResolved(userId, payload));
-        }
-        return new ApprovalDecisionResult(requestId, "APPROVED", resolvedAtIso);
+        return commitTxService.commitFallbackApprovalInTx(userId, requestId, code, clientIp);
     }
 
     /**
@@ -313,26 +281,11 @@ public class ApprovalService {
             throw new BusinessException(ErrorCode.INVALID_PARAM, "核对码不匹配");
         }
         String resolvedStatus = "APPROVE".equals(decision) ? "APPROVED" : "DENIED";
-        return commitAdminConsoleResolveInTx(requestId, resolvedStatus);
+        return commitTxService.commitAdminConsoleResolveInTx(requestId, resolvedStatus);
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ApprovalDecisionResult commitAdminConsoleResolveInTx(String requestId, String resolvedStatus) {
-        DeviceLoginApproval locked = approvalMapper.findByRequestIdForUpdate(requestId);
-        if (locked == null || !"PENDING".equals(locked.getStatus()) || isExpired(locked)) {
-            throw new BusinessException(ErrorCode.APPROVAL_REJECTED_OR_EXPIRED);
-        }
-        if (approvalMapper.resolvePendingCas(locked.getId(), resolvedStatus, null, "ADMIN_CONSOLE") != 1) {
-            throw new BusinessException(ErrorCode.APPROVAL_REJECTED_OR_EXPIRED);
-        }
-        String resolvedAtIso = formatIsoOffset(LocalDateTime.now());
-        if (sseEventPublisher != null) {
-            final Long uid = locked.getUserId();
-            final var payload = new SseEventPublisher.ApprovalResolvedPayload(
-                    requestId, resolvedStatus, null, resolvedAtIso);
-            runAfterCommit(() -> sseEventPublisher.publishApprovalResolved(uid, payload));
-        }
-        return new ApprovalDecisionResult(requestId, resolvedStatus, resolvedAtIso);
+        return commitTxService.commitAdminConsoleResolveInTx(requestId, resolvedStatus);
     }
 
     /**
@@ -380,14 +333,11 @@ public class ApprovalService {
     }
 
     private static boolean isExpired(DeviceLoginApproval row) {
-        return row.getExpiresAt() != null && !row.getExpiresAt().isAfter(LocalDateTime.now());
+        return ApprovalCommitTxService.isExpired(row);
     }
 
     private static boolean constantTimeEquals(String a, String b) {
-        if (a == null || b == null) {
-            return false;
-        }
-        return MessageDigest.isEqual(a.getBytes(StandardCharsets.UTF_8), b.getBytes(StandardCharsets.UTF_8));
+        return ApprovalCommitTxService.constantTimeEquals(a, b);
     }
 
     private static boolean hasText(String value) {
@@ -395,19 +345,10 @@ public class ApprovalService {
     }
 
     private static String formatIsoOffset(LocalDateTime dt) {
-        return dt.atZone(ZoneId.systemDefault()).toOffsetDateTime().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
+        return ApprovalCommitTxService.formatIsoOffset(dt);
     }
 
     private static void runAfterCommit(Runnable task) {
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    task.run();
-                }
-            });
-        } else {
-            task.run();
-        }
+        ApprovalCommitTxService.runAfterCommit(task);
     }
 }

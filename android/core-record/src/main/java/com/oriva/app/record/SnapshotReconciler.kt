@@ -207,12 +207,15 @@ internal class SnapshotReconciler(
             pending.all().filter { it.type == "journal_upsert" }.forEach { row ->
                 val queued = Json.decodeFromString<JournalPendingUpsert>(row.payload.orEmpty())
                 if (queued.localId > 0 && queued.localId in remoteJournalIds) {
+                    val remoteJournal = remoteJournalById.getValue(queued.localId)
                     if (queued.item.status == 0 && queued.localId !in activeJournalIds) {
-                        val key = requireNotNull(row.syncEntityKey())
-                        pending.delete(pending.all().filter { it.syncEntityKey() == key && it.id <= row.id }.map { it.id })
-                        pending.deleteByClientId("conflict:$key")
+                        val purgingCurrentTrash = queued.item.operation == "PURGE" && remoteJournal.deletedAt != null
+                        if (!purgingCurrentTrash) {
+                            val key = requireNotNull(row.syncEntityKey())
+                            pending.delete(pending.all().filter { it.syncEntityKey() == key && it.id <= row.id }.map { it.id })
+                            pending.deleteByClientId("conflict:$key")
+                        }
                     } else if (queued.item.status == 1 && queued.localId !in activeJournalIds) {
-                        val remoteJournal = remoteJournalById.getValue(queued.localId)
                         val restoringCurrentTrash = queued.item.operation == "RESTORE" &&
                             remoteJournal.deletedAt != null && queued.baseVersion == remoteJournal.version
                         if (!restoringCurrentTrash) markConflict(row, remote)

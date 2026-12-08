@@ -1,6 +1,8 @@
 package com.oriva.app.sse;
 
 import com.oriva.common.auth.DevicePresenceChecker;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
@@ -18,6 +20,8 @@ import java.util.function.LongConsumer;
  */
 @Component
 public class SseLeaseManager implements DevicePresenceChecker {
+
+    private static final Logger log = LoggerFactory.getLogger(SseLeaseManager.class);
 
     public static final long LEASE_TTL_MS = 60_000L;
     public static final int MAX_APR_PER_USER = 3;
@@ -139,9 +143,10 @@ public class SseLeaseManager implements DevicePresenceChecker {
                     boolean ok = "OK".equals(String.valueOf(res.get(0)));
                     return new LeaseAcquireResult(ok, null);
                 }
-            } catch (Exception ignored) {
-                // Fallback to atomic in-memory registry when Redis is unavailable.
+            } catch (Exception ex) {
+                log.warn("SSE acquirePending failed closed on Redis error: {}", ex.toString());
             }
+            return new LeaseAcquireResult(false, null);
         }
         return fallbackRegistry.acquirePending(userId, apr, member, nowMs);
     }
@@ -174,9 +179,10 @@ public class SseLeaseManager implements DevicePresenceChecker {
                     }
                     return new LeaseAcquireResult(ok, evicted);
                 }
-            } catch (Exception ignored) {
-                // Fallback to atomic in-memory registry when Redis is unavailable.
+            } catch (Exception ex) {
+                log.warn("SSE acquireFull failed closed on Redis error: {}", ex.toString());
             }
+            return new LeaseAcquireResult(false, null);
         }
         return fallbackRegistry.acquireFull(userId, deviceId, connId, nowMs);
     }
@@ -267,8 +273,9 @@ public class SseLeaseManager implements DevicePresenceChecker {
                     return true;
                 }
             } catch (Exception ignored) {
-                // Fall back cleanly.
+                // Redis configured: do not fall back to process-local registry.
             }
+            return false;
         }
         return fallbackRegistry.hasOnlinePresence(userId, deviceId, nowMs);
     }

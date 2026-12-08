@@ -84,6 +84,7 @@ class JsPluginBridge(
                     require(rawValue !is JsonNull) { "Storage value cannot be null" }
                     val valueJson = if (rawValue is JsonPrimitive && rawValue.isString) rawValue.content else rawValue.toString()
                     requireValidJsonPayload(valueJson, MAX_STORAGE_VALUE_BYTES)
+                    if (!isCurrent()) throw com.oriva.app.api.InvocationRevokedException("Plugin scope or state changed")
                     if (withCommitLock != null && commitGate != null) {
                         storage.setWithCommitGate(ownerId, key, valueJson, withCommitLock) { commitGate.invoke(PluginCapability.STORAGE) }
                     } else {
@@ -94,6 +95,7 @@ class JsPluginBridge(
                 "storage.remove" -> {
                     val ownerId = requireBoundPluginId()
                     val key = requiredStorageKey(args)
+                    if (!isCurrent()) throw com.oriva.app.api.InvocationRevokedException("Plugin scope or state changed")
                     if (withCommitLock != null && commitGate != null) {
                         storage.removeWithCommitGate(ownerId, key, withCommitLock) { commitGate.invoke(PluginCapability.STORAGE) }
                     } else {

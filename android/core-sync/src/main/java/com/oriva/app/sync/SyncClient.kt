@@ -220,9 +220,9 @@ class SyncClient(private val api: OrivaApi, private val recordStore: RecordStore
         "user_plugin_upsert" -> sendUserPlugin(p, allowRebaseRetry = true)
         "plugin_record_upsert" -> sendPluginRecord(p, allowRebaseRetry = true)
         else -> if (p.planId?.let { it <= 0 } == true) false else when (val upload = p.toPendingUpload()) {
-            is PendingUpload.Execution -> finish(p, api.reportExecution(upload.request).code == 0)
-            is PendingUpload.Violation -> finish(p, api.reportViolation(upload.request).code == 0)
-            is PendingUpload.Unlock -> finish(p, api.reportUnlock(upload.request).code == 0)
+            is PendingUpload.Execution -> finish(p, api.reportExecution(upload.request).let { it.code == 0 || it.code == 1003 })
+            is PendingUpload.Violation -> finish(p, api.reportViolation(upload.request).let { it.code == 0 || it.code == 1003 })
+            is PendingUpload.Unlock -> finish(p, api.reportUnlock(upload.request).let { it.code == 0 || it.code == 1003 })
             null -> false
         }
     }
