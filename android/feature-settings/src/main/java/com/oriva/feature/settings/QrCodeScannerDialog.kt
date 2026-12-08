@@ -68,6 +68,8 @@ internal fun QrCodeScannerDialog(
     onResult: (String) -> Unit,
     onPickFromGallery: () -> Unit,
     onDismiss: () -> Unit,
+    title: String = "扫描连接二维码",
+    hint: String = "将网页端或部署完成页的二维码放入框内即可连接",
 ) {
     val context = LocalContext.current
     val latestOnResult by rememberUpdatedState(onResult)
@@ -126,7 +128,7 @@ internal fun QrCodeScannerDialog(
                         Icon(Icons.Filled.Close, contentDescription = "关闭扫码", tint = Color.White)
                     }
                     Text(
-                        "扫描连接二维码",
+                        title,
                         color = Color.White,
                         style = MaterialTheme.typography.titleMedium,
                     )
@@ -139,7 +141,7 @@ internal fun QrCodeScannerDialog(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        "将网页端或部署完成页的二维码放入框内即可连接",
+                        hint,
                         color = Color.White.copy(alpha = 0.85f),
                         style = MaterialTheme.typography.bodyMedium,
                     )

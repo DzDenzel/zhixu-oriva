@@ -41,6 +41,46 @@ internal fun formatDeviceOnlineTime(
     return "$dateText $timeText"
 }
 
+internal fun formatAtomicDeviceTime(
+    raw: String?,
+    nowMillis: Long = System.currentTimeMillis(),
+    timeZone: TimeZone = TimeZone.getDefault(),
+): String = formatDeviceOnlineTime(raw, nowMillis, timeZone)
+    .replace("今天 ", "今\u2060天\u00A0")
+    .replace(' ', '\u00A0')
+
+internal fun formatDeviceLoginLocation(ip: String?, location: String?): String? {
+    val cleanIp = ip?.trim()?.takeIf { it.isNotEmpty() }
+    val rawLoc = location?.trim()?.takeIf { it.isNotEmpty() }
+    if (cleanIp == null) return rawLoc
+    if (rawLoc == null || rawLoc == cleanIp) return cleanIp
+    val stripped = rawLoc
+        .replace("($cleanIp)", "")
+        .replace("（$cleanIp）", "")
+        .trim()
+    return if (stripped.isEmpty()) cleanIp else "$cleanIp · $stripped"
+}
+
+internal fun formatDeviceRowLines(
+    device: DeviceDto,
+    nowMillis: Long = System.currentTimeMillis(),
+    timeZone: TimeZone = TimeZone.getDefault(),
+): Pair<String, String?> {
+    val primary = device.isPrimary == true
+    val line1 = devicePlatformLabel(device.platform) +
+        (if (primary) " · 主设备" else "") +
+        (if (device.keyBound) " · 密钥已绑定" else " · 未绑定密钥")
+    val loginAt = device.lastLoginAt?.takeIf { it.isNotBlank() }?.let {
+        "上次登录\u00A0${formatAtomicDeviceTime(it, nowMillis, timeZone)}"
+    }
+    val loginNet = formatDeviceLoginLocation(device.lastLoginIp, device.lastLoginLocation)
+    val seen = device.lastOnlineAt?.takeIf { it.isNotBlank() }?.let {
+        "最近在线\u00A0${formatAtomicDeviceTime(it, nowMillis, timeZone)}"
+    }
+    val line2 = listOfNotNull(loginAt, loginNet, seen).takeIf { it.isNotEmpty() }?.joinToString(" · ")
+    return line1 to line2
+}
+
 private val DEVICE_FRACTION_REGEX = Regex("""\.(\d+)(?=(?:[Zz]|[+-]\d{2}:?\d{2})?$)""")
 
 private fun parseDeviceInstantMillis(raw: String?): Long? {
@@ -70,19 +110,12 @@ private fun parseDeviceInstantMillis(raw: String?): Long? {
 internal fun DeviceRow(device: DeviceDto, onPrimary: () -> Unit, onUnbind: () -> Unit) {
     val online = device.online == true
     val primary = device.isPrimary == true
-    val base = devicePlatformLabel(device.platform) +
-        (if (primary) " · 主设备" else "") +
-        (if (device.keyBound) " · 密钥已绑定" else " · 未绑定密钥")
-    val loginAt = device.lastLoginAt?.takeIf { it.isNotBlank() }?.let { "上次登录 ${formatDeviceOnlineTime(it)}" }
-    val loginNet = listOfNotNull(
-        device.lastLoginIp?.takeIf { it.isNotBlank() },
-        device.lastLoginLocation?.takeIf { it.isNotBlank() },
-    ).takeIf { it.isNotEmpty() }?.joinToString(" ")
-    val seen = device.lastOnlineAt?.takeIf { it.isNotBlank() }?.let { "最近在线 ${formatDeviceOnlineTime(it)}" }
+    val (line1, line2) = formatDeviceRowLines(device)
+    val detail = listOfNotNull(line1, line2).joinToString("\n")
     SettingsGroup {
         SettingsItem(
             title = device.deviceName ?: "未命名设备",
-            detail = listOfNotNull(base, loginAt, loginNet, seen).joinToString(" · "),
+            detail = detail,
             glyph = if (primary) "主" else "机",
             hue = if (primary) InkHue.seal else InkHue.amber,
             trailing = { SettingsStateTag(if (online) "在线" else "离线", online) },

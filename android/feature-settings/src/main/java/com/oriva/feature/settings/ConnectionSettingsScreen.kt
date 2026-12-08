@@ -1,7 +1,6 @@
 package com.oriva.feature.settings
 
 import android.Manifest
-import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -181,29 +180,7 @@ fun ConnectionSettingsScreen(
             busy = true
             try {
                 val text = withContext(Dispatchers.IO) {
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
-                        val output = java.io.ByteArrayOutputStream()
-                        val chunk = ByteArray(8_192)
-                        while (true) {
-                            val count = input.read(chunk)
-                            if (count < 0) break
-                            require(output.size() + count <= 8 * 1024 * 1024)
-                            output.write(chunk, 0, count)
-                        }
-                        output.toByteArray()
-                    } ?: error("图片不可用")
-                    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-                    require(options.outWidth > 0 && options.outHeight > 0)
-                    var sample = 1
-                    while (options.outWidth / sample > 2_048 || options.outHeight / sample > 2_048) sample *= 2
-                    options.inJustDecodeBounds = false; options.inSampleSize = sample
-                    val bitmap = requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options))
-                    try {
-                        val pixels = IntArray(bitmap.width * bitmap.height)
-                        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-                        ConnectionQr.decode(bitmap.width, bitmap.height, pixels)
-                    } finally { bitmap.recycle() }
+                    ConnectionQr.decodeFromUri(context, uri)
                 }
                 raw = text
                 parse(text)

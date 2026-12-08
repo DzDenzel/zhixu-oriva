@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { ApiError, type ApiClient } from '../api/client';
 import type { ApprovalRequest } from '../types';
-import { formatLocalDeviceTime } from '../utils/format';
+import { formatDeviceLoginLocation, formatDevicePlatformLabel, formatLocalDeviceTime } from '../utils/format';
 import { Dialog } from './Dialog';
 
 export function ApprovalDialog({ api, request, onClose }: {
@@ -36,15 +36,17 @@ export function ApprovalDialog({ api, request, onClose }: {
     }
   }
 
+  const locationText = formatDeviceLoginLocation(request.ip, request.coarseLocation);
+
   return <Dialog title="新设备登录确认" titleId="device-approval-title" onClose={onClose}>
     <dl class="stack-sm approval-details">
-      <div><dt>设备</dt><dd>{request.newDeviceName} · {request.platform}</dd></div>
+      <div><dt>设备</dt><dd>{request.newDeviceName} · {formatDevicePlatformLabel(request.platform)}</dd></div>
       <div><dt>登录时间</dt><dd>{formatLocalDeviceTime(request.loginAt)}</dd></div>
-      <div><dt>登录位置</dt><dd>{request.ip} · {request.coarseLocation}</dd></div>
+      <div><dt>登录位置</dt><dd>{locationText || '未知'}</dd></div>
     </dl>
     <label class="field">
       <span class="field-label">输入新设备显示的六位核对码</span>
-      <input class="input" maxLength={6} inputMode="numeric" autoComplete="off" value={code}
+      <input class="input mono approval-code-input" maxLength={6} inputMode="numeric" autoComplete="off" value={code}
         disabled={busy} onInput={(event) => setCode(event.currentTarget.value)} />
     </label>
     {code.length === 6 && code !== request.verificationCode && <p class="muted">核对码不匹配</p>}

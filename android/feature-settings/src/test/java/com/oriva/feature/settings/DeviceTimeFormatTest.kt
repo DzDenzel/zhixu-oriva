@@ -1,6 +1,8 @@
 package com.oriva.feature.settings
 
+import com.oriva.app.api.dto.DeviceDto
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -35,5 +37,35 @@ class DeviceTimeFormatTest {
         assertEquals("未知", formatDeviceOnlineTime(null, now, tz))
         assertEquals("未知", formatDeviceOnlineTime("  ", now, tz))
         assertEquals("未知", formatDeviceOnlineTime("not-a-date", now, tz))
+    }
+
+    @Test
+    fun `deduplicates embedded ip in coarse location`() {
+        assertEquals("127.0.0.1 · 本机回环", formatDeviceLoginLocation("127.0.0.1", "本机回环 (127.0.0.1)"))
+        assertEquals("0:0:0:0:0:0:0:1 · 本机回环", formatDeviceLoginLocation("0:0:0:0:0:0:0:1", "本机回环 (0:0:0:0:0:0:0:1)"))
+        assertEquals("127.0.0.1", formatDeviceLoginLocation("127.0.0.1", "127.0.0.1"))
+        assertEquals("203.0.113.5 · 中国 广东", formatDeviceLoginLocation("203.0.113.5", "中国 广东"))
+        assertEquals("中国 广东", formatDeviceLoginLocation(null, "中国 广东"))
+        assertNull(formatDeviceLoginLocation(" ", ""))
+    }
+
+    @Test
+    fun `splits device row metadata into two atomic lines without breaking today label`() {
+        val device = DeviceDto(
+            id = 1L,
+            deviceName = "Safari · Windows",
+            platform = "web",
+            deviceUid = "web-1",
+            isPrimary = false,
+            online = true,
+            keyBound = true,
+            lastOnlineAt = "2026-12-07T00:49:12+08:00",
+            lastLoginAt = "2026-12-07T00:49:12+08:00",
+            lastLoginIp = "127.0.0.1",
+            lastLoginLocation = "本机回环 (127.0.0.1)",
+        )
+        val (line1, line2) = formatDeviceRowLines(device, now, tz)
+        assertEquals("网页端 · 密钥已绑定", line1)
+        assertEquals("上次登录\u00A0今\u2060天\u00A000:49 · 127.0.0.1 · 本机回环 · 最近在线\u00A0今\u2060天\u00A000:49", line2)
     }
 }

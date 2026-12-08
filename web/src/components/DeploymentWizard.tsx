@@ -77,11 +77,11 @@ export function DeploymentWizard({ api, owner, onClose }: {
 
   return <Dialog title="部署与域名迁移" titleId="deployment-wizard-title" onClose={onClose}>
     {owner && <div class="row-wrap">
-      <button class="btn" type="button" disabled={busy} aria-pressed={!migration} onClick={() => {
+      <button class="btn btn-tab" type="button" disabled={busy} aria-pressed={!migration} onClick={() => {
         setMigration(false);
         update('topology', 'LAN_HTTP');
       }}>全新部署</button>
-      <button class="btn" type="button" disabled={busy} aria-pressed={migration} onClick={() => {
+      <button class="btn btn-tab" type="button" disabled={busy} aria-pressed={migration} onClick={() => {
         setMigration(true);
         update('topology', 'PUBLIC_CADDY_HTTPS');
       }}>迁移域名或升级 HTTPS</button>
@@ -111,10 +111,14 @@ export function DeploymentWizard({ api, owner, onClose }: {
           </select>
         </label>
         {lan ? field('lanHost', '局域网主机') : field('domain', '公网域名')}
-        {field('port', '后端监听端口', true)}
-        {external && field('externalHttpsPort', '外部 HTTPS 端口', true)}
-        {field('projectName', 'Compose 项目名称')}
-        {field('timezone', '时区')}
+        <div class={external ? 'wizard-grid' : 'stack-sm'}>
+          {field('port', '后端监听端口', true)}
+          {external && field('externalHttpsPort', '外部 HTTPS 端口', true)}
+        </div>
+        <div class="wizard-grid">
+          {field('projectName', 'Compose 项目名称')}
+          {field('timezone', '时区')}
+        </div>
         {field('mavenMirrorUrl', 'Maven HTTPS 镜像（可选）')}
         <button type="submit" class="btn btn-primary">生成部署配置</button>
       </fieldset>
@@ -157,12 +161,17 @@ export function DeploymentWizard({ api, owner, onClose }: {
       {proof && <div class="stack-sm">
         <p>在手机知序中扫码迁移。证明到期时间 {new Date(proof.payload.expiresAt).toLocaleString()}。</p>
         <VectorQr value={JSON.stringify(proof)} label="域名迁移证明二维码" />
-        <pre class="command-snippet">{JSON.stringify(proof, null, 2)}</pre>
-        <button class="btn btn-sm" type="button" onClick={async () => {
-          setCopyStatus(await copyToClipboard(JSON.stringify(proof)) ? '已复制迁移证明' : '请选中证明手动复制');
-        }}>复制迁移证明</button>
+        <details class="stack-sm">
+          <summary>查看迁移证明原始数据</summary>
+          <pre class="command-snippet">{JSON.stringify(proof, null, 2)}</pre>
+        </details>
+        <div class="row-wrap">
+          <button class="btn btn-sm" type="button" onClick={async () => {
+            setCopyStatus(await copyToClipboard(JSON.stringify(proof)) ? '已复制迁移证明' : '请选中证明手动复制');
+          }}>复制迁移证明</button>
+        </div>
       </div>}
     </section>}
-    <p role="status">{copyStatus}</p>
+    {copyStatus ? <p role="status">{copyStatus}</p> : null}
   </Dialog>;
 }

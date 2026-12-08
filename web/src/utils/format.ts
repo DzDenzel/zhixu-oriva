@@ -522,6 +522,31 @@ export function formatLocalEventTime(value: unknown, now = new Date()): string {
   return formatLocalDateTime(new Date(value.trim().replace(' ', 'T')), now);
 }
 
+export function formatDevicePlatformLabel(platform?: string | null): string {
+  switch (platform?.trim().toLowerCase()) {
+    case 'web':
+      return '网页端';
+    case 'android':
+      return '手机端';
+    case 'ios':
+      return 'iOS 端';
+    default:
+      return platform?.trim() || '未知端';
+  }
+}
+
+export function formatDeviceLoginLocation(ip?: string | null, location?: string | null): string {
+  const cleanIp = ip?.trim() ?? '';
+  const rawLoc = location?.trim() ?? '';
+  if (!cleanIp) return rawLoc;
+  if (!rawLoc || rawLoc === cleanIp) return cleanIp;
+  const stripped = rawLoc
+    .replaceAll(`(${cleanIp})`, '')
+    .replaceAll(`（${cleanIp}）`, '')
+    .trim();
+  return stripped ? `${cleanIp} · ${stripped}` : cleanIp;
+}
+
 function formatLocalDateTime(date: Date, now: Date): string {
   if (Number.isNaN(date.getTime())) return '未知';
   const pad = (part: number) => String(part).padStart(2, '0');

@@ -162,7 +162,7 @@ export function PendingLogin({ api, pending, onSuccess, onEnd }: {
           ))}
         </details>
       )}
-      <p role="status">{status}</p>
+      {status ? <p role="status">{status}</p> : null}
       <button type="button" class="btn btn-ghost" onClick={() => onEnd()}>取消登录</button>
     </section>
   );

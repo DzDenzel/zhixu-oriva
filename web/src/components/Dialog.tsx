@@ -28,8 +28,11 @@ export function Dialog({ title, titleId, onClose, children }: {
         onClose();
       }}
     >
-      <div class="stack-md">
+      <header class="dialog-header">
         <h2 id={titleId} class="section-title">{title}</h2>
+        <button type="button" class="btn btn-sm btn-ghost dialog-close" aria-label="关闭" onClick={onClose}>×</button>
+      </header>
+      <div class="dialog-body stack-md">
         {children}
       </div>
     </dialog>

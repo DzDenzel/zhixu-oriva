@@ -1,8 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { render } from 'preact';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ApprovalDialog } from '../src/components/ApprovalDialog';
+import { DeploymentWizard } from '../src/components/DeploymentWizard';
+import { RecycleBinPage } from '../src/pages/RecycleBinPage';
 import { PORTAL_ROUTES, resolveRoute } from '../src/utils/router';
+import { baseClientStub, flushUi } from './viewTestHarness';
 
 /**
  * ORIVA v2.8.0 Astra Gates #6 & #10 (Web Same-Origin Probe, STRICT_CSP, Allowlist Parity & Recycle Bin):
@@ -261,5 +266,144 @@ describe('v2.8 Deployment Wizard allowlist parity & Recycle Bin sync payload con
     if ((PORTAL_ROUTES as readonly string[]).includes('/recycle-bin')) {
       expect(resolveRoute('/recycle-bin')).toEqual({ kind: 'known', path: '/recycle-bin' });
     }
+  });
+});
+
+describe('v2.8 Wave 2 Step 3 UI/UX polish', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+  });
+
+  it('RecycleBinPage defaults to 全部 tab with counts, schedule/plan subtitles, and per-kind restore', async () => {
+    const restoreRecycled = vi.fn().mockResolvedValue(undefined);
+    const listRecycleBin = vi.fn().mockResolvedValue({
+      retentionDays: 30,
+      plans: [{
+        id: 1, userId: 1, name: '晨间阅读', type: '阅读', startTime: '07:00:00', endTime: '07:30:00',
+        repeatRule: { type: 'daily' }, status: 1, version: 2,
+        deletedAt: '2026-12-08T00:00:00Z', purgeAt: '2027-01-07T00:00:00Z',
+      }],
+      schedules: [{
+        id: 2, userId: 1, title: '牙科复诊', startDate: '2026-12-10', startTime: '14:00:00',
+        endDate: '2026-12-10', endTime: '15:00:00', allDay: false, status: 1, version: 3,
+        deletedAt: '2026-12-08T00:00:00Z', purgeAt: '2027-01-07T00:00:00Z',
+      }],
+      journals: [{
+        id: 3, userId: 1, entryDate: '2026-12-08', mood: '平静', tags: [],
+        content: '今日复盘记录', status: 1, version: 1,
+        deletedAt: '2026-12-08T00:00:00Z', purgeAt: '2027-01-07T00:00:00Z',
+      }],
+    });
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const api = baseClientStub({ listRecycleBin, restoreRecycled });
+
+    render(<RecycleBinPage api={api} />, container);
+    await flushUi();
+
+    const tabs = Array.from(container.querySelectorAll('nav[aria-label="回收站分类"] button'));
+    expect(tabs.map((b) => b.textContent?.trim())).toEqual(['全部 (3)', '计划 (1)', '日程 (1)', '日常记录 (1)']);
+    expect(tabs[0]?.getAttribute('aria-pressed')).toBe('true');
+    expect(container.textContent).toContain('07:00 – 07:30 · 每天');
+    expect(container.textContent).toContain('2026-12-10 14:00 – 15:00');
+    expect(container.textContent).toContain('今日复盘记录');
+
+    const scheduleRestoreBtn = Array.from(container.querySelectorAll('li')).find((li) =>
+      li.textContent?.includes('牙科复诊'),
+    )?.querySelector('button');
+    scheduleRestoreBtn?.click();
+    await flushUi();
+    expect(restoreRecycled).toHaveBeenCalledWith('schedules', 2, 3);
+  });
+
+  it('ApprovalDialog localizes platform, deduplicates embedded IP, and applies mono code input class', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const api = baseClientStub({});
+
+    render(
+      <ApprovalDialog
+        api={api}
+        request={{
+          requestId: 'req-1',
+          newDeviceName: 'Safari · Windows',
+          platform: 'web',
+          loginAt: '2026-12-08T00:39:00Z',
+          ip: '127.0.0.1',
+          coarseLocation: '本机回环 (127.0.0.1)',
+          verificationCode: '123456',
+          decisionNonce: 'nonce-1',
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          expiresInSec: 60,
+        }}
+        onClose={() => {}}
+      />,
+      container,
+    );
+    await flushUi();
+
+    expect(container.textContent).toContain('Safari · Windows · 网页端');
+    expect(container.textContent).toContain('127.0.0.1 · 本机回环');
+    expect(container.textContent).not.toContain('本机回环 (127.0.0.1)');
+    const input = container.querySelector('input');
+    expect(input?.className).toContain('mono');
+    expect(input?.className).toContain('approval-code-input');
+  });
+
+  it('DeploymentWizard uses sticky Dialog header/body, 2-column grid, and collapses relocation proof JSON in details', async () => {
+    const renderDeployment = vi.fn().mockResolvedValue({
+      canonicalOrigin: 'https://mobile.example.com',
+      connectUri: 'oriva://connect?url=https%3A%2F%2Fmobile.example.com',
+      envSnippet: 'ORIVA_DOMAIN=mobile.example.com',
+      caddyfileSnippet: 'mobile.example.com {}',
+      nginxSseSnippet: null,
+      posixCommand: 'sh deploy/install.sh',
+      powershellCommand: 'powershell .\\deploy\\install.ps1',
+    });
+    const issueRelocationProof = vi.fn().mockResolvedValue({
+      proof: 'MEUCIFtest',
+      payload: {
+        protocolVersion: 1,
+        instanceId: 'inst-1',
+        canonicalOrigin: 'https://mobile.example.com',
+        nonce: 'nonce-1',
+        issuedAt: '2026-12-08T00:52:33Z',
+        expiresAt: '2026-12-08T01:07:33Z',
+      },
+    });
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const api = baseClientStub({ renderDeployment, issueRelocationProof });
+
+    render(<DeploymentWizard api={api} owner={true} onClose={() => {}} />, container);
+    await flushUi();
+
+    expect(container.querySelector('.dialog-header button[aria-label="关闭"]')).not.toBeNull();
+    expect(container.querySelector('.dialog-body')).not.toBeNull();
+    expect(container.querySelector('.wizard-grid')).not.toBeNull();
+    expect(container.querySelector('p[role="status"]')).toBeNull();
+
+    const migrateBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === '迁移域名或升级 HTTPS',
+    );
+    migrateBtn?.click();
+    await flushUi();
+    expect(migrateBtn?.getAttribute('aria-pressed')).toBe('true');
+
+    const domainInput = container.querySelector('input') as HTMLInputElement;
+    domainInput.value = 'mobile.example.com';
+    domainInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+
+    container.querySelector('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flushUi();
+
+    const issueBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === '签发迁移证明');
+    issueBtn?.click();
+    await flushUi();
+
+    const detailsPres = Array.from(container.querySelectorAll('details > pre.command-snippet'));
+    expect(detailsPres.some((pre) => pre.textContent?.includes('MEUCIFtest'))).toBe(true);
   });
 });

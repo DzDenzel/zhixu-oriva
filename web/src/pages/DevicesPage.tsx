@@ -9,7 +9,7 @@ import { copyToClipboard } from '../utils/clipboard';
 import {
   isLoopback, MAX_PHONE_ADDRESS_LENGTH, phoneConnectionLink, phoneConnectionOrigin, phoneInstanceLabel,
 } from '../utils/connection';
-import { formatLocalDeviceTime } from '../utils/format';
+import { formatDeviceLoginLocation, formatDevicePlatformLabel, formatLocalDeviceTime } from '../utils/format';
 import { encodeQr, MAX_QR_BYTES, qrPath } from '../utils/qr';
 
 export interface DevicesPageProps {
@@ -209,13 +209,15 @@ export function DevicesPage({ revision = 0, api, me, onNotify, onLogout }: Devic
         <div class="ledger-list">
           {devices.map((dev) => {
             const isCurrent = me?.deviceId === dev.id;
-              const isWeb = dev.deviceUid.startsWith('web-') || dev.platform === 'web';
+            const isWeb = dev.deviceUid.startsWith('web-') || dev.platform === 'web';
+            const platformTag = isWeb ? '网页端' : formatDevicePlatformLabel(dev.platform);
+            const loginPlace = formatDeviceLoginLocation(dev.lastLoginIp, dev.lastLoginLocation);
             return (
               <article key={dev.id} class="ledger-item">
                 <div class="ledger-body">
                   <div class="row-wrap">
                     <span class={`tag ${dev.isPrimary ? 'tag-vermilion' : 'tag-brass'}`}>
-                      {dev.isPrimary ? '主设备' : isWeb ? '网页端' : '手机端'}
+                      {dev.isPrimary ? '主设备' : platformTag}
                     </span>
                     <h2 class="ledger-title">{deviceName(dev)}</h2>
                     {isCurrent && <span class="tag tag-indigo">当前设备</span>}
@@ -231,8 +233,7 @@ export function DevicesPage({ revision = 0, api, me, onNotify, onLogout }: Devic
                   </div>
                   {dev.lastLoginAt && <div class="ledger-meta">
                     最近登录 {formatLocalDeviceTime(dev.lastLoginAt)}
-                    {dev.lastLoginIp && ` · ${dev.lastLoginIp}`}
-                    {dev.lastLoginLocation && ` · ${dev.lastLoginLocation}`}
+                    {loginPlace && ` · ${loginPlace}`}
                   </div>}
                 </div>
                 <div class="row-wrap">

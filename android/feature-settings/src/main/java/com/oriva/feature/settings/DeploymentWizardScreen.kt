@@ -1,16 +1,22 @@
 package com.oriva.feature.settings
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,6 +26,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -49,6 +57,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -67,7 +76,10 @@ import com.oriva.design.ChoiceChips
 import com.oriva.design.InkText
 import com.oriva.design.InkTone
 import com.oriva.design.PageAtmosphere
+import com.oriva.design.RuntimePermissionOutcome
 import com.oriva.design.orivaAtmosphere
+import com.oriva.design.rememberRuntimePermissionRequester
+import com.oriva.design.startSettingsActivitySafely
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -75,6 +87,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 
 private val wizardJson = Json { ignoreUnknownKeys = true }
+
+private enum class WizardMode(val label: String) {
+    DEPLOY("全新部署"),
+    RELOCATE("域名迁移"),
+}
 
 /**
  * Self-hosted deployment & domain relocation wizard (§4).
@@ -91,6 +108,7 @@ fun DeploymentWizardScreen(
     val connection by ConnectionStore.state.collectAsState()
     val api = remember { ApiClient.create() }
 
+    var mode by remember { mutableStateOf(WizardMode.DEPLOY) }
     var topology by remember { mutableStateOf(DeploymentWizardValidator.Topology.LAN_HTTP) }
     var domain by remember { mutableStateOf("") }
     var lanHost by remember { mutableStateOf("192.168.1.10") }
@@ -108,11 +126,77 @@ fun DeploymentWizardScreen(
 
     var proofJsonInput by remember { mutableStateOf("") }
     var migrationMessage by remember { mutableStateOf<String?>(null) }
+    var migrationSuccess by remember { mutableStateOf(false) }
+    var verifyingProof by remember { mutableStateOf(false) }
+    var showProofScanner by remember { mutableStateOf(false) }
+    var showCameraSettings by remember { mutableStateOf(false) }
 
     fun copyText(label: String, value: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         cm?.setPrimaryClip(ClipData.newPlainText(label, value))
         probeMessage = "已复制$label"
+    }
+
+    fun applyScannedProof(raw: String) {
+        proofJsonInput = raw.trim()
+        migrationSuccess = false
+        val parsed = runCatching { wizardJson.decodeFromString<RelocationProofDocument>(proofJsonInput) }.getOrNull()
+        migrationMessage = if (parsed != null) {
+            "已填入迁移证明（目标：${parsed.payload.canonicalOrigin}），请点击下方按钮验证。"
+        } else {
+            "已填入扫码内容，请核对后点击验证。"
+        }
+    }
+
+    val proofImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) scope.launch {
+            verifyingProof = true
+            try {
+                val text = withContext(Dispatchers.IO) { ConnectionQr.decodeFromUri(context, uri) }
+                applyScannedProof(text)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                migrationSuccess = false
+                migrationMessage = "未能从图片中识别到迁移证明二维码，请换用清晰截图或手动粘贴"
+            } finally {
+                verifyingProof = false
+            }
+        }
+    }
+
+    val cameraRequester = rememberRuntimePermissionRequester("CAMERA_QR") { outcome ->
+        when (outcome) {
+            RuntimePermissionOutcome.GRANTED -> {
+                showCameraSettings = false
+                showProofScanner = true
+            }
+            RuntimePermissionOutcome.CANCELLED -> { showCameraSettings = true }
+            RuntimePermissionOutcome.DENIED_CAN_RETRY -> {
+                showCameraSettings = true
+                migrationSuccess = false
+                migrationMessage = "未获得相机权限，可重试扫码、从相册识码或手动粘贴证明内容"
+            }
+            RuntimePermissionOutcome.PERMANENTLY_DENIED_OPEN_SETTINGS -> {
+                showCameraSettings = true
+                migrationSuccess = false
+                migrationMessage = "相机权限已被系统关闭，请在权限设置中开启，或使用「相册识码」"
+                startSettingsActivitySafely(context, com.oriva.app.security.PermissionIntent.appDetails(context))
+            }
+        }
+    }
+
+    if (showProofScanner) {
+        QrCodeScannerDialog(
+            title = "扫描迁移证明二维码",
+            hint = "将网页端签发的迁移证明二维码放入框内",
+            onResult = { scanned ->
+                showProofScanner = false
+                applyScannedProof(scanned)
+            },
+            onPickFromGallery = { proofImagePicker.launch("image/*") },
+            onDismiss = { showProofScanner = false },
+        )
     }
 
     fun generateTemplates() {
@@ -169,9 +253,11 @@ fun DeploymentWizardScreen(
                 }
             }
         } catch (err: IllegalArgumentException) {
-            validationError = err.message ?: "参数未通过严格白名单校验"
+            validationError = err.message ?: "输入参数不符合部署要求，请检查后重试"
         }
     }
+
+    val isInstanceBound = connection.boundInstanceId != null && connection.relocationPublicKey != null
 
     Scaffold(
         modifier = Modifier.orivaAtmosphere(PageAtmosphere.QUIET),
@@ -194,21 +280,154 @@ fun DeploymentWizardScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            ChoiceChips(
+                options = WizardMode.entries.map { it to it.label },
+                selected = mode,
+                onSelect = {
+                    mode = it
+                    if (it == WizardMode.RELOCATE && topology == DeploymentWizardValidator.Topology.LAN_HTTP) {
+                        topology = DeploymentWizardValidator.Topology.PUBLIC_CADDY_HTTPS
+                    }
+                    validationError = null
+                },
+            )
+
+            if (mode == WizardMode.RELOCATE) {
+                Surface(shape = RoundedCornerShape(16.dp), color = InkTone.raised, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("域名迁移证明校验", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        if (!isInstanceBound) {
+                            Text(
+                                "当前尚未绑定已验证的服务器实例。请先在「后端连接」中接入原实例并登录账号，再回来扫码或粘贴迁移证明完成平滑切换。",
+                                style = InkText.caption,
+                                color = InkTone.soft,
+                            )
+                        } else {
+                            Text(
+                                "在网页端「设备管理 › 部署与域名迁移」签发迁移证明后，扫码或粘贴证明内容，验证通过即可平滑切换服务器地址。",
+                                style = InkText.caption,
+                                color = InkTone.soft,
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedButton(
+                                    enabled = !verifyingProof,
+                                    onClick = { cameraRequester.request(listOf(Manifest.permission.CAMERA)) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("扫码填入迁移证明", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(
+                                    enabled = !verifyingProof,
+                                    onClick = { proofImagePicker.launch("image/*") },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("相册识码", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (showCameraSettings) {
+                                TextButton(onClick = {
+                                    startSettingsActivitySafely(context, com.oriva.app.security.PermissionIntent.appDetails(context))
+                                }) { Text("打开相机权限设置") }
+                            }
+                            OutlinedTextField(
+                                value = proofJsonInput,
+                                onValueChange = {
+                                    if (it.length <= 16_384) {
+                                        proofJsonInput = it
+                                        migrationMessage = null
+                                    }
+                                },
+                                label = { Text("迁移证明内容") },
+                                placeholder = { Text("扫码自动填入，或粘贴网页端复制的迁移证明") },
+                                minLines = 2,
+                                maxLines = 4,
+                                enabled = !verifyingProof,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Button(
+                                enabled = !verifyingProof && proofJsonInput.isNotBlank(),
+                                onClick = {
+                                    verifyingProof = true
+                                    scope.launch {
+                                        migrationMessage = null
+                                        migrationSuccess = false
+                                        try {
+                                            val doc = wizardJson.decodeFromString<RelocationProofDocument>(proofJsonInput.trim())
+                                            val matchedOut = rendered?.takeIf { it.canonicalOrigin == doc.payload.canonicalOrigin }
+                                            val baseCfg = ConnectionConfig.parseUserInput(
+                                                matchedOut?.connectUri ?: doc.payload.canonicalOrigin,
+                                            )
+                                            val currentLabel = connection.config?.instanceLabel?.takeIf { it.isNotBlank() }
+                                            val newCfg = if (matchedOut == null && currentLabel != null) {
+                                                baseCfg.copy(instanceLabel = currentLabel)
+                                            } else {
+                                                baseCfg
+                                            }
+                                            val result = AppSync.get(context).relocateConnection(newCfg, doc)
+                                            result.fold(
+                                                onSuccess = {
+                                                    migrationSuccess = true
+                                                    migrationMessage = "迁移证明校验通过，已切换至新服务器地址，请在新入口重新登录。"
+                                                },
+                                                onFailure = { err ->
+                                                    migrationSuccess = false
+                                                    migrationMessage = err.message ?: "迁移证明校验或切换失败"
+                                                },
+                                            )
+                                        } catch (c: CancellationException) {
+                                            throw c
+                                        } catch (err: Exception) {
+                                            migrationSuccess = false
+                                            migrationMessage = "迁移证明格式或签名无效：${err.message ?: "请检查后重试"}"
+                                        } finally {
+                                            verifyingProof = false
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(if (verifyingProof) "正在验证…" else "验签并切换至新域名")
+                            }
+                            migrationMessage?.let { msg ->
+                                Text(
+                                    msg,
+                                    style = InkText.caption,
+                                    color = if (migrationSuccess) InkTone.jade else InkTone.text,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Text(
-                "所有域名、局域网主机、端口与时区均采用纯内存严格字面量白名单校验（零外网访问），安全生成配置模板与接入二维码。",
+                if (mode == WizardMode.RELOCATE) {
+                    "如需为新域名生成服务端配置，可填写下方参数生成模板。"
+                } else {
+                    "按安全规则本地校验域名、端口与时区，直接生成自建部署配置与手机接入二维码。"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = InkTone.soft,
             )
 
             ChoiceChips(
-                options = listOf(
-                    DeploymentWizardValidator.Topology.LAN_HTTP to "局域网 HTTP",
-                    DeploymentWizardValidator.Topology.PUBLIC_CADDY_HTTPS to "Caddy HTTPS",
-                    DeploymentWizardValidator.Topology.EXTERNAL_REVERSE_PROXY to "外置反代",
-                ),
+                options = buildList {
+                    if (mode == WizardMode.DEPLOY) {
+                        add(DeploymentWizardValidator.Topology.LAN_HTTP to "局域网 HTTP")
+                    }
+                    add(DeploymentWizardValidator.Topology.PUBLIC_CADDY_HTTPS to "Caddy HTTPS")
+                    add(DeploymentWizardValidator.Topology.EXTERNAL_REVERSE_PROXY to "外置反代")
+                },
                 selected = topology,
                 onSelect = {
                     topology = it
@@ -277,7 +496,8 @@ fun DeploymentWizardScreen(
             OutlinedTextField(
                 value = mirrorUrl,
                 onValueChange = { mirrorUrl = it },
-                label = { Text("Maven 构建镜像（可选，仅支持 HTTPS 公共仓库）") },
+                label = { Text("Maven 构建镜像（可选）") },
+                supportingText = { Text("仅支持 HTTPS 公共仓库") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -314,7 +534,7 @@ fun DeploymentWizardScreen(
                                             probeMessage = if (health.reachable) {
                                                 "服务在线：版本 ${health.version ?: "未知"} · 实例 ${health.instanceId?.take(8) ?: "-"}"
                                             } else {
-                                                "暂未连上 ${out.canonicalOrigin}（已禁用重定向与凭据携带）"
+                                                "暂未连上 ${out.canonicalOrigin}（已按安全策略禁用跳转）"
                                             }
                                         } catch (c: CancellationException) {
                                             throw c
@@ -328,7 +548,7 @@ fun DeploymentWizardScreen(
                                 },
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text(if (probing) "探测中…" else "无凭据探测健康")
+                                Text(if (probing) "探测中…" else "检查实例状态")
                             }
                         }
                         probeMessage?.let { msg ->
@@ -352,55 +572,9 @@ fun DeploymentWizardScreen(
                 WizardSnippetCard("Windows PowerShell 一键命令", out.powershellCommand) {
                     copyText("PowerShell 命令", out.powershellCommand)
                 }
-
-                if (connection.boundInstanceId != null && connection.relocationPublicKey != null) {
-                    Surface(shape = RoundedCornerShape(16.dp), color = InkTone.raised, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("域名迁移证明校验", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "将旧/新站点同一实例签发的 relocation-proof JSON 粘贴至此，本机 P-256 验签通过后可安全平滑迁移连接源。",
-                                style = InkText.caption,
-                                color = InkTone.soft,
-                            )
-                            OutlinedTextField(
-                                value = proofJsonInput,
-                                onValueChange = { if (it.length <= 16_384) proofJsonInput = it },
-                                label = { Text("粘贴 relocation-proof JSON") },
-                                minLines = 2,
-                                maxLines = 4,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Button(
-                                enabled = proofJsonInput.isNotBlank(),
-                                onClick = {
-                                    scope.launch {
-                                        migrationMessage = null
-                                        try {
-                                            val newCfg = ConnectionConfig.parseUserInput(out.connectUri)
-                                            val doc = wizardJson.decodeFromString<RelocationProofDocument>(proofJsonInput.trim())
-                                            val result = AppSync.get(context).relocateConnection(newCfg, doc)
-                                            migrationMessage = result.fold(
-                                                onSuccess = { "已验证 P-256 迁移证明并完成域名平滑切换，请在目标站点重新登录" },
-                                                onFailure = { it.message ?: "迁移证明校验或切换失败" },
-                                            )
-                                        } catch (c: CancellationException) {
-                                            throw c
-                                        } catch (err: Exception) {
-                                            migrationMessage = "迁移证明格式或签名无效：${err.message ?: ""}"
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("验签并切换至新域名")
-                            }
-                            migrationMessage?.let { msg ->
-                                Text(msg, style = InkText.caption, color = InkTone.text)
-                            }
-                        }
-                    }
-                }
             }
+
+            Spacer(Modifier.height(24.dp))
         }
     }
 }

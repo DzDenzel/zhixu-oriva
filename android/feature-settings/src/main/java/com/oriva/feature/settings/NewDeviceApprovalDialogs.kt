@@ -90,6 +90,7 @@ internal fun PendingApprovalWaitingDialog(
     var claiming by remember(requestId) { mutableStateOf(false) }
 
     var showOtpFallback by remember(requestId) { mutableStateOf(false) }
+    var showAdminConsoleFallback by remember(requestId) { mutableStateOf(false) }
     var maskedTarget by remember(requestId) { mutableStateOf<String?>(null) }
     var otpCode by remember(requestId) { mutableStateOf("") }
     var otpCooldown by remember(requestId) { mutableIntStateOf(0) }
@@ -346,26 +347,42 @@ internal fun PendingApprovalWaitingDialog(
                 }
 
                 if (supportsAdminConsole && status == "PENDING" && verificationCode.matches(Regex("[0-9]{6}"))) {
-                    val cmd = "sh deploy/approve-login.sh $requestId $verificationCode"
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = InkTone.raised,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("自建宿主机紧急审批命令", style = MaterialTheme.typography.titleSmall)
-                            Text("审批单 ID：$requestId", style = InkText.caption, color = InkTone.soft)
-                            Text(cmd, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
-                            TextButton(onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                val clip = ClipData.newPlainText("oriva-approve-cmd", cmd)
-                                clip.description.extras = android.os.PersistableBundle().apply {
-                                    putBoolean("android.content.extra.IS_SENSITIVE", true)
+                    val posixCmd = "sh deploy/approve-login.sh $requestId $verificationCode"
+                    val psCmd = "powershell -ExecutionPolicy Bypass -File .\\deploy\\approve-login.ps1 $requestId $verificationCode"
+                    if (!showAdminConsoleFallback) {
+                        OutlinedButton(
+                            onClick = { showAdminConsoleFallback = true },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                        ) {
+                            Text("通过宿主机控制台放行")
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = InkTone.raised,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("通过宿主机控制台放行", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "在自建服务器的项目目录运行适合宿主机的命令（审批单：$requestId）。",
+                                    style = InkText.caption,
+                                    color = InkTone.soft,
+                                )
+                                listOf("复制 POSIX 命令" to posixCmd, "复制 PowerShell 命令" to psCmd).forEach { (copyLabel, cmd) ->
+                                    Text(cmd, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                                    TextButton(onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        val clip = ClipData.newPlainText("oriva-approve-cmd", cmd)
+                                        clip.description.extras = android.os.PersistableBundle().apply {
+                                            putBoolean("android.content.extra.IS_SENSITIVE", true)
+                                        }
+                                        cm?.setPrimaryClip(clip)
+                                        statusMessage = "已复制宿主机审批命令"
+                                    }) {
+                                        Text(copyLabel)
+                                    }
                                 }
-                                cm?.setPrimaryClip(clip)
-                                statusMessage = "已复制宿主机审批命令"
-                            }) {
-                                Text("复制命令")
                             }
                         }
                     }
@@ -423,10 +440,16 @@ fun IncomingDeviceApprovalDialog(
                         )
                         val platformLabel = devicePlatformLabel(approval.candidatePlatform)
                         Text("平台：$platformLabel", style = InkText.caption, color = InkTone.soft)
-                        approval.candidateIp?.takeIf { it.isNotBlank() }?.let { ip ->
-                            val loc = approval.candidateLocation?.takeIf { it.isNotBlank() }
+                        approval.createdAt?.takeIf { it.isNotBlank() }?.let { loginAt ->
                             Text(
-                                if (loc != null) "来源 IP：$ip · $loc" else "来源 IP：$ip",
+                                "登录时间：${formatAtomicDeviceTime(loginAt)}",
+                                style = InkText.caption,
+                                color = InkTone.soft,
+                            )
+                        }
+                        formatDeviceLoginLocation(approval.candidateIp, approval.candidateLocation)?.let { place ->
+                            Text(
+                                "来源 IP：$place",
                                 style = InkText.caption,
                                 color = InkTone.soft,
                             )
