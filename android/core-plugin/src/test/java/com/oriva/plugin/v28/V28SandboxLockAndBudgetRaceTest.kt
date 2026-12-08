@@ -10,9 +10,12 @@ import com.oriva.plugin.EmptyPluginCapabilities
 import com.oriva.plugin.EmptyPluginQueryProvider
 import com.oriva.plugin.InstalledPluginRecord
 import com.oriva.plugin.JsRuntimeLimits
+import com.oriva.plugin.PluginAccountState
 import com.oriva.plugin.PluginArtifactIdentity
 import com.oriva.plugin.PluginCapability
 import com.oriva.plugin.PluginManifest
+import com.oriva.plugin.PluginPlatform
+import com.oriva.plugin.PluginSourceStore
 import com.oriva.plugin.PluginSourceType
 import com.oriva.plugin.PluginStateStore
 import com.oriva.plugin.PluginStorageProvider
@@ -34,6 +37,7 @@ import org.junit.Test
 import java.io.File
 import java.lang.reflect.Proxy
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -385,6 +389,241 @@ class V28SandboxLockAndBudgetRaceTest {
         assertEquals(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES, budget.currentReservedBytes())
 
         // Release Slot 1 -> total available MUST equal exact 384 KiB
+        budget.releaseSlot(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES)
+        assertEquals(0, budget.currentReservedBytes())
+        assertEquals(ProcessBinderBudget.MAX_TOTAL_WIRE_BYTES, budget.availableBytes())
+    }
+
+    @Test
+    fun pluginPlatformPublishesRevokedAuthEvenWhenOnCommittedThrowsOnDisableAndUninstall() {
+        val tempRoot = Files.createTempDirectory("oriva-plugin-platform-test").toFile()
+        val connector = object : SandboxSlotConnector {
+            override fun bindSlot(serviceClass: Class<out QuickJsSandboxService>, connection: ServiceConnection): Boolean = false
+            override fun unbindSlot(connection: ServiceConnection) = Unit
+            override fun openReadOnlyPfd(file: File): ParcelFileDescriptor? = null
+        }
+
+        try {
+            val stateStore = PluginStateStore(inMemoryPrefs())
+            val sourceStore = PluginSourceStore(inMemoryPrefs())
+            val sandboxPool = IsolatedJsSandboxPool(connector = connector)
+            val platform = PluginPlatform(stateStore, sourceStore, sandboxPool)
+            val scope = "inst\n30"
+            val pluginId = "auth-pub-js"
+            val identity = PluginArtifactIdentity(pluginId, "third-party", "1.0.0", thirdPartySigner)
+            val manifest = PluginManifest(
+                id = pluginId,
+                name = "Auth Pub JS",
+                version = "1.0.0",
+                contractVersion = 3,
+                entryPoint = "index.js",
+                sourceId = "third-party",
+                sourceType = PluginSourceType.THIRD_PARTY,
+                requiredCapabilities = emptySet(),
+                type = PluginType.JS,
+            )
+            val sha = "c".repeat(64)
+
+            platform.setActiveScope(scope)
+            val epoch = platform.accountProjectionEpoch(scope)!!
+            platform.projectAccount(
+                scope,
+                epoch,
+                mapOf(
+                    pluginId to PluginAccountState(
+                        sourceId = "third-party",
+                        version = "1.0.0",
+                        enabled = true,
+                        signerSha256 = thirdPartySigner,
+                    ),
+                ),
+            )
+            platform.stateStore.save(
+                InstalledPluginRecord(
+                    manifest = manifest,
+                    path = File(tempRoot, "auth.pljs").absolutePath,
+                    sha256 = sha,
+                    signerFingerprint = thirdPartySigner,
+                    enabled = true,
+                ),
+            )
+            platform.setGlobalEnabled(true)
+            platform.setSafeMode(false)
+            assertTrue(
+                "Plugin must initially be authorized in publishedAuthSnapshot",
+                platform.sandboxPool.publishedAuthSnapshot.get().isAuthorizedForOperation(scope, identity, null),
+            )
+
+            // 1) Disable with throwing onCommitted -> publishedAuthSnapshot MUST revoke immediately (even inside onCommitted) and stay revoked
+            val seenAuthorizedDuringDisableCommit = AtomicBoolean(true)
+            try {
+                platform.setPluginEnabled(identity, enabled = false) {
+                    seenAuthorizedDuringDisableCommit.set(
+                        platform.sandboxPool.publishedAuthSnapshot.get().isAuthorizedForOperation(scope, identity, null),
+                    )
+                    throw IllegalStateException("Simulated SQLite outbox failure on disable")
+                }
+                org.junit.Assert.fail("Expected onCommitted exception to propagate")
+            } catch (_: IllegalStateException) {
+                // Expected
+            }
+            assertFalse(seenAuthorizedDuringDisableCommit.get())
+            assertFalse(
+                "publishedAuthSnapshot MUST reflect disabled plugin even if onCommitted threw",
+                platform.sandboxPool.publishedAuthSnapshot.get().isAuthorizedForOperation(scope, identity, null),
+            )
+
+            // Re-enable cleanly, then test uninstall with throwing onCommitted
+            assertTrue(platform.setPluginEnabled(identity, enabled = true))
+            assertTrue(platform.sandboxPool.publishedAuthSnapshot.get().isAuthorizedForOperation(scope, identity, null))
+
+            val seenAuthorizedDuringUninstallCommit = AtomicBoolean(true)
+            try {
+                platform.uninstall(pluginId) {
+                    seenAuthorizedDuringUninstallCommit.set(
+                        platform.sandboxPool.publishedAuthSnapshot.get().isAuthorizedForOperation(scope, identity, null),
+                    )
+                    throw IllegalStateException("Simulated SQLite outbox failure on uninstall")
+                }
+                org.junit.Assert.fail("Expected onCommitted exception to propagate")
+            } catch (_: IllegalStateException) {
+                // Expected
+            }
+            assertFalse(seenAuthorizedDuringUninstallCommit.get())
+            assertFalse(
+                "publishedAuthSnapshot MUST reflect uninstalled plugin even if onCommitted threw",
+                platform.sandboxPool.publishedAuthSnapshot.get().isAuthorizedForOperation(scope, identity, null),
+            )
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun createHostCallbackStubFailureReleasesBinderBudgetAtMostOnceEvenAfterBinderDied() {
+        val budget = ProcessBinderBudget()
+        // Reserve Slot 1's 192 KiB independently so any double-release on Slot 0 would corrupt Slot 1's budget
+        assertTrue(budget.tryReserveSlot(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES))
+        assertEquals(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES, budget.availableBytes())
+
+        val isolatedUid = 99_303
+        val hostUid = 10_303
+        val identity = PluginArtifactIdentity("stub-fail-js", "third-party", "1.0.0", thirdPartySigner)
+        val sha = "d".repeat(64)
+        val scope = "inst\n40"
+
+        val linkedDeathRecipient = AtomicReference<IBinder.DeathRecipient?>()
+        val binderProxy = Proxy.newProxyInstance(
+            IBinder::class.java.classLoader,
+            arrayOf(IBinder::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "linkToDeath" -> {
+                    linkedDeathRecipient.set(args[0] as IBinder.DeathRecipient)
+                    Unit
+                }
+                "unlinkToDeath" -> Unit
+                "isBinderAlive", "pingBinder" -> true
+                else -> null
+            }
+        } as IBinder
+
+        val connector = object : SandboxSlotConnector {
+            override fun bindSlot(serviceClass: Class<out QuickJsSandboxService>, connection: ServiceConnection): Boolean {
+                connection.onServiceConnected(null, binderProxy)
+                return true
+            }
+            override fun unbindSlot(connection: ServiceConnection) = Unit
+            override fun openReadOnlyPfd(file: File): ParcelFileDescriptor? = null
+        }
+
+        val worker = object : IPluginSandboxWorker {
+            override fun asBinder(): IBinder = binderProxy
+            override fun handshakeHost(slotAuthNonce: ByteArray?, callback: IPluginSlotHandshakeCallback?) {
+                callback?.confirmSlotIdentity(slotAuthNonce)
+            }
+            override fun evaluate(
+                invocationId: Long,
+                slotGenerationEpoch: Long,
+                pluginId: String?,
+                artifactSha256: String?,
+                dataScopeDigest: String?,
+                entryPoint: String?,
+                artifactPfd: ParcelFileDescriptor?,
+                eventJsonUtf8: ByteArray?,
+                memoryBytes: Long,
+                stackBytes: Long,
+                timeoutMillis: Long,
+                callback: IPluginHostCallback?,
+            ): ByteArray = error("evaluate must not be invoked when createHostCallbackStub fails")
+        }
+
+        val pool = IsolatedJsSandboxPool(
+            binderBudget = budget,
+            circuitBreaker = PluginCrashCircuitBreaker(monotonicMs = System::currentTimeMillis),
+            monotonicNanos = System::nanoTime,
+            hostUidProvider = { hostUid },
+            callerUidProvider = { isolatedUid },
+            connector = connector,
+            workerFromBinder = { worker },
+            handshakeCallbackFactory = { handler ->
+                object : IPluginSlotHandshakeCallback {
+                    override fun asBinder(): IBinder = binderProxy
+                    override fun confirmSlotIdentity(slotAuthNonce: ByteArray?) = handler(slotAuthNonce)
+                }
+            },
+            hostCallbackFactory = { _ ->
+                throw IllegalStateException("Simulated createHostCallbackStub failure")
+            },
+        )
+        pool.publishAndReconcileAuthState(
+            SandboxPlatformEpochState(
+                activeScope = scope,
+                accountReady = true,
+                globalEnabled = true,
+                safeMode = false,
+                authorizedArtifacts = mapOf(
+                    identity to SandboxPlatformEpochState.AuthorizedPluginSpec(
+                        declaredCapabilities = emptySet(),
+                        signerTrusted = true,
+                        sourceType = PluginSourceType.THIRD_PARTY,
+                        sha256 = sha,
+                    ),
+                ),
+            ),
+        )
+
+        try {
+            pool.evaluate(
+                boundDataScope = scope,
+                identity = identity,
+                artifactFile = File("stub-fail.pljs"),
+                entryPoint = "index.js",
+                eventJson = "{}",
+                limits = JsRuntimeLimits(),
+                declaredCapabilities = emptySet(),
+                capabilities = EmptyPluginCapabilities,
+                queries = EmptyPluginQueryProvider,
+                storage = com.oriva.plugin.EmptyPluginStorageProvider,
+                isCurrent = { true },
+            )
+            org.junit.Assert.fail("Expected createHostCallbackStub failure to propagate")
+        } catch (_: IllegalStateException) {
+            // Expected
+        }
+
+        // finally released Slot 0's 192 KiB once; Slot 1's 192 KiB remains intact
+        assertEquals(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES, budget.currentReservedBytes())
+        assertEquals(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES, budget.availableBytes())
+
+        // Subsequent binderDied on Slot 0 MUST NOT release budget a second time!
+        linkedDeathRecipient.get()!!.binderDied()
+        assertEquals(
+            "binderDied after createHostCallbackStub failure must NOT double-release Slot 1's 192 KiB",
+            ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES,
+            budget.currentReservedBytes(),
+        )
+
         budget.releaseSlot(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES)
         assertEquals(0, budget.currentReservedBytes())
         assertEquals(ProcessBinderBudget.MAX_TOTAL_WIRE_BYTES, budget.availableBytes())

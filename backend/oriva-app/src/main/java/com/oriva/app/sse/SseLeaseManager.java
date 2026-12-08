@@ -76,6 +76,7 @@ public class SseLeaseManager implements DevicePresenceChecker {
     private static final DefaultRedisScript<List> ACQUIRE_FULL_SCRIPT = new DefaultRedisScript<>("""
             local userKey = KEYS[1]
             local devKey = KEYS[2]
+            local presenceKey = KEYS[3]
             local nowMs = tonumber(ARGV[1])
             local cutoff = nowMs - tonumber(ARGV[2])
             local connId = ARGV[3]
@@ -103,8 +104,36 @@ public class SseLeaseManager implements DevicePresenceChecker {
             redis.call('EXPIRE', userKey, ttlSec)
             redis.call('ZADD', devKey, nowMs, connId)
             redis.call('EXPIRE', devKey, ttlSec)
+            redis.call('SET', presenceKey, connId, 'EX', ttlSec)
             return {'OK', evicted}
             """, List.class);
+
+    private static final DefaultRedisScript<Long> RELEASE_PENDING_SCRIPT = new DefaultRedisScript<>("""
+            local aprKey = KEYS[1]
+            local userKey = KEYS[2]
+            local member = ARGV[1]
+
+            redis.call('ZREM', aprKey, member)
+            redis.call('ZREM', userKey, member)
+            return 1
+            """, Long.class);
+
+    private static final DefaultRedisScript<Long> RELEASE_FULL_SCRIPT = new DefaultRedisScript<>("""
+            local userKey = KEYS[1]
+            local devKey = KEYS[2]
+            local presenceKey = KEYS[3]
+            local connId = ARGV[1]
+            local nowMs = tonumber(ARGV[2])
+            local cutoff = nowMs - tonumber(ARGV[3])
+
+            redis.call('ZREM', userKey, connId)
+            redis.call('ZREM', devKey, connId)
+            redis.call('ZREMRANGEBYSCORE', devKey, '-inf', cutoff)
+            if redis.call('ZCARD', devKey) == 0 then
+                redis.call('DEL', presenceKey)
+            end
+            return 1
+            """, Long.class);
 
     private final StringRedisTemplate redis;
     private final AtomicLeaseRegistry fallbackRegistry = new AtomicLeaseRegistry();
@@ -156,7 +185,11 @@ public class SseLeaseManager implements DevicePresenceChecker {
             try {
                 List<?> res = redis.execute(
                         ACQUIRE_FULL_SCRIPT,
-                        List.of(KEY_USER_PREFIX + userId, KEY_DEV_PREFIX + userId + ":" + deviceId),
+                        List.of(
+                                KEY_USER_PREFIX + userId,
+                                KEY_DEV_PREFIX + userId + ":" + deviceId,
+                                KEY_PRESENCE_PREFIX + userId + ":" + deviceId
+                        ),
                         String.valueOf(nowMs),
                         String.valueOf(LEASE_TTL_MS),
                         connId,
@@ -169,13 +202,6 @@ public class SseLeaseManager implements DevicePresenceChecker {
                     String evicted = res.size() > 1 ? String.valueOf(res.get(1)) : null;
                     if (evicted != null && evicted.isEmpty()) {
                         evicted = null;
-                    }
-                    if (ok) {
-                        redis.opsForValue().set(
-                                KEY_PRESENCE_PREFIX + userId + ":" + deviceId,
-                                connId,
-                                Duration.ofMillis(LEASE_TTL_MS)
-                        );
                     }
                     return new LeaseAcquireResult(ok, evicted);
                 }
@@ -215,8 +241,9 @@ public class SseLeaseManager implements DevicePresenceChecker {
                 }
                 return;
             } catch (Exception ignored) {
-                // Fall back cleanly.
+                // Redis configured: do not fall back to process-local registry.
             }
+            return;
         }
         fallbackRegistry.refresh(session, nowMs);
     }
@@ -234,21 +261,26 @@ public class SseLeaseManager implements DevicePresenceChecker {
                 String userKey = KEY_USER_PREFIX + session.getUserId();
                 if (session.isPendingApproval()) {
                     String member = session.getApr() + "|" + session.getConnId();
-                    redis.opsForZSet().remove(KEY_APR_PREFIX + session.getUserId(), member);
-                    redis.opsForZSet().remove(userKey, member);
+                    redis.execute(
+                            RELEASE_PENDING_SCRIPT,
+                            List.of(KEY_APR_PREFIX + session.getUserId(), userKey),
+                            member
+                    );
                 } else {
                     String devKey = KEY_DEV_PREFIX + session.getUserId() + ":" + session.getDeviceId();
-                    redis.opsForZSet().remove(userKey, session.getConnId());
-                    redis.opsForZSet().remove(devKey, session.getConnId());
-                    Long devSize = redis.opsForZSet().zCard(devKey);
-                    if (devSize != null && devSize == 0L) {
-                        redis.delete(KEY_PRESENCE_PREFIX + session.getUserId() + ":" + session.getDeviceId());
-                    }
+                    String presenceKey = KEY_PRESENCE_PREFIX + session.getUserId() + ":" + session.getDeviceId();
+                    redis.execute(
+                            RELEASE_FULL_SCRIPT,
+                            List.of(userKey, devKey, presenceKey),
+                            session.getConnId(),
+                            String.valueOf(System.currentTimeMillis()),
+                            String.valueOf(LEASE_TTL_MS)
+                    );
                 }
-                return;
-            } catch (Exception ignored) {
-                // Fall back to atomic registry.
+            } catch (Exception ex) {
+                log.warn("SSE release failed on Redis error: {}", ex.toString());
             }
+            return;
         }
         fallbackRegistry.release(session);
     }

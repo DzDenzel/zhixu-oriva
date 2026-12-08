@@ -351,6 +351,163 @@ class V28RecycleBinAndCommitGateTest {
         )
     }
 
+    @Test
+    fun offlinePurgeJournalMatchedByClientIdSurvivesSnapshotReconcileWhileRemoteRemainsTrashed() = runBlocking {
+        val scope = "ns:test\n42"
+        val journals = mutableListOf(
+            JournalSnapshotEntity(
+                id = 55L,
+                userId = 42L,
+                clientId = "j-cid-55",
+                entryDate = "2026-12-08",
+                content = "待彻底删除的回收站记录",
+                status = 0,
+                version = 2L,
+                deletedAt = "2026-12-08T01:00:00Z",
+                scope = scope,
+            ),
+        )
+        val pending = mutableListOf<PendingRecordEntity>()
+        var nextPendingId = 100L
+        val inTx = AtomicBoolean(false)
+        val sqliteDb = Proxy.newProxyInstance(
+            SupportSQLiteDatabase::class.java.classLoader,
+            arrayOf(SupportSQLiteDatabase::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "beginTransaction", "beginTransactionNonExclusive" -> { inTx.set(true); Unit }
+                "setTransactionSuccessful" -> Unit
+                "endTransaction" -> { inTx.set(false); Unit }
+                "inTransaction" -> inTx.get()
+                "isOpen" -> true
+                "close" -> Unit
+                else -> null
+            }
+        } as SupportSQLiteDatabase
+        val dummyOpenHelper = Proxy.newProxyInstance(
+            SupportSQLiteOpenHelper::class.java.classLoader,
+            arrayOf(SupportSQLiteOpenHelper::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "getWritableDatabase", "getReadableDatabase" -> sqliteDb
+                "close" -> Unit
+                else -> null
+            }
+        } as SupportSQLiteOpenHelper
+
+        val db = object : OrivaDatabase() {
+            override val openHelper: SupportSQLiteOpenHelper get() = dummyOpenHelper
+            override val transactionExecutor: java.util.concurrent.Executor get() = java.util.concurrent.Executor { it.run() }
+            override val queryExecutor: java.util.concurrent.Executor get() = java.util.concurrent.Executor { it.run() }
+            override fun createOpenHelper(config: DatabaseConfiguration): SupportSQLiteOpenHelper = dummyOpenHelper
+            override fun createInvalidationTracker(): InvalidationTracker = InvalidationTracker(this, "journal_snapshot")
+            override fun clearAllTables() = Unit
+
+            override fun journalSnapshotDao() = object : JournalSnapshotDao {
+                override suspend fun upsertAll(items: List<JournalSnapshotEntity>) = items.forEach { item ->
+                    journals.removeAll { it.scope == item.scope && it.id == item.id }
+                    journals += item
+                }
+                override suspend fun active(scope: String) = journals.filter { it.scope == scope && it.status == 1 }
+                override suspend fun deleted(scope: String) = journals.filter { it.scope == scope && it.status == 0 && it.deletedAt != null }
+                override suspend fun all(scope: String) = journals.filter { it.scope == scope }
+                override suspend fun byId(scope: String, id: Long) = journals.firstOrNull { it.scope == scope && it.id == id }
+                override suspend fun delete(scope: String, id: Long) { journals.removeAll { it.scope == scope && it.id == id } }
+                override suspend fun replaceId(scope: String, localId: Long, serverId: Long) = Unit
+            }
+
+            override fun pendingRecordDao() = object : PendingRecordDao {
+                override fun updateSync(record: PendingRecordEntity) = error("Unexpected sync update")
+                override fun insertSync(record: PendingRecordEntity) = error("Unexpected sync insert")
+                override fun allSync(scope: String): List<PendingRecordEntity> = error("Unexpected sync read")
+                override fun deleteSync(scope: String, ids: List<Long>) = error("Unexpected sync delete")
+                override fun observeConfirmations(scope: String): Flow<List<PendingRecordEntity>> = emptyFlow()
+                override suspend fun update(record: PendingRecordEntity) {
+                    val idx = pending.indexOfFirst { it.id == record.id }
+                    if (idx >= 0) pending[idx] = record
+                }
+                override suspend fun insert(record: PendingRecordEntity) {
+                    val id = if (record.id == 0L) nextPendingId++ else record.id
+                    pending += record.copy(id = id)
+                }
+                override suspend fun countByClientId(scope: String, clientId: String) = pending.count { it.scope == scope && it.clientId == clientId }
+                override suspend fun all(scope: String) = pending.filter { it.scope == scope }
+                override suspend fun byClientId(scope: String, clientId: String) = pending.firstOrNull { it.scope == scope && it.clientId == clientId }
+                override suspend fun byId(scope: String, id: Long) = pending.firstOrNull { it.scope == scope && it.id == id }
+                override suspend fun delete(scope: String, ids: List<Long>) { pending.removeAll { it.scope == scope && it.id in ids } }
+                override suspend fun deleteByClientId(scope: String, clientId: String) { pending.removeAll { it.scope == scope && it.clientId == clientId } }
+                override suspend fun replaceProtectedPlanId(scope: String, oldId: Long, newId: Long) = Unit
+                override suspend fun behaviorDetails(scope: String) = emptyList<PendingRecordEntity>()
+            }
+
+            override fun planSnapshotDao() = Proxy.newProxyInstance(PlanSnapshotDao::class.java.classLoader, arrayOf(PlanSnapshotDao::class.java)) { _, _, _ -> emptyList<PlanSnapshotEntity>() } as PlanSnapshotDao
+            override fun strategySnapshotDao() = Proxy.newProxyInstance(StrategySnapshotDao::class.java.classLoader, arrayOf(StrategySnapshotDao::class.java)) { _, _, _ -> emptyList<StrategySnapshotEntity>() } as StrategySnapshotDao
+            override fun scheduleSnapshotDao() = Proxy.newProxyInstance(ScheduleSnapshotDao::class.java.classLoader, arrayOf(ScheduleSnapshotDao::class.java)) { _, _, _ -> emptyList<ScheduleSnapshotEntity>() } as ScheduleSnapshotDao
+            override fun behaviorAggregateDao() = Proxy.newProxyInstance(BehaviorAggregateDao::class.java.classLoader, arrayOf(BehaviorAggregateDao::class.java)) { _, _, _ -> emptyList<BehaviorAggregateEntity>() } as BehaviorAggregateDao
+            override fun executionHistoryDao() = Proxy.newProxyInstance(ExecutionHistoryDao::class.java.classLoader, arrayOf(ExecutionHistoryDao::class.java)) { _, _, _ -> emptyList<ExecutionHistoryEntity>() } as ExecutionHistoryDao
+            override fun planTypeSnapshotDao() = Proxy.newProxyInstance(PlanTypeSnapshotDao::class.java.classLoader, arrayOf(PlanTypeSnapshotDao::class.java)) { _, _, _ -> emptyList<PlanTypeSnapshotEntity>() } as PlanTypeSnapshotDao
+            override fun behaviorHistoryDao() = Proxy.newProxyInstance(BehaviorHistoryDao::class.java.classLoader, arrayOf(BehaviorHistoryDao::class.java)) { _, _, _ -> emptyList<BehaviorHistoryEntity>() } as BehaviorHistoryDao
+            override fun userPluginDao() = Proxy.newProxyInstance(UserPluginDao::class.java.classLoader, arrayOf(UserPluginDao::class.java)) { _, _, _ -> emptyList<UserPluginEntity>() } as UserPluginDao
+            override fun pluginRecordDao() = Proxy.newProxyInstance(PluginRecordDao::class.java.classLoader, arrayOf(PluginRecordDao::class.java)) { _, _, _ -> emptyList<PluginRecordEntity>() } as PluginRecordDao
+            override fun relocationNonceDao() = Proxy.newProxyInstance(RelocationNonceDao::class.java.classLoader, arrayOf(RelocationNonceDao::class.java)) { _, _, _ -> emptyList<String>() } as RelocationNonceDao
+        }
+
+        val runner = RecordScopeRunner(database = db, historyScope = { scope }, txRunner = { it() })
+        val recordStore = com.oriva.app.record.RecordStore.forUnitTest(db, historyScope = { scope })
+        val journalStore = JournalLocalStore(runner) { id -> pending.firstOrNull { it.scope == scope && it.id == id } }
+        val reconciler = SnapshotReconciler(db, recordStore) {}
+
+        journalStore.purgeJournal(55L)
+        assertEquals(1, pending.count { it.type == "journal_upsert" })
+
+        // 1) localId (55) is absent from remoteJournalIds, matched via clientId to targetRemote (id = 77)
+        // which is still in Recycle Bin (status = 0, deletedAt != null) -> PURGE MUST survive and rebind!
+        reconciler.reconcile(
+            remotePlans = emptyList(),
+            remoteStrategies = emptyList(),
+            remoteSchedules = emptyList(),
+            remoteJournals = listOf(
+                SyncJournalView(
+                    id = 77L,
+                    userId = 42L,
+                    clientId = "j-cid-55",
+                    entryDate = "2026-12-08",
+                    content = "待彻底删除的回收站记录",
+                    status = 0,
+                    version = 4L,
+                    deletedAt = "2026-12-08T01:00:00Z",
+                ),
+            ),
+        )
+        val survivingRow = pending.single { it.type == "journal_upsert" }
+        val survivingQueued = Json.decodeFromString<JournalPendingUpsert>(survivingRow.payload.orEmpty())
+        assertEquals("PURGE", survivingQueued.item.operation)
+        assertEquals(0, survivingQueued.item.status)
+        assertEquals(77L, survivingQueued.localId)
+        assertEquals(null, journals.single { it.id == 77L }.deletedAt)
+
+        // 2) Once targetRemote is purged remotely (status = 0, deletedAt == null) -> PURGE cleans up
+        reconciler.reconcile(
+            remotePlans = emptyList(),
+            remoteStrategies = emptyList(),
+            remoteSchedules = emptyList(),
+            remoteJournals = listOf(
+                SyncJournalView(
+                    id = 77L,
+                    userId = 42L,
+                    clientId = "j-cid-55",
+                    entryDate = "2026-12-08",
+                    content = "",
+                    status = 0,
+                    version = 5L,
+                    deletedAt = null,
+                ),
+            ),
+        )
+        assertEquals(0, pending.count { it.type == "journal_upsert" })
+        assertEquals(0, pending.count { it.type == "sync_conflict" })
+    }
+
     private fun shouldScheduleOnRestore(triggerAtMs: Long, nowMs: Long): Boolean = triggerAtMs > nowMs
 
     /**

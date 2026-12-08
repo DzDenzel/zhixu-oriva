@@ -161,11 +161,11 @@ internal class SnapshotReconciler(
                         if (hasConcurrentDestPending) {
                             journals.upsertAll(listOf(currentSnapshot))
                             markConflict(lastRow, remote)
-                        } else if (lastQueued.item.status == 0 && targetRemote.status == 0) {
+                        } else if (targetRemote.status == 0 && canDropZeroStatusPending(lastQueued, targetRemote)) {
                             pending.delete(groupRows.map { it.id })
                             pending.deleteByClientId("conflict:journal:$oldLocalId")
                             journals.delete(oldLocalId)
-                        } else if (sameJournalContent(lastQueued.item, targetRemote)) {
+                        } else if (lastQueued.item.operation != "PURGE" && sameJournalContent(lastQueued.item, targetRemote)) {
                             pending.delete(groupRows.map { it.id })
                             pending.deleteByClientId("conflict:journal:$oldLocalId")
                             journals.delete(oldLocalId)
@@ -208,13 +208,10 @@ internal class SnapshotReconciler(
                 val queued = Json.decodeFromString<JournalPendingUpsert>(row.payload.orEmpty())
                 if (queued.localId > 0 && queued.localId in remoteJournalIds) {
                     val remoteJournal = remoteJournalById.getValue(queued.localId)
-                    if (queued.item.status == 0 && queued.localId !in activeJournalIds) {
-                        val purgingCurrentTrash = queued.item.operation == "PURGE" && remoteJournal.deletedAt != null
-                        if (!purgingCurrentTrash) {
-                            val key = requireNotNull(row.syncEntityKey())
-                            pending.delete(pending.all().filter { it.syncEntityKey() == key && it.id <= row.id }.map { it.id })
-                            pending.deleteByClientId("conflict:$key")
-                        }
+                    if (queued.localId !in activeJournalIds && canDropZeroStatusPending(queued, remoteJournal)) {
+                        val key = requireNotNull(row.syncEntityKey())
+                        pending.delete(pending.all().filter { it.syncEntityKey() == key && it.id <= row.id }.map { it.id })
+                        pending.deleteByClientId("conflict:$key")
                     } else if (queued.item.status == 1 && queued.localId !in activeJournalIds) {
                         val restoringCurrentTrash = queued.item.operation == "RESTORE" &&
                             remoteJournal.deletedAt != null && queued.baseVersion == remoteJournal.version
@@ -434,6 +431,9 @@ private fun reconstructJournalSnapshot(
     version = queued.baseVersion ?: 0L,
     scope = scope,
 )
+
+private fun canDropZeroStatusPending(queued: JournalPendingUpsert, remote: SyncJournalView): Boolean =
+    queued.item.status == 0 && !(queued.item.operation == "PURGE" && remote.deletedAt != null)
 
 private fun sameJournalContent(item: SyncJournalItem, remote: SyncJournalView): Boolean =
     item.entryDate == remote.entryDate &&

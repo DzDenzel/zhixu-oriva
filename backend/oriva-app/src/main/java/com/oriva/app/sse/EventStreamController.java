@@ -161,6 +161,7 @@ public class EventStreamController {
         boolean leaseAcquired = false;
         boolean sessionRegistered = false;
         AsyncContext asyncContext = null;
+        SseSession createdSession = null;
         SseSession registeredSession = null;
         try {
             SseLeaseManager.LeaseAcquireResult lease = pendingApproval
@@ -204,6 +205,7 @@ public class EventStreamController {
                     out,
                     null
             );
+            createdSession = session;
 
             if (asyncContext != null) {
                 asyncContext.addListener(new AsyncListener() {
@@ -241,15 +243,12 @@ public class EventStreamController {
             throw ex;
         } finally {
             if (!sessionRegistered) {
-                if (asyncContext != null) {
-                    try {
-                        asyncContext.complete();
-                    } catch (Throwable ignored) {
-                    }
+                if (createdSession != null) {
+                    sseHub.detachFromMemory(createdSession);
                 }
-                if (leaseAcquired) {
+                if (leaseAcquired && (createdSession == null || createdSession.markCleanupDispatched())) {
                     try {
-                        leaseManager.release(new SseSession(
+                        SseSession cleanupTarget = createdSession != null ? createdSession : new SseSession(
                                 connId,
                                 userId,
                                 pendingApproval ? null : deviceId,
@@ -262,11 +261,18 @@ public class EventStreamController {
                                 response,
                                 null,
                                 null
-                        ));
+                        );
+                        leaseManager.release(cleanupTarget);
                     } catch (Throwable ignored) {
                     }
                 }
-                sseHub.releaseNodeSlot();
+                sseHub.releaseNodeSlotOnce(createdSession);
+                if (asyncContext != null) {
+                    try {
+                        asyncContext.complete();
+                    } catch (Throwable ignored) {
+                    }
+                }
             }
         }
     }

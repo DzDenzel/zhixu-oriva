@@ -33,10 +33,19 @@ object PluginTrustAnchors {
 }
 
 /** Process-wide façade shared by settings UI and the single host accessibility service. */
-class PluginPlatform private constructor(context: Context) {
-    private val appContext = context.applicationContext
-    internal val stateStore = PluginStateStore(appContext)
-    private val sourceStore = PluginSourceStore(appContext)
+class PluginPlatform internal constructor(
+    internal val stateStore: PluginStateStore,
+    private val sourceStore: PluginSourceStore,
+    internal val sandboxPool: com.oriva.plugin.sandbox.IsolatedJsSandboxPool,
+    private val appContext: Context? = null,
+) {
+    private constructor(context: Context) : this(
+        stateStore = PluginStateStore(context.applicationContext),
+        sourceStore = PluginSourceStore(context.applicationContext),
+        sandboxPool = com.oriva.plugin.sandbox.IsolatedJsSandboxPool(context.applicationContext),
+        appContext = context.applicationContext,
+    )
+
     private val currentSnapshot = MutableStateFlow(stateStore.snapshot())
     val snapshots = currentSnapshot.asStateFlow()
     private val currentCustomSources = MutableStateFlow(sourceStore.list())
@@ -46,7 +55,6 @@ class PluginPlatform private constructor(context: Context) {
     private val verifier = SignedJarPluginPackageVerifier {
         PluginSourcePolicy.mergeTrustAnchors(PluginTrustAnchors.fingerprintsBySource, sourceStore.list())
     }
-    internal val sandboxPool = com.oriva.plugin.sandbox.IsolatedJsSandboxPool(appContext)
     private val loader = ExternalPluginLoader(appContext, verifier, stateStore, sandboxPool)
     @Volatile
     var onCircuitBreakerPersistedDisable: ((scope: String, identity: PluginArtifactIdentity, reason: String) -> Unit)? = null
@@ -60,12 +68,15 @@ class PluginPlatform private constructor(context: Context) {
     private var globalSwitchEpoch = 0L
     private var intentSequence = 0L
     private var scopeEpoch = 0L
-    private val installer = PluginInstaller(
-        downloader = HttpPluginDownloader(),
-        verifier = verifier,
-        artifactStore = FilePluginArtifactStore(appContext),
-        tempFileFactory = { File.createTempFile("download-", ".plp", appContext.cacheDir) },
-    )
+    private val installer by lazy {
+        val ctx = requireNotNull(appContext) { "Android context required for plugin installation" }
+        PluginInstaller(
+            downloader = HttpPluginDownloader(),
+            verifier = verifier,
+            artifactStore = FilePluginArtifactStore(ctx),
+            tempFileFactory = { File.createTempFile("download-", ".plp", ctx.cacheDir) },
+        )
+    }
 
     private fun bumpIntentEpoch(id: String): Long =
         (++intentSequence).also { intentEpochs[id] = it }
@@ -249,8 +260,7 @@ class PluginPlatform private constructor(context: Context) {
                             if (enableAfterInstall && updateGlobalEnabled && globalSwitchEpoch == switchEpoch) {
                                 stateStore.setGlobalEnabled(true)
                             }
-                            onInstalled(record)
-                            reload()
+                            commitAndPublishLocked { onInstalled(record) }
                             outcome = result
                         }
                     }
@@ -285,8 +295,7 @@ class PluginPlatform private constructor(context: Context) {
             globalSwitchEpoch++
             stateStore.setGlobalEnabled(true)
         }
-        onCommitted()
-        reload()
+        commitAndPublishLocked(revokeBeforeCommit = !enabled) { onCommitted() }
         true
     }
 
@@ -300,7 +309,9 @@ class PluginPlatform private constructor(context: Context) {
         if (!hasMatchingArtifact(scope, identity)) return@synchronized false
         val id = identity.pluginId
         bumpIntentEpoch(id)
-        stateStore.setConfigJson(id, configJson).also { changed -> if (changed) { onCommitted(); reload() } }
+        stateStore.setConfigJson(id, configJson).also { changed ->
+            if (changed) commitAndPublishLocked { onCommitted() }
+        }
     }
 
     fun previewCloudUpdateApproval(
@@ -323,9 +334,7 @@ class PluginPlatform private constructor(context: Context) {
         if (!matchesScope(scope) || !hasMatchingArtifact(scope, identity)) return@synchronized false
         val updated = stateStore.clearCloudUpdateApproval(identity, expectedSyncVersion) ?: return@synchronized false
         bumpIntentEpoch(identity.pluginId)
-        onCommitted(updated)
-        currentSnapshot.value = stateStore.snapshot()
-        publishSandboxAuthStateLocked()
+        commitAndPublishLocked { onCommitted(updated) }
         true
     }
 
@@ -366,9 +375,7 @@ class PluginPlatform private constructor(context: Context) {
         ).also { changed ->
             if (changed) {
                 bumpIntentEpoch(pluginId)
-                onCommitted()
-                currentSnapshot.value = stateStore.snapshot()
-                publishSandboxAuthStateLocked()
+                commitAndPublishLocked { onCommitted() }
             }
         }
     }
@@ -423,9 +430,24 @@ class PluginPlatform private constructor(context: Context) {
                 if (activeScope != null && previousRecord != null) {
                     sandboxPool.resetCircuitBreaker(activeScope, previousRecord.identity)
                 }
-                onCommitted()
-                reload()
+                commitAndPublishLocked(revokeBeforeCommit = true) { onCommitted() }
             }
+        }
+    }
+
+    private inline fun commitAndPublishLocked(
+        revokeBeforeCommit: Boolean = false,
+        onCommitted: () -> Unit,
+    ) {
+        if (revokeBeforeCommit) {
+            publishSandboxAuthStateLocked()
+        }
+        try {
+            onCommitted()
+        } finally {
+            currentSnapshot.value = stateStore.snapshot()
+            publishSandboxAuthStateLocked()
+            reload()
         }
     }
 

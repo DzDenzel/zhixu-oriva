@@ -207,8 +207,11 @@ object PluginSourcePolicy {
             (address.address.size == 16 && address.address[0].toInt() and 0xfe == 0xfc)
 }
 
-class PluginSourceStore(context: Context) {
-    private val preferences = context.applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+class PluginSourceStore internal constructor(private val preferences: android.content.SharedPreferences) {
+    constructor(context: Context) : this(
+        context.applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE),
+    )
+
     private val json = Json { ignoreUnknownKeys = true }
 
     @Synchronized

@@ -145,7 +145,7 @@ class IsolatedJsSandboxPool internal constructor(
     }
 
     private val slotLock = Any()
-    private val publishedAuthSnapshot = AtomicReference(SandboxPlatformEpochState.EMPTY)
+    internal val publishedAuthSnapshot = AtomicReference(SandboxPlatformEpochState.EMPTY)
     private var nextInvocationId: Long = 0L
     private val slots = arrayOf(
         SlotEntry(0, QuickJsSandboxService.Slot0::class.java),
@@ -254,21 +254,12 @@ class IsolatedJsSandboxPool internal constructor(
                 ) {
                     return@synchronized null
                 }
-                slot.idleUnbindTask?.cancel(false)
-                slot.idleUnbindTask = null
-                val epoch = ++slot.slotGenerationEpoch
-                val invId = ++nextInvocationId
+                val worker = slot.worker ?: return@synchronized null
+                val epoch = slot.slotGenerationEpoch + 1
+                val invId = nextInvocationId + 1
                 val expectedIsoUid = slot.pinnedIsolatedUid
                 val needsPfd = !slot.artifactUploadedToProcess
                 val deadlineNanos = monotonicNanos() + TimeUnit.MILLISECONDS.toNanos(evalTimeoutMs)
-                val worker = slot.worker ?: return@synchronized null
-
-                slot.state = SlotState.RUNNING
-                slot.invocationActive = true
-                slot.activeInvocationId = invId
-                slot.invocationDeadlineNanos = deadlineNanos
-                slot.budgetReservedForSlot = true
-                slot.budgetReservationEpoch = epoch
 
                 val callbackStub = createHostCallbackStub(
                     slot = slot,
@@ -284,10 +275,22 @@ class IsolatedJsSandboxPool internal constructor(
                     invocationBudget = invocationBudget,
                     isCurrent = isCurrent,
                 )
+
+                // Commit slot ownership, budget transfer, and setupEpoch atomically as non-throwing tail.
+                slot.idleUnbindTask?.cancel(false)
+                slot.idleUnbindTask = null
+                slot.slotGenerationEpoch = epoch
+                nextInvocationId = invId
+                slot.state = SlotState.RUNNING
+                slot.invocationActive = true
+                slot.activeInvocationId = invId
+                slot.invocationDeadlineNanos = deadlineNanos
                 slot.activeCallbackStub = callbackStub
+                slot.budgetReservedForSlot = true
+                slot.budgetReservationEpoch = epoch
+                setupEpoch = epoch
                 ActiveInvocationSetup(invId, epoch, needsPfd, worker, callbackStub)
             } ?: return SandboxEvalResult.FailedOpen("沙箱槽位状态已变更")
-            setupEpoch = setup.epoch
 
             if (setup.needsPfd) {
                 artifactPfd = runCatching { connector.openReadOnlyPfd(artifactFile) }.getOrElse {

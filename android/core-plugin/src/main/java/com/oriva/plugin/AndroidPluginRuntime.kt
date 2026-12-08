@@ -352,7 +352,7 @@ class FilePluginArtifactStore(context: Context) : PluginArtifactStore {
 }
 
 class ExternalPluginLoader(
-    private val context: Context,
+    private val context: Context?,
     private val verifier: PluginPackageVerifier,
     private val stateStore: PluginStateStore,
     private val sandboxPool: com.oriva.plugin.sandbox.IsolatedJsSandboxPool? = null,
@@ -444,14 +444,15 @@ class ExternalPluginLoader(
                     instance.initialize()
                     return@runCatching LoadedPlugin(record.manifest, instance, identity)
                 }
+                val hostContext = requireNotNull(context) { "Android context required for DEX plugin loading" }
                 if (!DexExecutionPolicy.isAllowedDex(record.manifest, verified.signerFingerprint)) {
-                    File(context.codeCacheDir, "plugin-dex/${record.manifest.id}").deleteRecursively()
+                    File(hostContext.codeCacheDir, "plugin-dex/${record.manifest.id}").deleteRecursively()
                     DexExecutionPolicy.requireOfficialBuiltInDex(record.manifest, verified.signerFingerprint)
                 }
-                val optimized = File(context.codeCacheDir, "plugin-dex/${record.manifest.id}").apply { mkdirs() }
-                val loader = DexClassLoader(artifact.absolutePath, optimized.absolutePath, null, context.classLoader)
+                val optimized = File(hostContext.codeCacheDir, "plugin-dex/${record.manifest.id}").apply { mkdirs() }
+                val loader = DexClassLoader(artifact.absolutePath, optimized.absolutePath, null, hostContext.classLoader)
                 require(record.manifest.id.matches(Regex("[A-Za-z0-9._-]+")) && record.manifest.id !in setOf(".", "..")) { "Unsafe plugin state id" }
-                val directory = scopedPluginStateDirectory(context.filesDir, scope, identity)
+                val directory = scopedPluginStateDirectory(hostContext.filesDir, scope, identity)
                 if (!runtimeCurrent()) return@mapNotNull null
                 val instance = instantiatePluginEntry(loader.loadClass(record.manifest.entryPoint), directory)
                 LoadedPlugin(record.manifest, instance, identity)

@@ -101,16 +101,20 @@ class V28SseHardAbortAndCrossNodeRevokeTest {
                     org.springframework.util.ClassUtils.getAllInterfaces(delegate),
                     (proxy, method, args) -> {
                         String name = method.getName();
-                        boolean isCleanup = "zRem".equals(name) || "del".equals(name) || "unlink".equals(name);
+                        boolean isCleanup = "zRem".equals(name)
+                                || "del".equals(name)
+                                || "unlink".equals(name)
+                                || (("eval".equals(name) || "evalSha".equals(name))
+                                    && Thread.currentThread().getName().startsWith("oriva-sse-redis-cleanup"));
                         if (isCleanup && DELAY_ENABLED.get()) {
                             DELAYED_CLEANUP_CALLS.incrementAndGet();
                             Thread.sleep(INJECTED_REDIS_CLEANUP_DELAY_MS);
                             try {
-                                return method.invoke(delegate, args);
+                                Object result = method.invoke(delegate, args);
+                                COMPLETED_CLEANUP_CALLS.incrementAndGet();
+                                return result;
                             } catch (InvocationTargetException ex) {
                                 throw ex.getTargetException();
-                            } finally {
-                                COMPLETED_CLEANUP_CALLS.incrementAndGet();
                             }
                         }
                         try {

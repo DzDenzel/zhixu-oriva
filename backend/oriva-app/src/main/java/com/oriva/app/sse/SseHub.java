@@ -30,6 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -164,6 +165,12 @@ public class SseHub implements SseEventPublisher, MessageListener {
         activeNodeConnections.updateAndGet(c -> Math.max(0, c - 1));
     }
 
+    public void releaseNodeSlotOnce(SseSession session) {
+        if (session == null || session.markNodeSlotReleased()) {
+            releaseNodeSlot();
+        }
+    }
+
     public int activeNodeSlotCount() {
         return activeNodeConnections.get();
     }
@@ -171,13 +178,23 @@ public class SseHub implements SseEventPublisher, MessageListener {
     public void registerSession(SseSession session) {
         sessionsByConnId.put(session.getConnId(), session);
         sessionsByUser.computeIfAbsent(session.getUserId(), k -> ConcurrentHashMap.newKeySet()).add(session);
-        long delayMs = Math.max(0L, session.getHardExpiresAtMs() - System.currentTimeMillis());
-        String reason = session.isTtlLimitedByRotation() ? "ttl_rotate" : "token_expired";
-        session.setDeadlineFuture(deadlineScheduler.schedule(
-                () -> terminateSessionHard(session, reason),
-                delayMs,
-                TimeUnit.MILLISECONDS
-        ));
+        try {
+            long delayMs = Math.max(0L, session.getHardExpiresAtMs() - System.currentTimeMillis());
+            String reason = session.isTtlLimitedByRotation() ? "ttl_rotate" : "token_expired";
+            ScheduledFuture<?> future = deadlineScheduler.schedule(
+                    () -> terminateSessionHard(session, reason),
+                    delayMs,
+                    TimeUnit.MILLISECONDS
+            );
+            session.setDeadlineFuture(future);
+            if (session.isClosed()) {
+                future.cancel(false);
+                detachFromMemory(session);
+            }
+        } catch (Throwable ex) {
+            detachFromMemory(session);
+            throw ex;
+        }
     }
 
     public void detachFromMemory(SseSession session) {
@@ -214,9 +231,7 @@ public class SseHub implements SseEventPublisher, MessageListener {
                 abortScheduler,
                 () -> {
                     detachFromMemory(session);
-                    if (session.markNodeSlotReleased()) {
-                        releaseNodeSlot();
-                    }
+                    releaseNodeSlotOnce(session);
                     if (session.markCleanupDispatched()) {
                         redisLeaseCleanupExecutor.execute(() -> {
                             try {
