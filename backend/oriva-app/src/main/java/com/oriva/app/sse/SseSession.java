@@ -39,8 +39,11 @@ public final class SseSession {
     private final HttpServletResponse response;
     private final OutputStream outputStream;
 
+    private record QueuedFrame(byte[] bytes, Runnable onWriteSuccess) {
+    }
+
     private final Object queueLock = new Object();
-    private final ArrayDeque<byte[]> queue = new ArrayDeque<>();
+    private final ArrayDeque<QueuedFrame> queue = new ArrayDeque<>();
     private int queuedBytes = 0;
     private boolean writeLoopScheduled = false;
 
@@ -120,6 +123,15 @@ public final class SseSession {
      */
     public boolean enqueueFrame(String frameText, ExecutorService writerExecutor,
                                 ScheduledExecutorService abortScheduler, SseHub hub) {
+        return enqueueFrame(frameText, writerExecutor, abortScheduler, hub, null);
+    }
+
+    /**
+     * 入队帧并异步刷流；仅在底层 write 与 flush 成功且会话仍未关闭后执行 {@code onWriteSuccess}。
+     */
+    public boolean enqueueFrame(String frameText, ExecutorService writerExecutor,
+                                ScheduledExecutorService abortScheduler, SseHub hub,
+                                Runnable onWriteSuccess) {
         if (closed.get()) {
             return false;
         }
@@ -141,7 +153,7 @@ public final class SseSession {
             if (queue.size() >= MAX_QUEUE_FRAMES || queuedBytes + bytes.length > MAX_QUEUE_BYTES) {
                 scheduleWriter = false;
             } else {
-                queue.addLast(bytes);
+                queue.addLast(new QueuedFrame(bytes, onWriteSuccess));
                 queuedBytes += bytes.length;
                 if (!writeLoopScheduled) {
                     writeLoopScheduled = true;
@@ -164,14 +176,14 @@ public final class SseSession {
 
     private void drainQueue(ScheduledExecutorService abortScheduler, SseHub hub) {
         while (!closed.get()) {
-            byte[] next;
+            QueuedFrame next;
             synchronized (queueLock) {
                 next = queue.pollFirst();
                 if (next == null) {
                     writeLoopScheduled = false;
                     return;
                 }
-                queuedBytes -= next.length;
+                queuedBytes -= next.bytes().length;
             }
             // Pre-write expiry gate
             if (System.currentTimeMillis() >= hardExpiresAtMs) {
@@ -184,15 +196,23 @@ public final class SseSession {
                     TimeUnit.MILLISECONDS
             );
             writeInProgress = true;
+            boolean writeSucceeded = false;
             try {
-                outputStream.write(next);
+                outputStream.write(next.bytes());
                 outputStream.flush();
+                writeSucceeded = true;
             } catch (Throwable ex) {
                 hub.terminateSessionHard(this, "write_error");
                 return;
             } finally {
                 writeInProgress = false;
                 slowWatchdog.cancel(false);
+            }
+            if (writeSucceeded && next.onWriteSuccess() != null && !closed.get()) {
+                try {
+                    next.onWriteSuccess().run();
+                } catch (Throwable ignored) {
+                }
             }
         }
     }

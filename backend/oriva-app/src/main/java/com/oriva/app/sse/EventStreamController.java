@@ -246,32 +246,29 @@ public class EventStreamController {
                 if (createdSession != null) {
                     sseHub.detachFromMemory(createdSession);
                 }
-                if (leaseAcquired && (createdSession == null || createdSession.markCleanupDispatched())) {
-                    try {
-                        SseSession cleanupTarget = createdSession != null ? createdSession : new SseSession(
-                                connId,
-                                userId,
-                                pendingApproval ? null : deviceId,
-                                apr,
-                                jti,
-                                pendingApproval,
-                                hardExpiresAtMs,
-                                ttlLimitedByRotation,
-                                null,
-                                response,
-                                null,
-                                null
-                        );
-                        leaseManager.release(cleanupTarget);
-                    } catch (Throwable ignored) {
-                    }
-                }
                 sseHub.releaseNodeSlotOnce(createdSession);
                 if (asyncContext != null) {
                     try {
                         asyncContext.complete();
                     } catch (Throwable ignored) {
                     }
+                }
+                if (leaseAcquired) {
+                    SseSession cleanupTarget = createdSession != null ? createdSession : new SseSession(
+                            connId,
+                            userId,
+                            pendingApproval ? null : deviceId,
+                            apr,
+                            jti,
+                            pendingApproval,
+                            hardExpiresAtMs,
+                            ttlLimitedByRotation,
+                            null,
+                            response,
+                            null,
+                            null
+                    );
+                    sseHub.dispatchLeaseReleaseAsync(cleanupTarget);
                 }
             }
         }

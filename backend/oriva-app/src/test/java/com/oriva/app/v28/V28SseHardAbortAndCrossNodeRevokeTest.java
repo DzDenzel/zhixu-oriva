@@ -2,6 +2,8 @@ package com.oriva.app.v28;
 
 import com.oriva.OrivaApplication;
 import com.oriva.account.service.DeviceService;
+import com.oriva.app.sse.SseLeaseManager;
+import com.oriva.app.sse.SseSession;
 import com.oriva.common.auth.JwtUtil;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
@@ -15,6 +17,9 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.redis.connection.RedisConnection;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
+import org.springframework.data.redis.connection.RedisPassword;
+import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.io.BufferedInputStream;
@@ -265,6 +270,80 @@ class V28SseHardAbortAndCrossNodeRevokeTest {
         } finally {
             DelayedRedisCleanupConfig.DELAY_ENABLED.set(false);
             dropSchema(schemaName);
+        }
+    }
+
+    @Test
+    void realRedisLuaRefreshRenewsExistingLeaseAndNeverRecreatesReleasedKeys() {
+        RedisStandaloneConfiguration cfg = new RedisStandaloneConfiguration(
+                env("F37_REDIS_HOST", "127.0.0.1"),
+                Integer.parseInt(env("F37_REDIS_PORT", "6379"))
+        );
+        String redisPassword = env("F37_REDIS_PASSWORD", env("ORIVA_REDIS_PASSWORD", env("PLANLOCK_REDIS_PASSWORD", "")));
+        if (!redisPassword.isEmpty()) {
+            cfg.setPassword(RedisPassword.of(redisPassword));
+        }
+        LettuceConnectionFactory factory = new LettuceConnectionFactory(cfg);
+        factory.afterPropertiesSet();
+        StringRedisTemplate redis = new StringRedisTemplate(factory);
+        redis.afterPropertiesSet();
+
+        long userId = 994_001L + (System.nanoTime() % 100_000L);
+        long deviceId = 88L;
+        String fullConnId = "node-test:full-" + UUID.randomUUID();
+        String aprId = "apr_0123456789abcdef0123456789abcdef";
+        String pendingConnId = "node-test:pend-" + UUID.randomUUID();
+        String pendingMember = aprId + "|" + pendingConnId;
+
+        String userKey = "oriva:sse:conn:user:" + userId;
+        String devKey = "oriva:sse:conn:dev:" + userId + ":" + deviceId;
+        String presenceKey = "oriva:sse:presence:" + userId + ":" + deviceId;
+        String aprKey = "oriva:sse:conn:apr:" + userId;
+
+        try {
+            SseLeaseManager manager = new SseLeaseManager(redis);
+            long t0 = System.currentTimeMillis();
+
+            // 1) Full stream: acquire -> refresh updates score -> release removes -> refresh does NOT recreate
+            assertThat(manager.acquireFull(userId, deviceId, fullConnId, t0).allowed()).isTrue();
+            SseSession fullSession = new SseSession(
+                    fullConnId, userId, deviceId, null, "jti-f", false, t0 + 120_000L, false, null, null, null, null);
+
+            long t1 = t0 + 5_000L;
+            manager.refresh(fullSession, t1);
+            assertThat(redis.opsForZSet().score(userKey, fullConnId)).isEqualTo((double) t1);
+            assertThat(redis.opsForZSet().score(devKey, fullConnId)).isEqualTo((double) t1);
+            assertThat(redis.opsForValue().get(presenceKey)).isEqualTo(fullConnId);
+
+            manager.release(fullSession);
+            assertThat(redis.opsForZSet().score(userKey, fullConnId)).isNull();
+            assertThat(redis.opsForZSet().score(devKey, fullConnId)).isNull();
+            assertThat(redis.hasKey(presenceKey)).isFalse();
+
+            manager.refresh(fullSession, t1 + 1_000L);
+            assertThat(redis.opsForZSet().score(userKey, fullConnId)).isNull();
+            assertThat(redis.opsForZSet().score(devKey, fullConnId)).isNull();
+            assertThat(redis.hasKey(presenceKey)).isFalse();
+
+            // 2) Pending stream: acquire -> refresh updates score -> release removes -> refresh does NOT recreate
+            assertThat(manager.acquirePending(userId, aprId, pendingConnId, t0).allowed()).isTrue();
+            SseSession pendingSession = new SseSession(
+                    pendingConnId, userId, null, aprId, "jti-p", true, t0 + 120_000L, false, null, null, null, null);
+
+            manager.refresh(pendingSession, t1);
+            assertThat(redis.opsForZSet().score(aprKey, pendingMember)).isEqualTo((double) t1);
+            assertThat(redis.opsForZSet().score(userKey, pendingMember)).isEqualTo((double) t1);
+
+            manager.release(pendingSession);
+            assertThat(redis.opsForZSet().score(aprKey, pendingMember)).isNull();
+            assertThat(redis.opsForZSet().score(userKey, pendingMember)).isNull();
+
+            manager.refresh(pendingSession, t1 + 1_000L);
+            assertThat(redis.opsForZSet().score(aprKey, pendingMember)).isNull();
+            assertThat(redis.opsForZSet().score(userKey, pendingMember)).isNull();
+        } finally {
+            redis.delete(java.util.List.of(userKey, devKey, presenceKey, aprKey));
+            factory.destroy();
         }
     }
 

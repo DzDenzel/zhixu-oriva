@@ -8,7 +8,6 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Component;
 
-import java.time.Duration;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -135,6 +134,56 @@ public class SseLeaseManager implements DevicePresenceChecker {
             return 1
             """, Long.class);
 
+    private static final DefaultRedisScript<Long> REFRESH_PENDING_SCRIPT = new DefaultRedisScript<>("""
+            local aprKey = KEYS[1]
+            local userKey = KEYS[2]
+            local nowMs = tonumber(ARGV[1])
+            local cutoff = nowMs - tonumber(ARGV[2])
+            local member = ARGV[3]
+            local ttlSec = tonumber(ARGV[4])
+
+            local aprScore = redis.call('ZSCORE', aprKey, member)
+            local userScore = redis.call('ZSCORE', userKey, member)
+            if not aprScore or not userScore then
+                return 0
+            end
+            if tonumber(aprScore) < cutoff or tonumber(userScore) < cutoff then
+                return 0
+            end
+
+            redis.call('ZADD', aprKey, nowMs, member)
+            redis.call('EXPIRE', aprKey, ttlSec)
+            redis.call('ZADD', userKey, nowMs, member)
+            redis.call('EXPIRE', userKey, ttlSec)
+            return 1
+            """, Long.class);
+
+    private static final DefaultRedisScript<Long> REFRESH_FULL_SCRIPT = new DefaultRedisScript<>("""
+            local userKey = KEYS[1]
+            local devKey = KEYS[2]
+            local presenceKey = KEYS[3]
+            local nowMs = tonumber(ARGV[1])
+            local cutoff = nowMs - tonumber(ARGV[2])
+            local connId = ARGV[3]
+            local ttlSec = tonumber(ARGV[4])
+
+            local userScore = redis.call('ZSCORE', userKey, connId)
+            local devScore = redis.call('ZSCORE', devKey, connId)
+            if not userScore or not devScore then
+                return 0
+            end
+            if tonumber(userScore) < cutoff or tonumber(devScore) < cutoff then
+                return 0
+            end
+
+            redis.call('ZADD', userKey, nowMs, connId)
+            redis.call('EXPIRE', userKey, ttlSec)
+            redis.call('ZADD', devKey, nowMs, connId)
+            redis.call('EXPIRE', devKey, ttlSec)
+            redis.call('SET', presenceKey, connId, 'EX', ttlSec)
+            return 1
+            """, Long.class);
+
     private final StringRedisTemplate redis;
     private final AtomicLeaseRegistry fallbackRegistry = new AtomicLeaseRegistry();
     private volatile LongConsumer cleanupDelayHook;
@@ -221,22 +270,32 @@ public class SseLeaseManager implements DevicePresenceChecker {
             try {
                 String userKey = KEY_USER_PREFIX + session.getUserId();
                 if (session.isPendingApproval()) {
+                    if (session.getApr() == null) {
+                        return;
+                    }
                     String member = session.getApr() + "|" + session.getConnId();
                     String aprKey = KEY_APR_PREFIX + session.getUserId();
-                    redis.opsForZSet().add(aprKey, member, nowMs);
-                    redis.expire(aprKey, Duration.ofMillis(LEASE_TTL_MS));
-                    redis.opsForZSet().add(userKey, member, nowMs);
-                    redis.expire(userKey, Duration.ofMillis(LEASE_TTL_MS));
+                    redis.execute(
+                            REFRESH_PENDING_SCRIPT,
+                            List.of(aprKey, userKey),
+                            String.valueOf(nowMs),
+                            String.valueOf(LEASE_TTL_MS),
+                            member,
+                            String.valueOf(LEASE_TTL_MS / 1000L)
+                    );
                 } else {
+                    if (session.getDeviceId() == null) {
+                        return;
+                    }
                     String devKey = KEY_DEV_PREFIX + session.getUserId() + ":" + session.getDeviceId();
-                    redis.opsForZSet().add(userKey, session.getConnId(), nowMs);
-                    redis.expire(userKey, Duration.ofMillis(LEASE_TTL_MS));
-                    redis.opsForZSet().add(devKey, session.getConnId(), nowMs);
-                    redis.expire(devKey, Duration.ofMillis(LEASE_TTL_MS));
-                    redis.opsForValue().set(
-                            KEY_PRESENCE_PREFIX + session.getUserId() + ":" + session.getDeviceId(),
+                    String presenceKey = KEY_PRESENCE_PREFIX + session.getUserId() + ":" + session.getDeviceId();
+                    redis.execute(
+                            REFRESH_FULL_SCRIPT,
+                            List.of(userKey, devKey, presenceKey),
+                            String.valueOf(nowMs),
+                            String.valueOf(LEASE_TTL_MS),
                             session.getConnId(),
-                            Duration.ofMillis(LEASE_TTL_MS)
+                            String.valueOf(LEASE_TTL_MS / 1000L)
                     );
                 }
                 return;
@@ -369,22 +428,35 @@ public class SseLeaseManager implements DevicePresenceChecker {
         }
 
         public synchronized void refresh(SseSession session, long nowMs) {
+            if (session == null || session.isClosed()) {
+                return;
+            }
+            long cutoff = nowMs - LEASE_TTL_MS;
             Map<String, Long> userMap = allByUser.get(session.getUserId());
+            if (userMap == null) {
+                return;
+            }
             if (session.isPendingApproval()) {
                 String member = session.getApr() + "|" + session.getConnId();
                 Map<String, Long> aprMap = aprByUser.get(session.getUserId());
-                if (aprMap != null && aprMap.containsKey(member)) {
-                    aprMap.put(member, nowMs);
+                if (aprMap == null) {
+                    return;
                 }
-                if (userMap != null && userMap.containsKey(member)) {
+                Long aprScore = aprMap.get(member);
+                Long userScore = userMap.get(member);
+                if (aprScore != null && userScore != null && aprScore >= cutoff && userScore >= cutoff) {
+                    aprMap.put(member, nowMs);
                     userMap.put(member, nowMs);
                 }
             } else {
                 Map<String, Long> devMap = devByUserDevice.get(session.getUserId() + ":" + session.getDeviceId());
-                if (devMap != null && devMap.containsKey(session.getConnId())) {
-                    devMap.put(session.getConnId(), nowMs);
+                if (devMap == null) {
+                    return;
                 }
-                if (userMap != null && userMap.containsKey(session.getConnId())) {
+                Long devScore = devMap.get(session.getConnId());
+                Long userScore = userMap.get(session.getConnId());
+                if (devScore != null && userScore != null && devScore >= cutoff && userScore >= cutoff) {
+                    devMap.put(session.getConnId(), nowMs);
                     userMap.put(session.getConnId(), nowMs);
                 }
             }

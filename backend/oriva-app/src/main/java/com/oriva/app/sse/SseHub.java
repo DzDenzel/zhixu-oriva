@@ -29,6 +29,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -177,7 +178,11 @@ public class SseHub implements SseEventPublisher, MessageListener {
 
     public void registerSession(SseSession session) {
         sessionsByConnId.put(session.getConnId(), session);
-        sessionsByUser.computeIfAbsent(session.getUserId(), k -> ConcurrentHashMap.newKeySet()).add(session);
+        sessionsByUser.compute(session.getUserId(), (k, set) -> {
+            Set<SseSession> target = (set != null) ? set : ConcurrentHashMap.newKeySet();
+            target.add(session);
+            return target;
+        });
         try {
             long delayMs = Math.max(0L, session.getHardExpiresAtMs() - System.currentTimeMillis());
             String reason = session.isTtlLimitedByRotation() ? "ttl_rotate" : "token_expired";
@@ -199,12 +204,30 @@ public class SseHub implements SseEventPublisher, MessageListener {
 
     public void detachFromMemory(SseSession session) {
         sessionsByConnId.remove(session.getConnId());
-        Set<SseSession> set = sessionsByUser.get(session.getUserId());
-        if (set != null) {
+        sessionsByUser.computeIfPresent(session.getUserId(), (k, set) -> {
             set.remove(session);
-            if (set.isEmpty()) {
-                sessionsByUser.remove(session.getUserId(), set);
+            return set.isEmpty() ? null : set;
+        });
+    }
+
+    public void dispatchLeaseReleaseAsync(SseSession session) {
+        if (session == null || !session.markCleanupDispatched()) {
+            return;
+        }
+        try {
+            redisLeaseCleanupExecutor.execute(() -> {
+                try {
+                    leaseManager.release(session);
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (RejectedExecutionException ex) {
+            // Hub is stopping/stopped: perform best-effort release inline so leases are not leaked.
+            try {
+                leaseManager.release(session);
+            } catch (Throwable ignored) {
             }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -232,14 +255,7 @@ public class SseHub implements SseEventPublisher, MessageListener {
                 () -> {
                     detachFromMemory(session);
                     releaseNodeSlotOnce(session);
-                    if (session.markCleanupDispatched()) {
-                        redisLeaseCleanupExecutor.execute(() -> {
-                            try {
-                                leaseManager.release(session);
-                            } catch (Throwable ignored) {
-                            }
-                        });
-                    }
+                    dispatchLeaseReleaseAsync(session);
                 }
         );
     }
@@ -498,9 +514,11 @@ public class SseHub implements SseEventPublisher, MessageListener {
                 terminateSessionHard(session, session.isTtlLimitedByRotation() ? "ttl_rotate" : "token_expired");
                 continue;
             }
-            if (session.enqueueFrame(frame, writerExecutor, abortScheduler, this)) {
-                leaseManager.refresh(session, nowMs);
-            }
+            session.enqueueFrame(frame, writerExecutor, abortScheduler, this, () -> {
+                if (!session.isClosed()) {
+                    leaseManager.refresh(session, System.currentTimeMillis());
+                }
+            });
         }
     }
 

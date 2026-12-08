@@ -11,7 +11,9 @@ import com.oriva.common.ErrorCode;
 import com.oriva.common.auth.DeviceOwnershipVerifier;
 import com.oriva.common.auth.JwtUtil;
 import com.oriva.common.auth.PendingApprovalVerifier;
+import jakarta.servlet.AsyncContext;
 import jakarta.servlet.ServletOutputStream;
+import jakarta.servlet.WriteListener;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpServletResponseWrapper;
 import org.junit.jupiter.api.Test;
@@ -23,9 +25,18 @@ import org.springframework.mock.web.MockHttpServletResponse;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.lang.reflect.Method;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -128,9 +139,18 @@ class V28SseFailClosedAndSlotLeakTest {
     }
 
     @Test
-    void eventStreamControllerReleasesNodeSlotAndLeaseWhenFlushBufferThrowsIoException() {
+    void eventStreamControllerReleasesNodeSlotAndLeaseWhenFlushBufferThrowsIoException() throws InterruptedException {
         JwtUtil jwtUtil = new JwtUtil("oriva-v28-sse-slot-leak-test-secret-32b", 60L);
-        SseLeaseManager leaseManager = new SseLeaseManager(); // explicit Redis-less unit test
+        CountDownLatch pendingReleaseDone = new CountDownLatch(1);
+        SseLeaseManager leaseManager = new SseLeaseManager() {
+            @Override
+            public void release(SseSession session) {
+                super.release(session);
+                if (session != null && session.isPendingApproval()) {
+                    pendingReleaseDone.countDown();
+                }
+            }
+        }; // explicit Redis-less unit test
         ObjectMapper mapper = new ObjectMapper();
         DeviceOwnershipVerifier ownershipVerifier = (userId, deviceId) -> true;
         PendingApprovalVerifier pendingVerifier = (userId, apr, jti) -> System.currentTimeMillis() + 60_000L;
@@ -155,7 +175,7 @@ class V28SseFailClosedAndSlotLeakTest {
                     .isInstanceOf(IOException.class);
             assertThat(sseHub.activeNodeSlotCount()).isZero();
             assertThat(sseHub.activeConnectionCount()).isZero();
-            assertThat(leaseManager.hasOnlinePresence(88L, 99L, System.currentTimeMillis())).isFalse();
+            awaitCondition(() -> !leaseManager.hasOnlinePresence(88L, 99L, System.currentTimeMillis()));
 
             // 2) Full stream setup IOException on getOutputStream() (after flushBuffer)
             HttpServletResponse failingStreamResp = new HttpServletResponseWrapper(new MockHttpServletResponse()) {
@@ -168,7 +188,7 @@ class V28SseFailClosedAndSlotLeakTest {
                     .isInstanceOf(IOException.class);
             assertThat(sseHub.activeNodeSlotCount()).isZero();
             assertThat(sseHub.activeConnectionCount()).isZero();
-            assertThat(leaseManager.hasOnlinePresence(88L, 99L, System.currentTimeMillis())).isFalse();
+            awaitCondition(() -> !leaseManager.hasOnlinePresence(88L, 99L, System.currentTimeMillis()));
 
             // 3) Pending approval stream setup IOException on flushBuffer() -> also releases node slot & pending lease
             String aprId = "apr_0123456789abcdef0123456789abcdef";
@@ -180,7 +200,8 @@ class V28SseFailClosedAndSlotLeakTest {
                     .isInstanceOf(IOException.class);
             assertThat(sseHub.activeNodeSlotCount()).isZero();
             assertThat(sseHub.activeConnectionCount()).isZero();
-            // Confirm all 3 pending slots for user 88 remain available (not leaked)
+            assertThat(pendingReleaseDone.await(2, TimeUnit.SECONDS)).isTrue();
+            // Confirm all 3 pending slots for user 88 remain available (not leaked) once async cleanup completes
             long now = System.currentTimeMillis();
             assertThat(leaseManager.acquirePending(88L, "apr_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "c1", now).allowed()).isTrue();
             assertThat(leaseManager.acquirePending(88L, "apr_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "c2", now).allowed()).isTrue();
@@ -250,6 +271,307 @@ class V28SseFailClosedAndSlotLeakTest {
         } finally {
             failingFrameHub.stop();
         }
+    }
+
+    @Test
+    void failedSetupReleasesNodeSlotAndCompletesAsyncContextImmediatelyDespiteBlockedLeaseRelease() throws Exception {
+        JwtUtil jwtUtil = new JwtUtil("oriva-v28-sse-slot-leak-test-secret-32b", 60L);
+        SseLeaseManager leaseManager = new SseLeaseManager();
+        ObjectMapper mapper = new ObjectMapper();
+        DeviceOwnershipVerifier ownershipVerifier = (userId, deviceId) -> true;
+        PendingApprovalVerifier pendingVerifier = (userId, apr, jti) -> System.currentTimeMillis() + 60_000L;
+
+        CountDownLatch releaseEntered = new CountDownLatch(1);
+        CountDownLatch allowReleaseFinish = new CountDownLatch(1);
+        leaseManager.setCleanupDelayHookForTest(uid -> {
+            releaseEntered.countDown();
+            try {
+                allowReleaseFinish.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        });
+
+        SseHub sseHub = new SseHub(mapper, leaseManager, ownershipVerifier, null, null);
+        try {
+            EventStreamController controller = new EventStreamController(
+                    jwtUtil, sseHub, leaseManager, mapper, ownershipVerifier, pendingVerifier, null, null);
+
+            // Case 1: createdSession == null (startAsync succeeds, then getOutputStream throws)
+            String fullJwt = jwtUtil.generate(188L, 199L);
+            MockHttpServletRequest req1 = new MockHttpServletRequest("GET", "/api/v1/events");
+            req1.setAsyncSupported(true);
+            req1.addHeader("Authorization", "Bearer " + fullJwt);
+            HttpServletResponse resp1 = new HttpServletResponseWrapper(new MockHttpServletResponse()) {
+                @Override
+                public ServletOutputStream getOutputStream() throws IOException {
+                    throw new IOException("Simulated getOutputStream failure after startAsync");
+                }
+            };
+
+            long t0 = System.nanoTime();
+            assertThatThrownBy(() -> controller.streamEvents(req1, resp1))
+                    .isInstanceOf(IOException.class);
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
+
+            assertThat(elapsedMs).isLessThan(1_000L);
+            assertThat(sseHub.activeNodeSlotCount()).isZero();
+            AsyncContext ctx1 = req1.getAsyncContext();
+            assertThat(ctx1).isNotNull();
+            assertThat(req1.isAsyncStarted()).isFalse();
+            assertThat(releaseEntered.await(2, TimeUnit.SECONDS)).isTrue();
+            // Lease is still held while release() blocks, yet slot & asyncContext already completed!
+            assertThat(leaseManager.hasOnlinePresence(188L, 199L, System.currentTimeMillis())).isTrue();
+
+            allowReleaseFinish.countDown();
+            awaitCondition(() -> !leaseManager.hasOnlinePresence(188L, 199L, System.currentTimeMillis()));
+
+            // Case 2: createdSession != null (registerSession throws after startAsync + addListener)
+            CountDownLatch releaseEntered2 = new CountDownLatch(1);
+            CountDownLatch allowReleaseFinish2 = new CountDownLatch(1);
+            leaseManager.setCleanupDelayHookForTest(uid -> {
+                releaseEntered2.countDown();
+                try {
+                    allowReleaseFinish2.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+
+            SseHub failingRegisterHub = new SseHub(mapper, leaseManager, ownershipVerifier, null, null) {
+                @Override
+                public void registerSession(SseSession session) {
+                    throw new IllegalStateException("Simulated registerSession failure");
+                }
+            };
+            try {
+                EventStreamController controller2 = new EventStreamController(
+                        jwtUtil, failingRegisterHub, leaseManager, mapper, ownershipVerifier, pendingVerifier, null, null);
+                MockHttpServletRequest req2 = new MockHttpServletRequest("GET", "/api/v1/events");
+                req2.setAsyncSupported(true);
+                req2.addHeader("Authorization", "Bearer " + fullJwt);
+
+                assertThatThrownBy(() -> controller2.streamEvents(req2, new MockHttpServletResponse()))
+                        .isInstanceOf(IllegalStateException.class);
+                assertThat(failingRegisterHub.activeNodeSlotCount()).isZero();
+                assertThat(failingRegisterHub.activeConnectionCount()).isZero();
+                assertThat(req2.isAsyncStarted()).isFalse();
+                assertThat(releaseEntered2.await(2, TimeUnit.SECONDS)).isTrue();
+                assertThat(leaseManager.hasOnlinePresence(188L, 199L, System.currentTimeMillis())).isTrue();
+
+                allowReleaseFinish2.countDown();
+                awaitCondition(() -> !leaseManager.hasOnlinePresence(188L, 199L, System.currentTimeMillis()));
+            } finally {
+                failingRegisterHub.stop();
+            }
+        } finally {
+            leaseManager.setCleanupDelayHookForTest(null);
+            sseHub.stop();
+        }
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void refreshExecutesAtomicLuaScriptAndNeverRecreatesReleasedLeases() {
+        // 1) Redis path: refresh executes single Lua script checking ZSCORE, never opsForZSet/opsForValue
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        when(redis.execute(any(DefaultRedisScript.class), anyList(), any(), any(), any(), any()))
+                .thenReturn(1L);
+
+        SseLeaseManager redisManager = new SseLeaseManager(redis);
+        long now = System.currentTimeMillis();
+        SseSession fullSession = new SseSession(
+                "conn-full", 42L, 7L, null, "jti-1", false, now + 60_000L, false, null, null, null, null);
+        SseSession pendingSession = new SseSession(
+                "conn-pend", 42L, null, "apr_0123456789abcdef0123456789abcdef", "jti-2", true,
+                now + 60_000L, false, null, null, null, null);
+
+        redisManager.refresh(fullSession, now);
+        redisManager.refresh(pendingSession, now);
+
+        ArgumentCaptor<DefaultRedisScript> scriptCaptor = ArgumentCaptor.forClass(DefaultRedisScript.class);
+        ArgumentCaptor<List> keysCaptor = ArgumentCaptor.forClass(List.class);
+        verify(redis, times(2)).execute(scriptCaptor.capture(), keysCaptor.capture(), any(), any(), any(), any());
+        verify(redis, never()).opsForZSet();
+        verify(redis, never()).opsForValue();
+        verify(redis, never()).expire(anyString(), any());
+
+        assertThat(scriptCaptor.getAllValues().get(0).getScriptAsString()).contains("ZSCORE");
+        assertThat(scriptCaptor.getAllValues().get(1).getScriptAsString()).contains("ZSCORE");
+        assertThat(keysCaptor.getAllValues().get(0)).containsExactly(
+                "oriva:sse:conn:user:42",
+                "oriva:sse:conn:dev:42:7",
+                "oriva:sse:presence:42:7"
+        );
+        assertThat(keysCaptor.getAllValues().get(1)).containsExactly(
+                "oriva:sse:conn:apr:42",
+                "oriva:sse:conn:user:42"
+        );
+
+        // 2) Fallback AtomicLeaseRegistry path: refresh after release must NOT recreate leases
+        SseLeaseManager localManager = new SseLeaseManager();
+        assertThat(localManager.acquireFull(42L, 7L, "conn-full", now).allowed()).isTrue();
+        assertThat(localManager.acquirePending(42L, "apr_0123456789abcdef0123456789abcdef", "conn-pend", now).allowed())
+                .isTrue();
+
+        localManager.release(fullSession);
+        localManager.release(pendingSession);
+
+        localManager.refresh(fullSession, now + 10_000L);
+        localManager.refresh(pendingSession, now + 10_000L);
+
+        assertThat(localManager.hasOnlinePresence(42L, 7L, now + 10_000L)).isFalse();
+        // Verify pending quota was NOT recreated either (all 3 APR slots still free)
+        assertThat(localManager.acquirePending(42L, "apr_11111111111111111111111111111111", "p1", now + 10_000L).allowed()).isTrue();
+        assertThat(localManager.acquirePending(42L, "apr_22222222222222222222222222222222", "p2", now + 10_000L).allowed()).isTrue();
+        assertThat(localManager.acquirePending(42L, "apr_33333333333333333333333333333333", "p3", now + 10_000L).allowed()).isTrue();
+    }
+
+    @Test
+    void heartbeatOnlyRefreshesLeaseAfterSuccessfulFlushAndNeverOnFailedWrite() throws Exception {
+        AtomicInteger refreshCount = new AtomicInteger(0);
+        SseLeaseManager trackingLeaseManager = new SseLeaseManager() {
+            @Override
+            public void refresh(SseSession session, long nowMs) {
+                refreshCount.incrementAndGet();
+                super.refresh(session, nowMs);
+            }
+        };
+        SseHub sseHub = new SseHub(new ObjectMapper(), trackingLeaseManager, (u, d) -> true, null, null);
+        Method sendHeartbeatsMethod = SseHub.class.getDeclaredMethod("sendHeartbeats");
+        sendHeartbeatsMethod.setAccessible(true);
+
+        try {
+            long now = System.currentTimeMillis();
+
+            // 1) Blocking flush: refresh MUST NOT be called until write+flush succeed
+            CountDownLatch flushEntered = new CountDownLatch(1);
+            CountDownLatch allowFlushComplete = new CountDownLatch(1);
+            AtomicBoolean flushed = new AtomicBoolean(false);
+            OutputStream gatedOut = new ServletOutputStream() {
+                @Override
+                public boolean isReady() {
+                    return true;
+                }
+
+                @Override
+                public void setWriteListener(WriteListener writeListener) {
+                }
+
+                @Override
+                public void write(int b) {
+                }
+
+                @Override
+                public void flush() throws IOException {
+                    flushEntered.countDown();
+                    try {
+                        allowFlushComplete.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException("interrupted", e);
+                    }
+                    flushed.set(true);
+                }
+            };
+
+            assertThat(trackingLeaseManager.acquireFull(301L, 11L, "hb-ok", now).allowed()).isTrue();
+            SseSession okSession = new SseSession(
+                    "hb-ok", 301L, 11L, null, "jti-ok", false, now + 60_000L, false, null, null, gatedOut, null);
+            sseHub.registerSession(okSession);
+
+            sendHeartbeatsMethod.invoke(sseHub);
+            assertThat(flushEntered.await(2, TimeUnit.SECONDS)).isTrue();
+            // While flush is still blocked, refresh MUST NOT have been invoked yet
+            assertThat(flushed.get()).isFalse();
+            assertThat(refreshCount.get()).isZero();
+
+            allowFlushComplete.countDown();
+            awaitCondition(() -> refreshCount.get() == 1);
+            assertThat(flushed.get()).isTrue();
+
+            sseHub.terminateSessionHard(okSession, "done");
+
+            // 2) Failing write/flush: refresh MUST NEVER be called
+            OutputStream failingOut = new OutputStream() {
+                @Override
+                public void write(int b) throws IOException {
+                    throw new IOException("Simulated write failure");
+                }
+
+                @Override
+                public void write(byte[] b, int off, int len) throws IOException {
+                    throw new IOException("Simulated write failure");
+                }
+            };
+            assertThat(trackingLeaseManager.acquireFull(302L, 12L, "hb-fail", now).allowed()).isTrue();
+            SseSession failingSession = new SseSession(
+                    "hb-fail", 302L, 12L, null, "jti-fail", false, now + 60_000L, false, null, null, failingOut, null);
+            sseHub.registerSession(failingSession);
+
+            int beforeFail = refreshCount.get();
+            sendHeartbeatsMethod.invoke(sseHub);
+            awaitCondition(failingSession::isClosed);
+            Thread.sleep(50L);
+            assertThat(refreshCount.get()).isEqualTo(beforeFail);
+        } finally {
+            sseHub.stop();
+        }
+    }
+
+    @Test
+    void concurrentRegisterSessionAndDetachFromMemoryNeverOrphansActiveUserSession() throws Exception {
+        SseLeaseManager leaseManager = new SseLeaseManager();
+        SseHub sseHub = new SseHub(new ObjectMapper(), leaseManager, (u, d) -> true, null, null);
+        long userId = 777L;
+
+        try (var exec = Executors.newFixedThreadPool(2)) {
+            for (int i = 0; i < 400; i++) {
+                long oldDeviceId = 1000L + i * 2L;
+                long liveDeviceId = oldDeviceId + 1L;
+                long exp = System.currentTimeMillis() + 60_000L;
+
+                SseSession oldSession = new SseSession(
+                        "old-" + i, userId, oldDeviceId, null, "jti-old-" + i, false,
+                        exp, false, null, null, new ByteArrayOutputStream(), null);
+                SseSession liveSession = new SseSession(
+                        "live-" + i, userId, liveDeviceId, null, "jti-live-" + i, false,
+                        exp, false, null, null, new ByteArrayOutputStream(), null);
+
+                sseHub.registerSession(oldSession);
+
+                CyclicBarrier barrier = new CyclicBarrier(2);
+                Future<?> f1 = exec.submit(() -> {
+                    barrier.await(2, TimeUnit.SECONDS);
+                    sseHub.detachFromMemory(oldSession);
+                    return null;
+                });
+                Future<?> f2 = exec.submit(() -> {
+                    barrier.await(2, TimeUnit.SECONDS);
+                    sseHub.registerSession(liveSession);
+                    return null;
+                });
+                f1.get(5, TimeUnit.SECONDS);
+                f2.get(5, TimeUnit.SECONDS);
+
+                // If liveSession was orphaned from sessionsByUser, publishDeviceRevoked would miss it!
+                sseHub.publishDeviceRevoked(userId, liveDeviceId, "UNBOUND_BY_USER");
+                assertThat(liveSession.isClosed())
+                        .as("Iteration %d: liveSession must never be orphaned from sessionsByUser", i)
+                        .isTrue();
+                assertThat(sseHub.activeConnectionCount()).isZero();
+            }
+        } finally {
+            sseHub.stop();
+        }
+    }
+
+    private static void awaitCondition(java.util.function.BooleanSupplier condition) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 2_000L;
+        while (!condition.getAsBoolean() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10L);
+        }
+        assertThat(condition.getAsBoolean()).isTrue();
     }
 
     @Test
