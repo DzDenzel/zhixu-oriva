@@ -61,8 +61,9 @@ class V28PreAuthAndHeaderHygieneTest {
         assertThat(fullClaims.get("scope", String.class)).isEqualTo("full");
         assertThat(fullClaims.get("apr")).isNull();
 
-        assertThatThrownBy(() -> jwtUtil.generate(null, 77L)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> jwtUtil.generate(10L, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> jwtUtil.generateFull(null, 77L)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> jwtUtil.generateFull(10L, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(JwtUtil.isValidFullClaims(jwtUtil.parse(jwtUtil.generate(10L, null)))).isFalse();
 
         String pendingToken = jwtUtil.generatePendingApprovalToken(10L, REQUEST_ID, "jti-01", Duration.ofMinutes(5));
         Claims pendingClaims = jwtUtil.parse(pendingToken);

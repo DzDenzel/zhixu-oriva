@@ -50,6 +50,10 @@ public class ProtectedApiPreAuthFilter extends OncePerRequestFilter {
             + ErrorCode.INVALID_PARAM.getCode()
             + ",\"message\":\"重复或非法的 Authorization 请求头\"}";
 
+    private static final String SAFE_EVENTS_QUERY_FORBIDDEN_JSON = "{\"code\":"
+            + ErrorCode.INVALID_PARAM.getCode()
+            + ",\"message\":\"事件流端点禁止携带任何 URL 查询参数\"}";
+
     private static final String APPROVALS_PREFIX = "/api/v1/auth/approvals/";
 
     private final JwtUtil jwtUtil;
@@ -67,9 +71,13 @@ public class ProtectedApiPreAuthFilter extends OncePerRequestFilter {
                 writeJson(response, HttpServletResponse.SC_BAD_REQUEST, SAFE_DUPLICATE_AUTH_JSON);
                 return;
             }
+            String cleanPath = ApiPathMatcher.resolvePathWithinApplication(request);
+            if ("/api/v1/events".equals(cleanPath) && hasAnyQueryString(request)) {
+                writeJson(response, HttpServletResponse.SC_BAD_REQUEST, SAFE_EVENTS_QUERY_FORBIDDEN_JSON);
+                return;
+            }
             Claims claims = parseBearerClaims(request);
             if (claims != null && JwtUtil.isPendingApproval(claims)) {
-                String cleanPath = ApiPathMatcher.resolvePathWithinApplication(request);
                 if (!JwtUtil.isValidPendingApprovalClaims(claims)
                         || ApiPathMatcher.hasSuspiciousPublicPathToken(cleanPath)
                         || !isAllowedPendingApprovalRoute(request.getMethod(), cleanPath, claims.get("apr", String.class))) {
@@ -101,6 +109,15 @@ public class ProtectedApiPreAuthFilter extends OncePerRequestFilter {
         }
         var headers = request.getHeaders("Authorization");
         return headers != null && Collections.list(headers).size() > 1;
+    }
+
+    public static boolean hasAnyQueryString(HttpServletRequest request) {
+        if (request == null) {
+            return false;
+        }
+        String rawQuery = request.getQueryString();
+        String rawUri = request.getRequestURI();
+        return rawQuery != null || (rawUri != null && rawUri.indexOf('?') >= 0);
     }
 
     public static boolean isAllowedPendingApprovalRoute(String method, String cleanPath, String apr) {

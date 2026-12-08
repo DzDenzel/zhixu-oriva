@@ -195,8 +195,8 @@ class V28F37RecycleBinSavepointAndConcurrencyTest {
             exec(schema, "INSERT INTO plans(id, user_id, client_id, name, type, start_time, end_time, status, version) "
                     + "VALUES (9101, 8003, 'cid-leak-plan', 'Secret Plan', '学习', '09:00:00', '10:00:00', 1, 0)");
             exec(schema, "INSERT INTO plan_strategies(plan_id, auto_dnd, notify_silence, version) VALUES (9101, 1, 1, 0)");
-            exec(schema, "INSERT INTO execution_records(user_id, plan_id, client_id, started_at, ended_at, duration_sec, status) "
-                    + "VALUES (8003, 9101, 'exec-1', CURRENT_TIMESTAMP - INTERVAL 1 HOUR, CURRENT_TIMESTAMP, 3600, 'COMPLETED')");
+            exec(schema, "INSERT INTO execution_records(plan_id, device_id, plan_date, status, started_at, ended_at, client_id) "
+                    + "VALUES (9101, 8103, '2026-12-08', 1, CURRENT_TIMESTAMP - INTERVAL 1 HOUR, CURRENT_TIMESTAMP, 'exec-1')");
             exec(schema, "INSERT INTO journal_entries(id, user_id, client_id, entry_date, mood, content, status, version) "
                     + "VALUES (9201, 8003, 'cid-leak-journal', '2026-12-08', '平静', 'Secret Journal Body', 1, 0)");
 
@@ -218,17 +218,17 @@ class V28F37RecycleBinSavepointAndConcurrencyTest {
                     .andExpect(status().isOk()).andExpect(jsonPath("$.data").isEmpty());
             mvc.perform(get("/api/v1/plans/9101/strategy").header("Authorization", "Bearer " + jwt))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(ErrorCode.NOT_FOUND.getCode()));
-            mvc.perform(put("/api/v1/plans/9101")
+            mvc.perform(put("/api/v1/plans/9101?baseVersion=1")
                             .header("Authorization", "Bearer " + jwt)
                             .contentType(MediaType.APPLICATION_JSON)
-                            .content("{\"name\":\"Edited\",\"type\":\"学习\",\"startTime\":\"09:00\",\"endTime\":\"10:00\",\"baseVersion\":1}"))
+                            .content("{\"name\":\"Edited\",\"type\":\"学习\",\"startTime\":\"09:00\",\"endTime\":\"10:00\"}"))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(ErrorCode.NOT_FOUND.getCode()));
 
-            var icsRes = mvc.perform(get("/api/v1/plans/export.ics").header("Authorization", "Bearer " + jwt))
+            var icsRes = mvc.perform(get("/api/v1/plans/export").header("Authorization", "Bearer " + jwt))
                     .andReturn();
             assertThat(icsRes.getResponse().getContentAsString()).doesNotContain("Secret Plan");
 
-            var mdRes = mvc.perform(get("/api/v1/journals/export.md").header("Authorization", "Bearer " + jwt))
+            var mdRes = mvc.perform(get("/api/v1/journals/export").header("Authorization", "Bearer " + jwt))
                     .andReturn();
             assertThat(mdRes.getResponse().getContentAsString()).doesNotContain("Secret Journal Body");
 

@@ -43,7 +43,7 @@ class V28SseAndProbeSecurityTest {
         val reader = SseBoundedLineReader(
             input = pipedIn,
             maxLineBytes = 65_536L,
-            onOverflow = { closed.set(true) },
+            onOverflowAbort = { closed.set(true) },
         )
 
         val shortConnectedFrame = (
@@ -99,7 +99,7 @@ class V28SseAndProbeSecurityTest {
         val reader = SseBoundedLineReader(
             input = ByteArrayInputStream(oversized),
             maxLineBytes = 65_536L,
-            onOverflow = { closed.set(true) },
+            onOverflowAbort = { closed.set(true) },
         )
 
         try {
@@ -144,8 +144,9 @@ class V28SseAndProbeSecurityTest {
 
         try {
             val config = ConnectionConfig(
+                instanceLabel = "V28 Probe Test",
                 apiBaseUrl = "http://127.0.0.1:${server.localPort}/api/v1/",
-                pluginsCatalogUrl = "http://127.0.0.1:${server.localPort}/api/v1/plugins/catalog/official",
+                pluginsCatalogUrl = "http://127.0.0.1:${server.localPort}/api/v1/plugins/catalog/",
                 lanAllowed = true,
             )
             val result = ConnectionProbe.probeHealth(config)
@@ -167,14 +168,14 @@ class V28SseAndProbeSecurityTest {
     @Test
     fun deploymentWizardValidatorEnforcesSharedAllowlistParityAcrossMaliciousVectors() {
         // Valid LAN / HTTPS / Reverse-Proxy configurations
-        assertTrue(DeploymentWizardValidator.isValidDomain("oriva.example.com"))
-        assertTrue(DeploymentWizardValidator.isValidLanHost("192.168.1.8"))
-        assertTrue(DeploymentWizardValidator.isValidLanHost("[fd00::1]"))
-        assertTrue(DeploymentWizardValidator.isValidLanHost("home-nas.local"))
-        assertTrue(DeploymentWizardValidator.isValidPort("8080"))
-        assertTrue(DeploymentWizardValidator.isValidExternalHttpsPort("443"))
-        assertTrue(DeploymentWizardValidator.isValidTimezone("Asia/Shanghai"))
-        assertTrue(DeploymentWizardValidator.isValidMavenMirrorUrl("https://maven.aliyun.com/repository/public"))
+        assertTrue(isValidDomain("oriva.example.com"))
+        assertTrue(isValidLanHost("192.168.1.8"))
+        assertTrue(isValidLanHost("[fd00::1]"))
+        assertTrue(isValidLanHost("home-nas.local"))
+        assertTrue(isValidPort("8080"))
+        assertTrue(isValidExternalHttpsPort("443"))
+        assertTrue(isValidTimezone("Asia/Shanghai"))
+        assertTrue(isValidMavenMirrorUrl("https://maven.aliyun.com/repository/public"))
 
         // Malicious domain vectors
         for (badDomain in listOf(
@@ -187,7 +188,7 @@ class V28SseAndProbeSecurityTest {
             "oriva.example.com;id",
             "oriva\u202e.example.com",
         )) {
-            assertFalse("Domain must be rejected: $badDomain", DeploymentWizardValidator.isValidDomain(badDomain))
+            assertFalse("Domain must be rejected: $badDomain", isValidDomain(badDomain))
         }
 
         // Malicious LAN host vectors
@@ -207,12 +208,12 @@ class V28SseAndProbeSecurityTest {
             "redis",
             "backend",
         )) {
-            assertFalse("LAN host must be rejected: $badLan", DeploymentWizardValidator.isValidLanHost(badLan))
+            assertFalse("LAN host must be rejected: $badLan", isValidLanHost(badLan))
         }
 
         // Privileged, forbidden internal, and full-width digit ports
         for (badPort in listOf("80", "443", "1023", "2375", "3306", "5432", "6379", "9000", "10080", "08080", "\uFF18\uFF10\uFF18\uFF10", "8080;id")) {
-            assertFalse("Port must be rejected: $badPort", DeploymentWizardValidator.isValidPort(badPort))
+            assertFalse("Port must be rejected: $badPort", isValidPort(badPort))
         }
 
         // Malicious ORIVA_MAVEN_MIRROR vectors (runtime concat for userinfo so archive scanner stays clean)
@@ -225,9 +226,69 @@ class V28SseAndProbeSecurityTest {
             "https://mirror.example.com/repo?x=1",
             "https://mirror.example.com/repo</url>",
         )) {
-            assertFalse("Maven mirror must be rejected: $badMirror", DeploymentWizardValidator.isValidMavenMirrorUrl(badMirror))
+            assertFalse("Maven mirror must be rejected: $badMirror", isValidMavenMirrorUrl(badMirror))
         }
     }
+
+    private fun isValidDomain(raw: String): Boolean = runCatching {
+        DeploymentWizardValidator.validateAndRender(
+            DeploymentWizardValidator.WizardInput(
+                topology = DeploymentWizardValidator.Topology.PUBLIC_CADDY_HTTPS,
+                domain = raw,
+            ),
+        )
+    }.isSuccess
+
+    private fun isValidLanHost(raw: String): Boolean = runCatching {
+        DeploymentWizardValidator.validateAndRender(
+            DeploymentWizardValidator.WizardInput(
+                topology = DeploymentWizardValidator.Topology.LAN_HTTP,
+                lanHost = raw,
+            ),
+        )
+    }.isSuccess
+
+    private fun isValidPort(raw: String): Boolean = runCatching {
+        val port = DeploymentWizardValidator.parseAsciiPort(raw)
+        DeploymentWizardValidator.validateAndRender(
+            DeploymentWizardValidator.WizardInput(
+                topology = DeploymentWizardValidator.Topology.PUBLIC_CADDY_HTTPS,
+                domain = "oriva.example.com",
+                port = port,
+            ),
+        )
+    }.isSuccess
+
+    private fun isValidExternalHttpsPort(raw: String): Boolean = runCatching {
+        val port = DeploymentWizardValidator.parseAsciiPort(raw)
+        DeploymentWizardValidator.validateAndRender(
+            DeploymentWizardValidator.WizardInput(
+                topology = DeploymentWizardValidator.Topology.EXTERNAL_REVERSE_PROXY,
+                domain = "oriva.example.com",
+                externalHttpsPort = port,
+            ),
+        )
+    }.isSuccess
+
+    private fun isValidTimezone(raw: String): Boolean = runCatching {
+        DeploymentWizardValidator.validateAndRender(
+            DeploymentWizardValidator.WizardInput(
+                topology = DeploymentWizardValidator.Topology.PUBLIC_CADDY_HTTPS,
+                domain = "oriva.example.com",
+                timezone = raw,
+            ),
+        )
+    }.isSuccess
+
+    private fun isValidMavenMirrorUrl(raw: String): Boolean = runCatching {
+        DeploymentWizardValidator.validateAndRender(
+            DeploymentWizardValidator.WizardInput(
+                topology = DeploymentWizardValidator.Topology.PUBLIC_CADDY_HTTPS,
+                domain = "oriva.example.com",
+                mavenMirrorUrl = raw,
+            ),
+        )
+    }.isSuccess
 
     private fun readHttpHeaders(socket: Socket): String {
         val sb = StringBuilder()

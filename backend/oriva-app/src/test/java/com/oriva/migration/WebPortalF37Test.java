@@ -176,9 +176,9 @@ class WebPortalF37Test {
     @Test
     void pluginsSyncAcrossDevicesWithTenantIsolationIdempotencyAndAtomicQuota() throws Exception {
         var jwt = app.getBean(JwtUtil.class);
-        String owner = jwt.generate(701L, null);
+        String owner = jwt.generate(701L, 1701L);
         String secondDevice = jwt.generate(701L, 999L);
-        String member = jwt.generate(702L, null);
+        String member = jwt.generate(702L, 1702L);
         HttpClient http = HttpClient.newHttpClient();
         var create = json.createObjectNode();
         create.putArray("userPlugins").addObject()
@@ -398,7 +398,7 @@ class WebPortalF37Test {
 
     private String createUserToken(long userId) throws Exception {
         sql("INSERT INTO users(id,email) VALUES (" + userId + ",'quota-" + userId + "@f37.example')");
-        return app.getBean(JwtUtil.class).generate(userId, null);
+        return app.getBean(JwtUtil.class).generate(userId, userId * 100L + 1L);
     }
 
     private void sql(String sql) throws Exception {

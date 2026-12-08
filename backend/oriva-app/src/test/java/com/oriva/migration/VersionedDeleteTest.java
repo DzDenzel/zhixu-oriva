@@ -88,9 +88,27 @@ class VersionedDeleteTest {
         }
     }
 
+    private Timestamp deletedAt(String table, long id) throws Exception {
+        try (var c = connection(schema); var s = c.createStatement();
+             var r = s.executeQuery("SELECT deleted_at FROM " + table + " WHERE id=" + id)) {
+            return r.next() ? r.getTimestamp(1) : null;
+        }
+    }
+
     private int delete(String table, long id, long user, Long baseVersion) throws Exception {
         int port = ((ServletWebServerApplicationContext) app).getWebServer().getPort();
         var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/"
+                        + table + "/" + id + (baseVersion == null ? "" : "?baseVersion=" + baseVersion)))
+                .header("Authorization", "Bearer " + app.getBean(JwtUtil.class).generate(user, 1L))
+                .DELETE().build();
+        var response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).isEqualTo(200);
+        return json.readTree(response.body()).path("code").asInt();
+    }
+
+    private int purge(String table, long id, long user, Long baseVersion) throws Exception {
+        int port = ((ServletWebServerApplicationContext) app).getWebServer().getPort();
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/recycle-bin/"
                         + table + "/" + id + (baseVersion == null ? "" : "?baseVersion=" + baseVersion)))
                 .header("Authorization", "Bearer " + app.getBean(JwtUtil.class).generate(user, 1L))
                 .DELETE().build();
@@ -105,6 +123,9 @@ class VersionedDeleteTest {
         execute("INSERT INTO plan_strategies(plan_id,auto_dnd,notify_silence,version) VALUES ("+id+",1,1,0)");
         execute("UPDATE schedules SET linked_plan_id="+id+" WHERE id="+scheduleId);
         assertThat(delete("plans",id,201L,versioned ? 0L : null)).isZero();
+        assertThat(deletedAt("plans", id)).isNotNull();
+        assertThat(strategyCount(id)).isEqualTo(1L);
+        assertThat(purge("plans", id, 201L, 1L)).isZero();
         assertThat(strategyCount(id)).isZero();
         try(var c=connection(schema);var st=c.createStatement();var r=st.executeQuery("SELECT linked_plan_id FROM schedules WHERE id="+scheduleId)) {
             assertThat(r.next()).isTrue(); assertThat(r.getObject(1)).isNull();
@@ -170,6 +191,10 @@ class VersionedDeleteTest {
     void matchingVersionDeletesAndAbsentRetryIsIdempotent(String table) throws Exception {
         long id = create(table);
         assertThat(delete(table, id, 201L, 0L)).isZero();
+        assertThat(deletedAt(table, id)).isNotNull();
+        assertThat(version(table, id)).isEqualTo(1L);
+        assertThat(delete(table, id, 201L, 0L)).isZero();
+        assertThat(purge(table, id, 201L, 1L)).isZero();
         assertThat(version(table, id)).isNull();
         assertThat(delete(table, id, 201L, 0L)).isZero();
     }
@@ -179,6 +204,9 @@ class VersionedDeleteTest {
         long id = create(table);
         execute("UPDATE " + table + " SET version=7 WHERE id=" + id);
         assertThat(delete(table, id, 201L, null)).isZero();
+        assertThat(deletedAt(table, id)).isNotNull();
+        assertThat(version(table, id)).isEqualTo(8L);
+        assertThat(purge(table, id, 201L, 8L)).isZero();
         assertThat(version(table, id)).isNull();
     }
 

@@ -112,9 +112,10 @@ class V28MigrationRecycleBinAndSandboxInstrumentedTest {
 
             // CachedPluginQueries must exclude trashed plans/schedules
             val store = RecordStore(db, { oldScope })
-            val queries = CachedPluginQueries(store)
-            assertFalse(queries.queryToday().toString().contains("晨读"))
-            assertFalse(queries.queryToday().toString().contains("体检"))
+            val queries = CachedPluginQueries(context, store = store, boundScope = oldScope)
+            val todayJson = queries.queryToday("")
+            assertFalse(todayJson.contains("晨读"))
+            assertFalse(todayJson.contains("体检"))
 
             // 3) Atomic scope relocation preserves trashed rows under newScope
             db.migrateScopeAtomically(

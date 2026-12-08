@@ -115,17 +115,27 @@ class V28IsolatedSandboxSecurityTest {
         assertEquals(393_216, ProcessBinderBudget.MAX_TOTAL_WIRE_BYTES)
 
         // Two slots can reserve 192 KiB each (total 384 KiB); a 3rd concurrent reservation MUST fail
-        assertTrue(budget.tryReserveSlot(0))
-        assertTrue(budget.tryReserveSlot(1))
-        assertFalse("3rd slot reservation must be rejected past 384 KiB cap", budget.tryReserveSlot(2))
+        assertFalse("Zero/negative reservation must be rejected", budget.tryReserveSlot(0))
+        assertTrue(budget.tryReserveSlot(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES))
+        assertTrue(budget.tryReserveSlot(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES))
+        assertEquals(ProcessBinderBudget.MAX_TOTAL_WIRE_BYTES, budget.currentReservedBytes())
+        assertFalse(
+            "3rd slot reservation must be rejected past 384 KiB cap",
+            budget.tryReserveSlot(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES),
+        )
 
         // While Slot0 stays RETIRING (still holding 192 KiB), Slot1 release + re-reserve succeeds for failover
-        budget.releaseSlot(1)
-        assertTrue("Healthy Slot1 can reserve remaining 192 KiB while Slot0 is RETIRING", budget.tryReserveSlot(1))
+        budget.releaseSlot(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES)
+        assertEquals(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES, budget.currentReservedBytes())
+        assertTrue(
+            "Healthy Slot1 can reserve remaining 192 KiB while Slot0 is RETIRING",
+            budget.tryReserveSlot(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES),
+        )
 
-        // Only after binderDied() releases Slot0 can Slot0 reserve again
-        budget.releaseSlot(0)
-        budget.releaseSlot(1)
+        // Only after binderDied() releases Slot0 can both slots release back to zero
+        budget.releaseSlot(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES)
+        budget.releaseSlot(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES)
+        assertEquals(0, budget.currentReservedBytes())
 
         // Cumulative per-invocation budget tracker <= 384 KiB (393,216 bytes)
         val tracker = InvocationBudgetTracker()
@@ -193,7 +203,7 @@ class V28IsolatedSandboxSecurityTest {
                                 accountReady = snap.accountReady,
                                 globalEnabled = snap.globalEnabled,
                                 safeMode = snap.safeMode,
-                                enabledArtifacts = emptyMap(),
+                                authorizedArtifacts = emptyMap(),
                             )
                             // Pure-leaf slotLock: publishes snapshot + revokes slots atomically, zero external locks!
                             synchronized(slotLock) {
@@ -241,7 +251,7 @@ class V28IsolatedSandboxSecurityTest {
         val slot0BinderDied = AtomicBoolean(false)
 
         // Slot0 reserves 192 KiB, then enters RETIRING on timeout; only onServiceDisconnected fires (NO binderDied!)
-        assertTrue(budget.tryReserveSlot(0))
+        assertTrue(budget.tryReserveSlot(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES))
         slot0Retiring.set(true)
         val onServiceDisconnectedFired = true
         assertTrue(onServiceDisconnectedFired)
@@ -249,18 +259,32 @@ class V28IsolatedSandboxSecurityTest {
         // Even after waiting, without binderDied(), Slot0 MUST stay quarantined and retain its 192 KiB reservation
         assertFalse(slot0BinderDied.get())
         assertTrue(slot0Retiring.get())
-        assertFalse("Quarantined RETIRING Slot0 MUST NOT be re-reserved before binderDied()", budget.tryReserveSlot(0))
+        assertEquals(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES, budget.currentReservedBytes())
 
-        // Failover to Slot1 immediately succeeds using remaining 192 KiB
-        assertTrue("Failover to healthy Slot1 MUST succeed non-blockingly", budget.tryReserveSlot(1))
-        budget.releaseSlot(1)
+        // Failover to Slot1 immediately succeeds using remaining 192 KiB; 3rd concurrent reservation MUST fail while Slot0 stays RETIRING
+        assertTrue(
+            "Failover to healthy Slot1 MUST succeed non-blockingly",
+            budget.tryReserveSlot(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES),
+        )
+        assertFalse(
+            "Quarantined RETIRING Slot0 retains 192 KiB, blocking any 2nd simultaneous non-retiring slot beyond Slot1",
+            budget.tryReserveSlot(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES),
+        )
+        budget.releaseSlot(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES)
+        assertEquals(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES, budget.currentReservedBytes())
 
         // Kernel DeathRecipient.binderDied() finally arrives -> releases Slot0 reservation and clears RETIRING
         slot0BinderDied.set(true)
-        budget.releaseSlot(0)
+        budget.releaseSlot(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES)
         slot0Retiring.set(false)
-        assertTrue("Slot0 becomes reusable ONLY after binderDied()", budget.tryReserveSlot(0))
-        budget.releaseSlot(0)
+        assertEquals(0, budget.currentReservedBytes())
+        assertTrue(
+            "Full dual-slot capacity (Slot0 + Slot1) becomes reusable ONLY after binderDied()",
+            budget.tryReserveSlot(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES) &&
+                budget.tryReserveSlot(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES),
+        )
+        budget.releaseSlot(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES)
+        budget.releaseSlot(ProcessBinderBudget.SLOT_WORST_CASE_WIRE_BYTES)
     }
 
     @Test

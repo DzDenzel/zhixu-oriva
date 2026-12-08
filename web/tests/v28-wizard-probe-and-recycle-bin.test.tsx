@@ -190,7 +190,7 @@ describe('v2.8 Gate #6 & #10: Web same-origin health probe & STRICT_CSP isolatio
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
     const portalController = fs.readFileSync(
       path.join(repoRoot, 'backend/oriva-app/src/main/java/com/oriva/app/web/WebPortalController.java'),
-      'utf8',
+      'utf-8',
     );
     expect(portalController).toContain("connect-src 'self'");
     expect(portalController).not.toMatch(/connect-src[^;]*(\*|https:|http:)/);

@@ -154,11 +154,15 @@ describe('v2.8 WebCrypto non-exportable P-256 deviceKey contract', () => {
   });
 
   it('generates non-exportable ECDSA P-256 keys (extractable: false) and degrades gracefully without IndexedDB', async () => {
-    const generateKeySpy = vi.fn(async () => ({
+    const generateKeySpy = vi.fn(async (
+      _algorithm: unknown,
+      _extractable: boolean,
+      _usages: string[],
+    ) => ({
       privateKey: { type: 'private', extractable: false, algorithm: { name: 'ECDSA', namedCurve: 'P-256' } },
       publicKey: { type: 'public', extractable: true, algorithm: { name: 'ECDSA', namedCurve: 'P-256' } },
     }));
-    const exportKeySpy = vi.fn(async (format: string) => {
+    const exportKeySpy = vi.fn(async (format: string, _key: unknown) => {
       if (format !== 'spki') throw new Error('Only SPKI public key export is permitted');
       return new Uint8Array(91).buffer;
     });

@@ -70,10 +70,11 @@ class V28SseHardAbortAndCrossNodeRevokeTest {
             return new BeanPostProcessor() {
                 @Override
                 public Object postProcessAfterInitialization(Object bean, String beanName) throws BeansException {
-                    if (bean instanceof RedisConnectionFactory delegate) {
-                        return Proxy.newProxyInstance(
-                                RedisConnectionFactory.class.getClassLoader(),
-                                new Class<?>[]{RedisConnectionFactory.class},
+                    if (bean instanceof StringRedisTemplate template && template.getConnectionFactory() != null) {
+                        RedisConnectionFactory delegate = template.getConnectionFactory();
+                        RedisConnectionFactory wrapped = (RedisConnectionFactory) Proxy.newProxyInstance(
+                                delegate.getClass().getClassLoader(),
+                                org.springframework.util.ClassUtils.getAllInterfaces(delegate),
                                 (proxy, method, args) -> {
                                     Object res = method.invoke(delegate, args);
                                     if ("getConnection".equals(method.getName()) && res instanceof RedisConnection conn) {
@@ -81,6 +82,7 @@ class V28SseHardAbortAndCrossNodeRevokeTest {
                                     }
                                     return res;
                                 });
+                        template.setConnectionFactory(wrapped);
                     }
                     return bean;
                 }
@@ -89,8 +91,8 @@ class V28SseHardAbortAndCrossNodeRevokeTest {
 
         private static RedisConnection wrapConnection(RedisConnection delegate) {
             return (RedisConnection) Proxy.newProxyInstance(
-                    RedisConnection.class.getClassLoader(),
-                    new Class<?>[]{RedisConnection.class},
+                    delegate.getClass().getClassLoader(),
+                    org.springframework.util.ClassUtils.getAllInterfaces(delegate),
                     (proxy, method, args) -> {
                         String name = method.getName();
                         boolean isCleanup = "zRem".equals(name) || "del".equals(name) || "unlink".equals(name);

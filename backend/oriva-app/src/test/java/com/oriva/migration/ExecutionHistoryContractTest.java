@@ -48,6 +48,9 @@ class ExecutionHistoryContractTest {
             sql("ALTER TABLE execution_records MODIFY client_id VARCHAR(64) NULL");
             sql("ALTER TABLE unlock_records MODIFY client_id VARCHAR(64) NULL");
             for (long user = 201; user <= 218; user++) sql("INSERT INTO users(id) VALUES (" + user + ")");
+            sql("INSERT INTO devices(id, user_id, device_name, device_name_auto, platform, device_uid, is_primary) "
+                    + "VALUES (1, 214, 'Merge Device', 1, 'web', 'exec-dev-214', 1), "
+                    + "(2150, 215, 'Guard Device', 1, 'web', 'exec-dev-215', 1)");
             json = app.getBean(ObjectMapper.class);
             baseUrl = "http://127.0.0.1:" + ((ServletWebServerApplicationContext) app).getWebServer().getPort() + "/api/v1";
         } catch (Exception | Error failure) { cleanup(); throw failure; }
@@ -116,7 +119,7 @@ class ExecutionHistoryContractTest {
                 "{\"guestUserId\":213,\"guestToken\":" + json.writeValueAsString(app.getBean(JwtUtil.class).generate(213L,2L)) + "}",
                 "{\"guestUserId\":216,\"guestToken\":" + json.writeValueAsString(app.getBean(JwtUtil.class).generate(216L,1L)) + "}"}) {
             var request = HttpRequest.newBuilder(URI.create(baseUrl + "/auth/merge"))
-                    .header("Authorization", "Bearer " + app.getBean(JwtUtil.class).generate(215L, 1L))
+                    .header("Authorization", "Bearer " + app.getBean(JwtUtil.class).generate(215L, 2150L))
                     .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build();
             var response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
             assertThat(json.readTree(response.body()).path("code").asInt()).as("merge source rejected").isEqualTo(1001);
