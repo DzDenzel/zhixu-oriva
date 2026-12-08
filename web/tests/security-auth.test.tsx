@@ -46,8 +46,11 @@ describe('Security, auth lifecycle, and XSS neutralization views', () => {
   });
 
   it.each([
-    [new ApiError(1002, '登录尝试过多，请 15 分钟后重试'), '15 分钟内最多 5 次'],
+    [new ApiError(1002, '登录尝试过多，请 1 分钟后重试'), '登录尝试过多，请 1 分钟后重试'],
+    [new ApiError(1002, '登录尝试过多，请 45 秒后重试'), '登录尝试过多，请 45 秒后重试'],
+    [new ApiError(1002, '登录尝试过多，请 15 分钟后重试'), '登录尝试过多，请 15 分钟后重试'],
     [new ApiError(1001, '账号或密码错误'), '账号或密码错误'],
+    [new ApiError(1002, ''), '登录失败，请稍后重试'],
     [new Error('Offline'), '登录失败，请稍后重试'],
   ])('masks the password while submitting and after a failed login', async (error, message) => {
     let rejectLogin!: (reason: Error) => void;
@@ -84,7 +87,7 @@ describe('Security, auth lifecycle, and XSS neutralization views', () => {
     rejectLogin(error);
     await flushUi();
 
-    expect(container.textContent).toContain(message);
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(message);
     expect(pwdInput.type).toBe('password');
     expect(pwdInput.value).toBe('wrong');
     expect(toggle.disabled).toBe(false);

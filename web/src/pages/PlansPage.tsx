@@ -51,7 +51,8 @@ export function PlansPage({ revision = 0, api, onNotify, draft, onDraftOpened }:
   const [errorText, setErrorText] = useState<string | null>(null);
 
   const [editing, setEditing] = useState<PlanFormState | null>(null);
-  const [pendingDelete, setPendingDelete] = useState<PlanItem | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<{ plan: PlanItem; linkedScheduleTitles: string[] } | null>(null);
+  const deletePreviewSequence = useRef(0);
   const [saving, setSaving] = useState(false);
 
   // 1409 乐观锁冲突状态
@@ -110,6 +111,7 @@ export function PlansPage({ revision = 0, api, onNotify, draft, onDraftOpened }:
   useEffect(() => {
     void loadPlans();
     return () => {
+      deletePreviewSequence.current += 1;
       strategyReqSeq.current += 1;
       activeStrategyPlanId.current = null;
     };
@@ -191,6 +193,23 @@ export function PlansPage({ revision = 0, api, onNotify, draft, onDraftOpened }:
         onNotify(err.message, 'error');
       }
     }
+  }
+
+  async function previewDeletePlan(plan: PlanItem) {
+    const sequence = ++deletePreviewSequence.current;
+    const gen = api.getSessionGeneration();
+    let linkedScheduleTitles: string[] = [];
+    try {
+      const schedules = await api.listSchedules();
+      linkedScheduleTitles = schedules
+        .filter((schedule) => !schedule.deletedAt && schedule.linkedPlanId === plan.id)
+        .map((schedule) => schedule.title);
+    } catch (err) {
+      if (err instanceof StaleSessionError) return;
+      // Older backends and failed lookups still allow plan deletion.
+    }
+    if (sequence !== deletePreviewSequence.current || !api.isGenerationCurrent(gen)) return;
+    setPendingDelete({ plan, linkedScheduleTitles });
   }
 
   async function handleDeletePlan(plan: PlanItem) {
@@ -491,7 +510,7 @@ export function PlansPage({ revision = 0, api, onNotify, draft, onDraftOpened }:
                   <button
                     type="button"
                     class="btn btn-sm btn-danger"
-                    onClick={() => setPendingDelete(plan)}
+                    onClick={() => void previewDeletePlan(plan)}
                   >
                     删除
                   </button>
@@ -827,11 +846,22 @@ export function PlansPage({ revision = 0, api, onNotify, draft, onDraftOpened }:
         </div>
       )}
       {pendingDelete && (
-        <DeleteDialog title={pendingDelete.name} onClose={() => setPendingDelete(null)} onDelete={() => {
-          setPendingDelete(null);
-          void handleDeletePlan(pendingDelete);
-        }} />
+        <DeleteDialog
+          title={pendingDelete.plan.name}
+          warning={linkedScheduleWarning(pendingDelete.linkedScheduleTitles)}
+          onClose={() => setPendingDelete(null)}
+          onDelete={() => {
+            setPendingDelete(null);
+            void handleDeletePlan(pendingDelete.plan);
+          }}
+        />
       )}
     </div>
   );
+}
+
+function linkedScheduleWarning(titles: string[]): string | undefined {
+  if (titles.length === 0) return undefined;
+  const shownTitles = titles.slice(0, 3).map((title) => `「${title}」`).join('、');
+  return `仍有 ${titles.length} 个日程关联此计划（${shownTitles}${titles.length > 3 ? ' 等' : ''}），移入回收站后这些日程将提示原计划已删除。`;
 }

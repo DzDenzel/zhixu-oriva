@@ -206,6 +206,7 @@ export interface ScheduleItem {
   version: number;
   createdAt?: string | null;
   updatedAt?: string | null;
+  deletedAt?: string | null;
 }
 
 export interface ScheduleUpsertPayload {
