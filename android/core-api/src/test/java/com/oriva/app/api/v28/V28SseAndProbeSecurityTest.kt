@@ -23,10 +23,12 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -255,6 +257,154 @@ class V28SseAndProbeSecurityTest {
             "https://mirror.example.com/repo</url>",
         )) {
             assertFalse("Maven mirror must be rejected: $badMirror", isValidMavenMirrorUrl(badMirror))
+        }
+    }
+
+    @Test
+    fun sseEventClientKeepsStreamAliveOnOtherDeviceRevoked() {
+        val server = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))
+        val acceptCount = AtomicInteger(0)
+        val thirdFrameDelivered = CountDownLatch(1)
+        val serverHoldOpen = CountDownLatch(1)
+        val serverThread = Thread {
+            try {
+                server.soTimeout = 5_000
+                server.accept().use { sock ->
+                    acceptCount.incrementAndGet()
+                    readHttpHeaders(sock)
+                    val out = sock.getOutputStream()
+                    val headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\n\r\n"
+                    val frame1 = "event: connected\ndata: {\"type\":\"connected\",\"payload\":{\"heartbeatSec\":25}}\n\n"
+                    val frame2 = "event: device.revoked\ndata: {\"type\":\"device.revoked\",\"payload\":{\"revokedDeviceId\":20,\"reason\":\"UNBOUND_BY_USER\"}}\n\n"
+                    val frame3 = "event: sync.nudge\ndata: {\"type\":\"sync.nudge\",\"payload\":{\"sourceDeviceId\":20}}\n\n"
+                    out.write((headers + frame1 + frame2 + frame3).toByteArray(StandardCharsets.UTF_8))
+                    out.flush()
+                    serverHoldOpen.await(3, TimeUnit.SECONDS)
+                }
+            } catch (_: Exception) {
+            }
+        }
+        serverThread.start()
+
+        val client = SseEventClient(heartbeatTimeoutMs = 15_000L)
+        val events = CopyOnWriteArrayList<String>()
+        val terminalStopCalled = AtomicBoolean(false)
+        try {
+            val config = ConnectionConfig(
+                instanceLabel = "SSE Keepalive Test",
+                apiBaseUrl = "http://127.0.0.1:${server.localPort}/api/v1/",
+                pluginsCatalogUrl = "http://127.0.0.1:${server.localPort}/api/v1/plugins/catalog/",
+                lanAllowed = true,
+            )
+            client.start(
+                config = config,
+                token = "tok-device-10",
+                localDeviceId = 10L,
+                onFrame = { frame ->
+                    events += frame.event
+                    if (frame.event == "sync.nudge") thirdFrameDelivered.countDown()
+                },
+                onTerminalStop = { _, _ -> terminalStopCalled.set(true) },
+            )
+
+            assertTrue("Expected sync.nudge after other-device device.revoked on same SSE stream", thirdFrameDelivered.await(3, TimeUnit.SECONDS))
+            assertEquals(listOf("connected", "device.revoked", "sync.nudge"), events.toList())
+            assertFalse("Other-device revoke must NOT trigger terminal stop", terminalStopCalled.get())
+            assertEquals("Stream must stay on the same single connection", 1, acceptCount.get())
+        } finally {
+            serverHoldOpen.countDown()
+            client.stop()
+            runCatching { server.close() }
+            serverThread.join(1_000)
+        }
+    }
+
+    @Test
+    fun sseEventClientTerminatesOnMatchingDeviceRevokedAndHttp401() {
+        val server = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))
+        val terminalMatched = CountDownLatch(1)
+        val serverThread = Thread {
+            try {
+                server.soTimeout = 5_000
+                server.accept().use { sock ->
+                    readHttpHeaders(sock)
+                    val out = sock.getOutputStream()
+                    val headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\n\r\n"
+                    val frame = "event: device.revoked\ndata: {\"revokedDeviceId\":10,\"reason\":\"UNBOUND_BY_USER\"}\n\n"
+                    out.write((headers + frame).toByteArray(StandardCharsets.UTF_8))
+                    out.flush()
+                }
+            } catch (_: Exception) {
+            }
+        }
+        serverThread.start()
+
+        val client = SseEventClient(heartbeatTimeoutMs = 15_000L)
+        val events = CopyOnWriteArrayList<String>()
+        try {
+            val config = ConnectionConfig(
+                instanceLabel = "SSE Matching Revoke Test",
+                apiBaseUrl = "http://127.0.0.1:${server.localPort}/api/v1/",
+                pluginsCatalogUrl = "http://127.0.0.1:${server.localPort}/api/v1/plugins/catalog/",
+                lanAllowed = true,
+            )
+            client.start(
+                config = config,
+                token = "tok-device-10",
+                localDeviceId = 10L,
+                onFrame = { frame -> events += frame.event },
+                onTerminalStop = { _, _ -> terminalMatched.countDown() },
+            )
+            assertTrue("Matching device.revoked must terminate SSE", terminalMatched.await(3, TimeUnit.SECONDS))
+            assertEquals(listOf("device.revoked"), events.toList())
+        } finally {
+            client.stop()
+            runCatching { server.close() }
+            serverThread.join(1_000)
+        }
+
+        // Also verify HTTP 401 with business code 1001 triggers onTerminalStop(401, 1001)
+        val server401 = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))
+        val latch401 = CountDownLatch(1)
+        val stopCodes = AtomicReference<Pair<Int?, Int?>>()
+        val thread401 = Thread {
+            try {
+                server401.soTimeout = 5_000
+                server401.accept().use { sock ->
+                    readHttpHeaders(sock)
+                    val jsonBody = "{\"code\":1001,\"message\":\"未认证\"}"
+                    val resp = "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: ${jsonBody.toByteArray(StandardCharsets.UTF_8).size}\r\nConnection: close\r\n\r\n$jsonBody"
+                    sock.getOutputStream().write(resp.toByteArray(StandardCharsets.UTF_8))
+                    sock.getOutputStream().flush()
+                }
+            } catch (_: Exception) {
+            }
+        }
+        thread401.start()
+        val client401 = SseEventClient(heartbeatTimeoutMs = 15_000L)
+        try {
+            val config401 = ConnectionConfig(
+                instanceLabel = "SSE 401 Test",
+                apiBaseUrl = "http://127.0.0.1:${server401.localPort}/api/v1/",
+                pluginsCatalogUrl = "http://127.0.0.1:${server401.localPort}/api/v1/plugins/catalog/",
+                lanAllowed = true,
+            )
+            client401.start(
+                config = config401,
+                token = "tok-expired",
+                localDeviceId = 10L,
+                onFrame = {},
+                onTerminalStop = { http, code ->
+                    stopCodes.set(http to code)
+                    latch401.countDown()
+                },
+            )
+            assertTrue("HTTP 401 must trigger onTerminalStop", latch401.await(3, TimeUnit.SECONDS))
+            assertEquals(401 to 1001, stopCodes.get())
+        } finally {
+            client401.stop()
+            runCatching { server401.close() }
+            thread401.join(1_000)
         }
     }
 

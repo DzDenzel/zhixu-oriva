@@ -30,6 +30,9 @@ public interface DeviceMapper {
     @Select("SELECT * FROM devices WHERE user_id = #{userId}")
     List<Device> findByUserId(@Param("userId") Long userId);
 
+    @Select("SELECT * FROM devices WHERE user_id = #{userId} ORDER BY id FOR UPDATE")
+    List<Device> findByUserIdForUpdate(@Param("userId") Long userId);
+
     @Select("SELECT COUNT(*) FROM devices WHERE user_id = #{userId}")
     int countByUserId(@Param("userId") Long userId);
 

@@ -41,6 +41,31 @@ internal fun FirstConnectionScreen(
     var legacyStatus by remember { mutableStateOf<LegacyPackageStatus>(LegacyPackageStatus.NotInstalled) }
     var migrating by remember { mutableStateOf(false) }
     var migrationNote by remember { mutableStateOf<String?>(null) }
+    var showDeployGuide by remember { mutableStateOf(false) }
+
+    if (showDeployGuide) {
+        AlertDialog(
+            onDismissRequest = { showDeployGuide = false },
+            title = { Text("电脑端部署与 Web 门户说明") },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("知序自带电脑 Web 门户，打包在同一 Docker 后端镜像内，无需单独安装电脑软件。")
+                    Text("1. 先在电脑或服务器安装 Docker，下载 GitHub 仓库源码 ZIP 解压 deploy/ 目录：Windows 运行 install.ps1，Linux / macOS / NAS 运行 sh install.sh。")
+                    Text("2. 启动后用电脑浏览器打开终端提示的 http://<电脑IP>:8080/，完成账号初始化并生成二维码。")
+                    Text("3. 回到手机点「连接我的后端」扫码登录，即可在手机与电脑 Web 门户之间双端实时同步。")
+                    Text("若暂不部署，可先点「仅本地使用」，日后在「设置 → 后端连接 → 部署与域名迁移向导」中生成配置。")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDeployGuide = false }) {
+                    Text("我知道了")
+                }
+            },
+        )
+    }
 
     LaunchedEffect(Unit) {
         legacyStatus = LegacyMigrationManager.inspectLegacyPackage(context)
@@ -101,6 +126,13 @@ internal fun FirstConnectionScreen(
             Text("连接我的后端")
         }
         Text("已有部署配置？扫码或粘贴配置，连接后使用账号与同步。", style = MaterialTheme.typography.bodyMedium, color = InkTone.soft)
+        TextButton(
+            onClick = { showDeployGuide = true },
+            enabled = !busy && !migrating,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("还没搭后端？查看电脑端部署与 Web 门户说明")
+        }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
     }
 }

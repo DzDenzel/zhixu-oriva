@@ -14,6 +14,7 @@ public enum ErrorCode {
     NOT_FOUND(1003, "资源不存在"),
     APPROVAL_REQUIRED(1004, "新设备登录待确认，请在受信任设备上允许登录"),
     APPROVAL_REJECTED_OR_EXPIRED(1005, "登录确认已拒绝或已过期，请重新登录"),
+    FORBIDDEN(1006, "无操作权限"),
     TOO_MANY_REQUESTS(1429, "请求过于频繁，请稍后再试"),
     VERSION_CONFLICT(1409, "版本冲突（其他设备有更改）"),
     INTERNAL_ERROR(2001, "内部错误");

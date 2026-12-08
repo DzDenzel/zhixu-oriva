@@ -682,6 +682,7 @@ class MigrateScopeConflictTest {
                 override suspend fun deleted(scope: String) = emptyList<ScheduleSnapshotEntity>()
                 override suspend fun byIdIncludingDeleted(scope: String, id: Long) = byId(scope, id)
                 override suspend fun byId(scope: String, id: Long): ScheduleSnapshotEntity? = null
+                override suspend fun byLinkedPlan(scope: String, planId: Long) = all(scope).filter { it.linkedPlanId == planId }
                 override suspend fun delete(scope: String, id: Long) = Unit
                 override suspend fun markPlanDeleted(scope: String, planId: Long) = Unit
                 override suspend fun replaceId(scope: String, localId: Long, serverId: Long) = Unit

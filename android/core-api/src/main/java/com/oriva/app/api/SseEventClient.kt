@@ -14,6 +14,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -88,6 +89,10 @@ class SseEventClient(
         config: ConnectionConfig,
         token: String,
         isPendingApprovalStream: Boolean = false,
+        localDeviceId: Long? = null,
+        isTerminalFrame: (SseFrame) -> Boolean = { frame ->
+            defaultIsTerminalFrame(frame, isPendingApprovalStream, localDeviceId)
+        },
         onFrame: suspend (SseFrame) -> Unit,
         onTerminalStop: suspend (httpCode: Int?, businessCode: Int?) -> Unit = { _, _ -> },
     ): Long {
@@ -104,7 +109,7 @@ class SseEventClient(
                         myGen = myGen,
                         config = config,
                         token = token,
-                        isPendingApprovalStream = isPendingApprovalStream,
+                        isTerminalFrame = isTerminalFrame,
                         onFrame = { frame ->
                             if (frame.event == "connected") {
                                 attempt = 0
@@ -155,7 +160,7 @@ class SseEventClient(
         myGen: Long,
         config: ConnectionConfig,
         token: String,
-        isPendingApprovalStream: Boolean,
+        isTerminalFrame: (SseFrame) -> Boolean,
         onFrame: suspend (SseFrame) -> Unit,
     ): StreamOutcome = withContext(Dispatchers.IO) {
         val baseUrl = config.apiBaseUrl.trimEnd('/')
@@ -231,9 +236,7 @@ class SseEventClient(
                                 dataParts.clear()
                                 dataBytes.set(0)
                                 onFrame(frame)
-                                if (ev == "device.revoked" ||
-                                    (isPendingApprovalStream && ev == "device.approval.resolved")
-                                ) {
+                                if (isTerminalFrame(frame)) {
                                     return@withContext StreamOutcome(terminal = true)
                                 }
                             } else {
@@ -277,6 +280,20 @@ class SseEventClient(
                 activeResponse = null
             }
         }
+    }
+
+    private fun defaultIsTerminalFrame(
+        frame: SseFrame,
+        isPendingApprovalStream: Boolean,
+        localDeviceId: Long?,
+    ): Boolean {
+        if (isPendingApprovalStream && frame.event == "device.approval.resolved") return true
+        if (frame.event == "device.revoked") {
+            if (localDeviceId == null) return true
+            val revokedId = frame.payload(json)?.get("revokedDeviceId")?.jsonPrimitive?.longOrNull
+            return revokedId != null && revokedId == localDeviceId
+        }
+        return false
     }
 
     private fun parseBusinessCode(raw: String): Int? = try {

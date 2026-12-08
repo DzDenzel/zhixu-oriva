@@ -18,6 +18,11 @@ internal class ScheduleLocalStore(private val runner: RecordScopeRunner) {
 
     suspend fun schedules(): List<ScheduleSnapshotEntity> = scheduleDao.all()
 
+    suspend fun activeSchedulesLinkedToPlan(planId: Long): List<ScheduleSnapshotEntity> = runner.scopedTransaction {
+        val canonicalPlanId = runner.resolvePlanId(planId)
+        runner.database.scheduleSnapshotDao().byLinkedPlan(runner.dataScope(), canonicalPlanId)
+    }
+
     suspend fun schedule(id: Long): ScheduleSnapshotEntity? = runner.scopedTransaction {
         scheduleDao.byId(runner.resolveScheduleId(id))
     }

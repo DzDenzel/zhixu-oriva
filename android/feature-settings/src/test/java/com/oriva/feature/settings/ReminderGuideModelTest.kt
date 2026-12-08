@@ -132,6 +132,12 @@ class ReminderGuideModelTest {
         assertEquals("已连上「工作室实例」", online.first)
         assertTrue(online.second.contains("现在登录"))
 
+        val onlineWithUrl = connectionSaveDialogCopy("工作室实例", reachable = true, apiBaseUrl = "https://oriva.example.com/api/v1/")
+        assertEquals("已连上「工作室实例」", onlineWithUrl.first)
+        assertTrue(onlineWithUrl.second.contains("https://oriva.example.com"))
+        assertTrue(onlineWithUrl.second.contains("Web 门户"))
+        assertTrue(onlineWithUrl.second.contains("双端登录同一账号即可实时同步"))
+
         val offline = connectionSaveDialogCopy("我的知序", reachable = false)
         assertEquals("已保存「我的知序」", offline.first)
         assertTrue(offline.second.contains("暂未连上服务器"))

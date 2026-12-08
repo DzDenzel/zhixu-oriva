@@ -58,7 +58,7 @@ class RecordStore private constructor(
     fun currentScope(): String = runner.dataScope()
 
     /** Bind delayed telemetry to the identity that observed it, even after a sign-out. */
-    fun forScope(scope: String): RecordStore = RecordStore(database, { scope }, cancelReminder)
+    fun forScope(scope: String): RecordStore = RecordStore(database, { scope }, cancelReminder, txRunner)
 
     val localRevision get() = runner.localRevision
 
@@ -189,6 +189,7 @@ class RecordStore private constructor(
     // ---- Schedules ----
 
     suspend fun schedules(): List<ScheduleSnapshotEntity> = scheduleStore.schedules()
+    suspend fun activeSchedulesLinkedToPlan(planId: Long): List<ScheduleSnapshotEntity> = scheduleStore.activeSchedulesLinkedToPlan(planId)
     suspend fun schedule(id: Long): ScheduleSnapshotEntity? = scheduleStore.schedule(id)
     suspend fun saveLocalSchedule(item: ScheduleSnapshotEntity) = scheduleStore.saveLocalSchedule(item)
     suspend fun deleteLocalSchedule(id: Long) = scheduleStore.deleteLocalSchedule(id)

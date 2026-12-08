@@ -65,9 +65,11 @@ internal fun formatDeviceRowLines(
     device: DeviceDto,
     nowMillis: Long = System.currentTimeMillis(),
     timeZone: TimeZone = TimeZone.getDefault(),
+    isCurrent: Boolean = false,
 ): Pair<String, String?> {
     val primary = device.isPrimary == true
     val line1 = devicePlatformLabel(device.platform) +
+        (if (isCurrent) " · 当前设备" else "") +
         (if (primary) " · 主设备" else "") +
         (if (device.keyBound) " · 密钥已绑定" else " · 未绑定密钥")
     val loginAt = device.lastLoginAt?.takeIf { it.isNotBlank() }?.let {
@@ -107,10 +109,16 @@ private fun parseDeviceInstantMillis(raw: String?): Long? {
 }
 
 @Composable
-internal fun DeviceRow(device: DeviceDto, onPrimary: () -> Unit, onUnbind: () -> Unit) {
+internal fun DeviceRow(
+    device: DeviceDto,
+    isCurrent: Boolean = false,
+    showManagementActions: Boolean = true,
+    onPrimary: () -> Unit,
+    onUnbind: () -> Unit,
+) {
     val online = device.online == true
     val primary = device.isPrimary == true
-    val (line1, line2) = formatDeviceRowLines(device)
+    val (line1, line2) = formatDeviceRowLines(device, isCurrent = isCurrent)
     val detail = listOfNotNull(line1, line2).joinToString("\n")
     SettingsGroup {
         SettingsItem(
@@ -120,11 +128,13 @@ internal fun DeviceRow(device: DeviceDto, onPrimary: () -> Unit, onUnbind: () ->
             hue = if (primary) InkHue.seal else InkHue.amber,
             trailing = { SettingsStateTag(if (online) "在线" else "离线", online) },
         )
-        SettingsDivider(inset = 14.dp)
-        Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp), horizontalArrangement = Arrangement.End) {
-            if (!primary) TextButton(onClick = onPrimary, modifier = Modifier.heightIn(min = 48.dp)) { Text("设为主设备") }
-            TextButton(onClick = onUnbind, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("解绑", color = MaterialTheme.colorScheme.error)
+        if (showManagementActions) {
+            SettingsDivider(inset = 14.dp)
+            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp), horizontalArrangement = Arrangement.End) {
+                if (!primary) TextButton(onClick = onPrimary, modifier = Modifier.heightIn(min = 48.dp)) { Text("设为主设备") }
+                TextButton(onClick = onUnbind, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("解绑", color = MaterialTheme.colorScheme.error)
+                }
             }
         }
     }

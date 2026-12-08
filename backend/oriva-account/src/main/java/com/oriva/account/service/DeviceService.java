@@ -90,6 +90,32 @@ public class DeviceService {
         }
     }
 
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void setPrimary(Long userId, Long actorDeviceId, Long deviceId) {
+        if (userId == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        if (actorDeviceId == null) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "仅主设备可执行解绑或变更主设备操作");
+        }
+        if (userMapper != null) {
+            userMapper.findByIdForUpdate(userId);
+        }
+        List<Device> owned = deviceMapper.findByUserIdForUpdate(userId);
+        assertCanOperateDevices(owned, actorDeviceId);
+        Device target = owned.stream()
+                .filter(d -> deviceId != null && deviceId.equals(d.getId()))
+                .findFirst()
+                .orElse(null);
+        if (target == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "设备不存在");
+        }
+        deviceMapper.clearPrimary(userId);
+        if (deviceMapper.setPrimary(deviceId, userId) != 1) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "设备不存在");
+        }
+    }
+
     /**
      * 解绑设备：严禁重置 users.initial_device_claimed 为 0；事务提交后广播 SSE device.revoked 跨节点立即断流。
      */
@@ -102,6 +128,50 @@ public class DeviceService {
         if (device == null || !device.getUserId().equals(userId)) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "设备不存在");
         }
+        deleteOwnedAndNotify(userId, deviceId);
+    }
+
+    /**
+     * 主设备校验解绑设备：严禁重置 users.initial_device_claimed 为 0；事务提交后广播 SSE device.revoked 跨节点立即断流。
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void unbind(Long userId, Long actorDeviceId, Long deviceId) {
+        if (userId == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        if (actorDeviceId == null) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "仅主设备可执行解绑或变更主设备操作");
+        }
+        if (userMapper != null) {
+            userMapper.findByIdForUpdate(userId);
+        }
+        List<Device> owned = deviceMapper.findByUserIdForUpdate(userId);
+        assertCanOperateDevices(owned, actorDeviceId);
+        Device target = owned.stream()
+                .filter(d -> deviceId != null && deviceId.equals(d.getId()))
+                .findFirst()
+                .orElse(null);
+        if (target == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "设备不存在");
+        }
+        deleteOwnedAndNotify(userId, deviceId);
+    }
+
+    private void assertCanOperateDevices(List<Device> owned, Long actorDeviceId) {
+        boolean actorOwned = owned != null && owned.stream().anyMatch(d -> actorDeviceId.equals(d.getId()));
+        if (!actorOwned) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED, "当前设备会话无效");
+        }
+        Device primary = owned.stream()
+                .filter(d -> Boolean.TRUE.equals(d.getIsPrimary()))
+                .findFirst()
+                .orElse(null);
+        if (primary != null && !primary.getId().equals(actorDeviceId)) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "仅主设备可执行解绑或变更主设备操作");
+        }
+    }
+
+    private void deleteOwnedAndNotify(Long userId, Long deviceId) {
         if (deviceMapper.deleteOwned(deviceId, userId) != 1) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "设备不存在");
         }

@@ -104,6 +104,7 @@ fun PlanDetailScreen(planId: Long, onEdit: () -> Unit = {}, onBack: () -> Unit =
     var customTypes by remember { mutableStateOf<List<PlanTypeDefinition>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var showDelete by remember { mutableStateOf(false) }
+    var linkedSchedulesForDelete by remember { mutableStateOf<List<com.oriva.app.record.entity.ScheduleSnapshotEntity>>(emptyList()) }
     var pendingAction by remember { mutableStateOf<PendingPlanAction?>(null) }
     val loadedPlugins by PluginRuntimeRegistry.plugins.collectAsState()
     val granted = rememberPermissionPresentation().granted
@@ -194,10 +195,11 @@ fun PlanDetailScreen(planId: Long, onEdit: () -> Unit = {}, onBack: () -> Unit =
     }
 
     if (showDelete) {
+        val deleteMessage = buildPlanDeleteConfirmMessage(linkedSchedulesForDelete)
         AlertDialog(
             onDismissRequest = { showDelete = false },
             title = { Text("确认删除计划？") },
-            text = { Text("计划将移入回收站，30 天内可以恢复。执行记录仍会保留。") },
+            text = { Text(deleteMessage) },
             confirmButton = {
                 DestructiveButton("删除", onClick = {
                     showDelete = false
@@ -299,7 +301,16 @@ fun PlanDetailScreen(planId: Long, onEdit: () -> Unit = {}, onBack: () -> Unit =
                                     })
                                 }
                             }
-                            androidx.compose.material3.OutlinedButton(onClick = { showDelete = true }, modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        linkedSchedulesForDelete = runCatching {
+                                            store.forScope(authState.dataScope).activeSchedulesLinkedToPlan(value.id)
+                                        }.getOrDefault(emptyList())
+                                        showDelete = true
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                 border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = .5f))) {
                                 Icon(Icons.Filled.Delete, null, tint = MaterialTheme.colorScheme.error); Text(" 删除", color = MaterialTheme.colorScheme.error)
                             }
@@ -352,4 +363,16 @@ internal fun parseAppReferences(raw: String?): List<AppReference> {
 }
 
 internal fun parseAppNames(raw: String?): List<String> = parseAppReferences(raw).map { it.name }
+
+internal fun buildPlanDeleteConfirmMessage(
+    linkedSchedules: List<com.oriva.app.record.entity.ScheduleSnapshotEntity>,
+): String {
+    val base = "计划将移入回收站，30 天内可以恢复。执行记录仍会保留。"
+    if (linkedSchedules.isEmpty()) return base
+    val titles = linkedSchedules.take(3).joinToString("、") { schedule ->
+        schedule.title.ifBlank { "未命名日程" }
+    }
+    val suffix = if (linkedSchedules.size > 3) " 等" else ""
+    return "注意：仍有 ${linkedSchedules.size} 个日程关联此计划（$titles$suffix），移入回收站后这些日程将提示原计划已删除。确认继续删除吗？\n\n$base"
+}
 

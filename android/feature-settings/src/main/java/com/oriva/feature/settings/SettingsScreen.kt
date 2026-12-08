@@ -205,12 +205,27 @@ internal fun LazyListScope.accountSettingsItems(
                 )
             }
         }
+        val primaryDevice = devices.firstOrNull { it.isPrimary == true }
+        val currentDeviceId = authState.session.deviceId
+        val canOperateDevices = primaryDevice == null || (currentDeviceId != null && primaryDevice.id == currentDeviceId)
+        if (!loadingDevices && devices.isNotEmpty() && !canOperateDevices) {
+            item {
+                Text(
+                    "当前主设备为「${primaryDevice?.deviceName ?: "主设备"}」，仅主设备可执行解绑或更换主设备操作；如需退出本机请点击上方「退出登录」。",
+                    style = InkText.caption,
+                    color = InkTone.soft,
+                    modifier = Modifier.padding(horizontal = 6.dp),
+                )
+            }
+        }
         if (!loadingDevices && devices.isEmpty()) item {
             SettingsGroup { SettingsItem("暂无可管理设备", "联网同步后会显示在这里") }
         }
         if (!loadingDevices) items(devices, key = { it.id }) { device ->
             DeviceRow(
-                device,
+                device = device,
+                isCurrent = currentDeviceId != null && currentDeviceId == device.id,
+                showManagementActions = canOperateDevices,
                 onPrimary = { onSetPrimaryDevice(device) },
                 onUnbind = { onUnbindDevice(device) },
             )

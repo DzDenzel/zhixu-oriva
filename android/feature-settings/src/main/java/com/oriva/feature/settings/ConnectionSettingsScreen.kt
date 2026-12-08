@@ -229,7 +229,7 @@ fun ConnectionSettingsScreen(
     }
 
     connectedPrompt?.let { (config, reachable) ->
-        val (promptTitle, promptBody) = connectionSaveDialogCopy(config.instanceLabel, reachable)
+        val (promptTitle, promptBody) = connectionSaveDialogCopy(config.instanceLabel, reachable, config.apiBaseUrl)
         AlertDialog(
             onDismissRequest = {},
             title = { Text(promptTitle) },
@@ -587,9 +587,23 @@ internal fun resolveConnectionLabelFromHealth(
     return config.copy(instanceLabel = serverLabel)
 }
 
-internal fun connectionSaveDialogCopy(instanceLabel: String, reachable: Boolean): Pair<String, String> =
+internal fun connectionSaveDialogCopy(
+    instanceLabel: String,
+    reachable: Boolean,
+    apiBaseUrl: String? = null,
+): Pair<String, String> =
     if (reachable) {
-        "已连上「$instanceLabel」" to "连接已保存。现在登录你的知序账号，即可开始同步计划与日程；也可以先仅在本地使用。"
+        val portalUrl = apiBaseUrl
+            ?.trim()
+            ?.trimEnd('/')
+            ?.removeSuffix("/api/v1")
+            ?.takeIf { it.isNotBlank() }
+        val body = if (portalUrl != null) {
+            "连接已保存。现在登录知序账号即可开始同步；同一地址（$portalUrl）在电脑浏览器打开就是 Web 门户，双端登录同一账号即可实时同步。"
+        } else {
+            "连接已保存。现在登录你的知序账号，即可开始同步计划与日程；也可以先仅在本地使用。"
+        }
+        "已连上「$instanceLabel」" to body
     } else {
         "已保存「$instanceLabel」" to "连接已保存，但当前暂未连上服务器。可在服务器恢复后再登录同步，或先仅在本地使用。"
     }

@@ -67,5 +67,8 @@ class DeviceTimeFormatTest {
         val (line1, line2) = formatDeviceRowLines(device, now, tz)
         assertEquals("网页端 · 密钥已绑定", line1)
         assertEquals("上次登录\u00A0今\u2060天\u00A000:49 · 127.0.0.1 · 本机回环 · 最近在线\u00A0今\u2060天\u00A000:49", line2)
+
+        val (currentLine1, _) = formatDeviceRowLines(device.copy(isPrimary = true), now, tz, isCurrent = true)
+        assertEquals("网页端 · 当前设备 · 主设备 · 密钥已绑定", currentLine1)
     }
 }

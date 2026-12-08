@@ -151,6 +151,82 @@ class DeviceServiceTest {
         assertThat(result.getFirst().getOnline()).isTrue();
     }
 
+    @Test
+    void nonPrimaryActorCannotUnbindSelfOrPrimaryOrTransferPrimary() {
+        Device primary = primaryDevice(1L, 10L);
+        Device secondary = device(2L, 10L, LocalDateTime.now());
+        when(deviceMapper.findByUserIdForUpdate(10L)).thenReturn(List.of(primary, secondary));
+
+        assertForbidden(() -> deviceService.unbind(10L, 2L, 2L));
+        assertForbidden(() -> deviceService.unbind(10L, 2L, 1L));
+        assertForbidden(() -> deviceService.setPrimary(10L, 2L, 2L));
+
+        verify(deviceMapper, never()).deleteOwned(any(), any());
+        verify(deviceMapper, never()).clearPrimary(any());
+        verify(deviceMapper, never()).setPrimary(any(), any());
+    }
+
+    @Test
+    void primaryActorCanUnbindOtherOrSelfAndTransferPrimary() {
+        com.oriva.common.SseEventPublisher publisher = mock(com.oriva.common.SseEventPublisher.class);
+        DeviceService serviceWithSse = new DeviceService(deviceMapper, userMapper, null, null, publisher);
+        Device primary = primaryDevice(1L, 10L);
+        Device secondary = device(2L, 10L, LocalDateTime.now());
+        when(deviceMapper.findByUserIdForUpdate(10L)).thenReturn(List.of(primary, secondary));
+        when(deviceMapper.deleteOwned(2L, 10L)).thenReturn(1);
+        when(deviceMapper.deleteOwned(1L, 10L)).thenReturn(1);
+        when(deviceMapper.setPrimary(2L, 10L)).thenReturn(1);
+
+        serviceWithSse.unbind(10L, 1L, 2L);
+        verify(deviceMapper).deleteOwned(2L, 10L);
+        verify(publisher).publishDeviceRevoked(10L, 2L, "UNBOUND_BY_USER");
+
+        serviceWithSse.unbind(10L, 1L, 1L);
+        verify(deviceMapper).deleteOwned(1L, 10L);
+        verify(publisher).publishDeviceRevoked(10L, 1L, "UNBOUND_BY_USER");
+
+        serviceWithSse.setPrimary(10L, 1L, 2L);
+        InOrder order = inOrder(userMapper, deviceMapper);
+        order.verify(userMapper).findByIdForUpdate(10L);
+        order.verify(deviceMapper).findByUserIdForUpdate(10L);
+        order.verify(deviceMapper).clearPrimary(10L);
+        order.verify(deviceMapper).setPrimary(2L, 10L);
+    }
+
+    @Test
+    void zeroPrimaryLegacyAccountAllowsOwnedActorToRecover() {
+        Device d1 = device(1L, 10L, LocalDateTime.now());
+        Device d2 = device(2L, 10L, LocalDateTime.now());
+        when(deviceMapper.findByUserIdForUpdate(10L)).thenReturn(List.of(d1, d2));
+        when(deviceMapper.setPrimary(2L, 10L)).thenReturn(1);
+        when(deviceMapper.deleteOwned(1L, 10L)).thenReturn(1);
+
+        deviceService.setPrimary(10L, 2L, 2L);
+        verify(deviceMapper).clearPrimary(10L);
+        verify(deviceMapper).setPrimary(2L, 10L);
+
+        deviceService.unbind(10L, 2L, 1L);
+        verify(deviceMapper).deleteOwned(1L, 10L);
+    }
+
+    @Test
+    void threeArgRejectsNullOrUnownedActorDevice() {
+        assertForbidden(() -> deviceService.setPrimary(10L, null, 2L));
+        assertForbidden(() -> deviceService.unbind(10L, null, 2L));
+
+        when(deviceMapper.findByUserIdForUpdate(10L)).thenReturn(List.of(primaryDevice(1L, 10L)));
+        assertThatThrownBy(() -> deviceService.unbind(10L, 99L, 1L))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> assertThat(((BusinessException) ex).getCode())
+                        .isEqualTo(ErrorCode.UNAUTHORIZED.getCode()));
+    }
+
+    private static Device primaryDevice(Long id, Long userId) {
+        Device d = device(id, userId, LocalDateTime.now());
+        d.setIsPrimary(true);
+        return d;
+    }
+
     private static Device device(Long id, Long userId, LocalDateTime lastOnlineAt) {
         Device d = new Device();
         d.setId(id);
@@ -164,5 +240,12 @@ class DeviceServiceTest {
                 .isInstanceOf(BusinessException.class)
                 .satisfies(ex -> assertThat(((BusinessException) ex).getCode())
                         .isEqualTo(ErrorCode.NOT_FOUND.getCode()));
+    }
+
+    private static void assertForbidden(Runnable action) {
+        assertThatThrownBy(action::run)
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> assertThat(((BusinessException) ex).getCode())
+                        .isEqualTo(ErrorCode.FORBIDDEN.getCode()));
     }
 }

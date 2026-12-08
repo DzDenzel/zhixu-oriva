@@ -966,11 +966,16 @@ class AppSync private constructor(context: Context) {
             sseClient.start(
                 config = conn,
                 token = token,
+                localDeviceId = auth.session.deviceId,
                 onFrame = { frame -> handleSseFrame(frame) },
                 onTerminalStop = { httpCode, businessCode ->
                     if (httpCode == 401 || businessCode == 1001) {
+                        synchronized(sseLifecycleLock) {
+                            activeSseIdentity = null
+                        }
                         scope.launch {
                             runCatching { TokenStore.signOut(app.orivaPreferences) }
+                            pendingApprovalsState.value = emptyList()
                             deviceRevokedState.value = true
                         }
                     }
@@ -1005,15 +1010,28 @@ class AppSync private constructor(context: Context) {
                 pendingApprovalsState.value = pendingApprovalsState.value.filterNot { it.requestId == reqId }
             }
             "device.revoked" -> {
-                synchronized(sseLifecycleLock) {
-                    activeSseIdentity = null
-                    sseClient.stop()
-                }
-                scope.launch {
-                    runCatching { TokenStore.signOut(app.orivaPreferences) }
-                    pendingApprovalsState.value = emptyList()
-                    deviceRevokedState.value = true
-                }
+                processDeviceRevokedFrame(
+                    frame = frame,
+                    json = sseJson,
+                    myDeviceId = TokenStore.deviceId,
+                    onSelfRevoked = {
+                        synchronized(sseLifecycleLock) {
+                            activeSseIdentity = null
+                            sseClient.stop()
+                        }
+                        scope.launch {
+                            runCatching { TokenStore.signOut(app.orivaPreferences) }
+                            pendingApprovalsState.value = emptyList()
+                            deviceRevokedState.value = true
+                        }
+                    },
+                    onOtherDeviceRevoked = {
+                        scope.launch {
+                            runCatching { refreshDevicesAndProfile() }
+                            coordinator.refresh()
+                        }
+                    },
+                )
             }
         }
     }
@@ -1410,5 +1428,25 @@ internal suspend fun fetchReportScopes(
         val value = checkNotNull(response.data)
         check(value.period == period) { "Report period mismatch: requested=$period actual=${value.period}" }
         put(period, value)
+    }
+}
+
+internal enum class DeviceRevokedAction { SELF_REVOKED, OTHER_DEVICE_REVOKED }
+
+internal fun processDeviceRevokedFrame(
+    frame: SseEventClient.SseFrame,
+    json: Json,
+    myDeviceId: Long?,
+    onSelfRevoked: () -> Unit,
+    onOtherDeviceRevoked: () -> Unit,
+): DeviceRevokedAction {
+    val obj = frame.payload(json)
+    val revokedId = obj?.get("revokedDeviceId")?.jsonPrimitive?.longOrNull
+    return if (revokedId != null && myDeviceId != null && revokedId == myDeviceId) {
+        onSelfRevoked()
+        DeviceRevokedAction.SELF_REVOKED
+    } else {
+        onOtherDeviceRevoked()
+        DeviceRevokedAction.OTHER_DEVICE_REVOKED
     }
 }

@@ -13,6 +13,7 @@ interface ScheduleSnapshotDao {
     @Query("SELECT * FROM schedule_snapshot WHERE scope = :scope ORDER BY startDate,startTime,id") suspend fun allIncludingDeleted(scope: String): List<ScheduleSnapshotEntity>
     @Query("SELECT * FROM schedule_snapshot WHERE scope = :scope AND deletedAt IS NOT NULL ORDER BY deletedAt DESC, id DESC") suspend fun deleted(scope: String): List<ScheduleSnapshotEntity>
     @Query("SELECT * FROM schedule_snapshot WHERE scope = :scope AND id=:id AND deletedAt IS NULL") suspend fun byId(scope: String, id: Long): ScheduleSnapshotEntity?
+    @Query("SELECT * FROM schedule_snapshot WHERE scope = :scope AND linkedPlanId = :planId AND deletedAt IS NULL ORDER BY startDate,startTime,id") suspend fun byLinkedPlan(scope: String, planId: Long): List<ScheduleSnapshotEntity>
     @Query("SELECT * FROM schedule_snapshot WHERE scope = :scope AND id=:id") suspend fun byIdIncludingDeleted(scope: String, id: Long): ScheduleSnapshotEntity?
     @Query("DELETE FROM schedule_snapshot WHERE scope = :scope AND id=:id") suspend fun delete(scope: String, id: Long)
     @Query("UPDATE schedule_snapshot SET linkedPlanId=NULL,linkedPlanDeleted=1 WHERE scope = :scope AND linkedPlanId=:planId") suspend fun markPlanDeleted(scope: String, planId: Long)

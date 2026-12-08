@@ -414,16 +414,32 @@ fun SettingsDetailScreen(
                     },
                     onSetPrimaryDevice = { device ->
                         scope.launch {
-                            runCatching { api.setPrimaryDevice(device.id) }
-                                .onFailure { feedback("设为主设备失败，请检查网络") }
+                            try {
+                                val res = api.setPrimaryDevice(device.id)
+                                if (res.code != 0) {
+                                    feedback(res.message.takeIf { it.isNotBlank() } ?: "设为主设备失败")
+                                }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                feedback("设为主设备失败，请检查网络")
+                            }
                             sync.coordinator.refresh()?.join()
                             loadDevices()
                         }
                     },
                     onUnbindDevice = { device ->
                         scope.launch {
-                            runCatching { api.unbindDevice(device.id) }
-                                .onFailure { feedback("解绑设备失败，请检查网络") }
+                            try {
+                                val res = api.unbindDevice(device.id)
+                                if (res.code != 0) {
+                                    feedback(res.message.takeIf { it.isNotBlank() } ?: "解绑设备失败")
+                                }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                feedback("解绑设备失败，请检查网络")
+                            }
                             sync.coordinator.refresh()?.join()
                             loadDevices()
                         }

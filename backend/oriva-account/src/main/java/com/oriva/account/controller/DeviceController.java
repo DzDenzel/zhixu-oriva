@@ -41,15 +41,17 @@ public class DeviceController {
         return ApiResponse.ok();
     }
 
+    @RequireActiveDevice
     @PutMapping("/{id}/primary")
     public ApiResponse<Void> setPrimary(@PathVariable Long id) {
-        deviceService.setPrimary(UserContext.userId(), id);
+        deviceService.setPrimary(UserContext.userId(), UserContext.deviceId(), id);
         return ApiResponse.ok();
     }
 
+    @RequireActiveDevice
     @DeleteMapping("/{id}")
     public ApiResponse<Void> unbind(@PathVariable Long id) {
-        deviceService.unbind(UserContext.userId(), id);
+        deviceService.unbind(UserContext.userId(), UserContext.deviceId(), id);
         return ApiResponse.ok();
     }
 }
