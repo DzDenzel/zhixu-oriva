@@ -47,6 +47,7 @@ public class SseHub implements SseEventPublisher, MessageListener {
     public static final String REDIS_CHANNEL_PREFIX = "oriva:sse:user:";
     public static final String REDIS_GLOBAL_RELEASE_CHANNEL = "oriva:sse:global:release";
     public static final long HEARTBEAT_INTERVAL_MS = 25_000L;
+    private static final int MAX_SHUTDOWN_FALLBACK_CLEANUPS = 64;
 
     private final String nodeId = "node-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
     private final ObjectMapper objectMapper;
@@ -59,6 +60,7 @@ public class SseHub implements SseEventPublisher, MessageListener {
     private int maxNodeConnections = 2048;
 
     private final AtomicInteger activeNodeConnections = new AtomicInteger(0);
+    private final AtomicInteger shutdownFallbackCleanupCount = new AtomicInteger(0);
     private final ConcurrentHashMap<String, SseSession> sessionsByConnId = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, Set<SseSession>> sessionsByUser = new ConcurrentHashMap<>();
 
@@ -143,7 +145,15 @@ public class SseHub implements SseEventPublisher, MessageListener {
         deadlineScheduler.shutdownNow();
         abortScheduler.shutdownNow();
         writerExecutor.shutdownNow();
-        redisLeaseCleanupExecutor.shutdownNow();
+        redisLeaseCleanupExecutor.shutdown();
+        try {
+            if (!redisLeaseCleanupExecutor.awaitTermination(3, TimeUnit.SECONDS)) {
+                redisLeaseCleanupExecutor.shutdownNow();
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            redisLeaseCleanupExecutor.shutdownNow();
+        }
     }
 
     public String getNodeId() {
@@ -214,20 +224,50 @@ public class SseHub implements SseEventPublisher, MessageListener {
         if (session == null || !session.markCleanupDispatched()) {
             return;
         }
-        try {
-            redisLeaseCleanupExecutor.execute(() -> {
-                try {
-                    leaseManager.release(session);
-                } catch (Throwable ignored) {
-                }
-            });
-        } catch (RejectedExecutionException ex) {
-            // Hub is stopping/stopped: perform best-effort release inline so leases are not leaked.
+        Runnable cleanupTask = () -> {
             try {
                 leaseManager.release(session);
             } catch (Throwable ignored) {
             }
-        } catch (Throwable ignored) {
+        };
+        try {
+            redisLeaseCleanupExecutor.execute(cleanupTask);
+        } catch (RejectedExecutionException ex) {
+            if (!dispatchShutdownFallbackCleanup(cleanupTask)) {
+                session.resetCleanupDispatched();
+            }
+        } catch (Throwable ex) {
+            session.resetCleanupDispatched();
+        }
+    }
+
+    private boolean dispatchShutdownFallbackCleanup(Runnable cleanupTask) {
+        while (true) {
+            int active = shutdownFallbackCleanupCount.get();
+            if (active >= MAX_SHUTDOWN_FALLBACK_CLEANUPS) {
+                log.warn("SSE shutdown fallback lease cleanup cap ({}) reached; skipping async release",
+                        MAX_SHUTDOWN_FALLBACK_CLEANUPS);
+                return false;
+            }
+            if (shutdownFallbackCleanupCount.compareAndSet(active, active + 1)) {
+                break;
+            }
+        }
+        try {
+            Thread t = new Thread(() -> {
+                try {
+                    cleanupTask.run();
+                } finally {
+                    shutdownFallbackCleanupCount.decrementAndGet();
+                }
+            }, "oriva-sse-redis-cleanup-fallback");
+            t.setDaemon(true);
+            t.start();
+            return true;
+        } catch (Throwable ex) {
+            shutdownFallbackCleanupCount.decrementAndGet();
+            log.warn("SSE shutdown fallback lease cleanup thread start failed: {}", ex.toString());
+            return false;
         }
     }
 

@@ -107,6 +107,10 @@ public final class SseSession {
         return cleanupDispatched.compareAndSet(false, true);
     }
 
+    public void resetCleanupDispatched() {
+        cleanupDispatched.set(false);
+    }
+
     public void setDeadlineFuture(ScheduledFuture<?> future) {
         this.deadlineFuture = future;
     }

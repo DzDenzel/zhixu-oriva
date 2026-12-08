@@ -212,7 +212,7 @@ class V28SseFailClosedAndSlotLeakTest {
     }
 
     @Test
-    void registerSessionRollbackAndSendConnectedFrameFailureNeverLeakOrDoubleReleaseSlots() {
+    void registerSessionRollbackAndSendConnectedFrameFailureNeverLeakOrDoubleReleaseSlots() throws InterruptedException {
         JwtUtil jwtUtil = new JwtUtil("oriva-v28-sse-slot-leak-test-secret-32b", 60L);
         SseLeaseManager leaseManager = new SseLeaseManager();
         ObjectMapper mapper = new ObjectMapper();
@@ -234,7 +234,7 @@ class V28SseFailClosedAndSlotLeakTest {
                 .isInstanceOf(RejectedExecutionException.class);
         assertThat(stoppedHub.activeNodeSlotCount()).isZero();
         assertThat(stoppedHub.activeConnectionCount()).isZero();
-        assertThat(leaseManager.hasOnlinePresence(101L, 202L, System.currentTimeMillis())).isFalse();
+        awaitCondition(() -> !leaseManager.hasOnlinePresence(101L, 202L, System.currentTimeMillis()));
 
         // 2) sendConnectedFrame throws after registerSession -> cleans up maps and releases node slot AT MOST ONCE
         // Keep one unrelated active session holding 1 node slot so a double-decrement would corrupt count to 0!
@@ -566,8 +566,169 @@ class V28SseFailClosedAndSlotLeakTest {
         }
     }
 
+    @Test
+    void rejectedExecutorFallbackReleasesLeaseAsynchronouslyWithoutBlockingRequestThread() throws Exception {
+        JwtUtil jwtUtil = new JwtUtil("oriva-v28-sse-slot-leak-test-secret-32b", 60L);
+        SseLeaseManager leaseManager = new SseLeaseManager();
+        ObjectMapper mapper = new ObjectMapper();
+        DeviceOwnershipVerifier ownershipVerifier = (userId, deviceId) -> true;
+        PendingApprovalVerifier pendingVerifier = (userId, apr, jti) -> System.currentTimeMillis() + 60_000L;
+
+        CountDownLatch releaseEntered = new CountDownLatch(1);
+        AtomicInteger releaseCount = new AtomicInteger(0);
+        leaseManager.setCleanupDelayHookForTest(uid -> {
+            releaseEntered.countDown();
+            try {
+                Thread.sleep(2_100L);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            releaseCount.incrementAndGet();
+        });
+
+        SseHub stoppedHub = new SseHub(mapper, leaseManager, ownershipVerifier, null, null);
+        stoppedHub.stop(); // shuts down deadlineScheduler and redisLeaseCleanupExecutor
+        try {
+            EventStreamController stoppedController = new EventStreamController(
+                    jwtUtil, stoppedHub, leaseManager, mapper, ownershipVerifier, pendingVerifier, null, null);
+
+            String fullJwt = jwtUtil.generate(201L, 302L);
+            MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/v1/events");
+            req.addHeader("Authorization", "Bearer " + fullJwt);
+            MockHttpServletResponse resp = new MockHttpServletResponse();
+
+            long t0 = System.nanoTime();
+            assertThatThrownBy(() -> stoppedController.streamEvents(req, resp))
+                    .isInstanceOf(RejectedExecutionException.class);
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
+
+            assertThat(elapsedMs).isLessThan(1_000L);
+            assertThat(stoppedHub.activeNodeSlotCount()).isZero();
+            assertThat(stoppedHub.activeConnectionCount()).isZero();
+            assertThat(releaseEntered.await(2, TimeUnit.SECONDS)).isTrue();
+            // Still blocked on fallback daemon thread while request thread already returned
+            assertThat(leaseManager.hasOnlinePresence(201L, 302L, System.currentTimeMillis())).isTrue();
+
+            awaitCondition(() -> !leaseManager.hasOnlinePresence(201L, 302L, System.currentTimeMillis()), 5_000L);
+            assertThat(releaseCount.get()).isEqualTo(1);
+            // Quota slot was also released cleanly
+            assertThat(leaseManager.acquireFull(201L, 302L, "reacquire-after-fallback", System.currentTimeMillis())
+                    .allowed()).isTrue();
+        } finally {
+            leaseManager.setCleanupDelayHookForTest(null);
+        }
+    }
+
+    @Test
+    void stopDrainsAcceptedAndQueuedLeaseReleasesBeforeReturning() {
+        SseLeaseManager leaseManager = new SseLeaseManager();
+        AtomicInteger releasedCount = new AtomicInteger(0);
+        leaseManager.setCleanupDelayHookForTest(uid -> {
+            try {
+                Thread.sleep(100L);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            releasedCount.incrementAndGet();
+        });
+
+        SseHub sseHub = new SseHub(new ObjectMapper(), leaseManager, (u, d) -> true, null, null);
+        try {
+            long userId = 401L;
+            long now = System.currentTimeMillis();
+            // Fill MAX_TOTAL_PER_USER (16) across 6 devices (up to 3 per device) so 4 cleanup threads
+            // must process both in-flight and queued release jobs during stop().
+            for (int i = 0; i < SseLeaseManager.MAX_TOTAL_PER_USER; i++) {
+                long deviceId = 500L + (i / SseLeaseManager.MAX_FULL_PER_DEVICE);
+                String connId = "drain-conn-" + i;
+                assertThat(sseHub.tryAcquireNodeSlot()).isTrue();
+                assertThat(leaseManager.acquireFull(userId, deviceId, connId, now).allowed()).isTrue();
+                SseSession session = new SseSession(
+                        connId, userId, deviceId, null, "jti-drain-" + i, false,
+                        now + 60_000L, false, null, null, new ByteArrayOutputStream(), null);
+                sseHub.registerSession(session);
+            }
+            assertThat(leaseManager.acquireFull(userId, 999L, "quota-full-check", now).allowed()).isFalse();
+
+            sseHub.stop();
+
+            // Immediately upon stop() returning, all 16 releases must be complete with zero presence and zero quota used
+            assertThat(releasedCount.get()).isEqualTo(SseLeaseManager.MAX_TOTAL_PER_USER);
+            assertThat(sseHub.activeNodeSlotCount()).isZero();
+            assertThat(sseHub.activeConnectionCount()).isZero();
+            long afterStop = System.currentTimeMillis();
+            for (int d = 0; d < 6; d++) {
+                assertThat(leaseManager.hasOnlinePresence(userId, 500L + d, afterStop)).isFalse();
+            }
+            for (int i = 0; i < SseLeaseManager.MAX_TOTAL_PER_USER; i++) {
+                long deviceId = 600L + (i / SseLeaseManager.MAX_FULL_PER_DEVICE);
+                assertThat(leaseManager.acquireFull(userId, deviceId, "post-stop-" + i, afterStop).allowed())
+                        .isTrue();
+            }
+        } finally {
+            leaseManager.setCleanupDelayHookForTest(null);
+            sseHub.stop();
+        }
+    }
+
+    @Test
+    void resetCleanupDispatchedAllowsRetryWhenFallbackCapIsReached() {
+        SseLeaseManager leaseManager = new SseLeaseManager();
+        SseHub stoppedHub = new SseHub(new ObjectMapper(), leaseManager, (u, d) -> true, null, null);
+        stoppedHub.stop();
+
+        CountDownLatch blockFallbacks = new CountDownLatch(1);
+        CountDownLatch allFallbacksEntered = new CountDownLatch(64);
+        leaseManager.setCleanupDelayHookForTest(uid -> {
+            allFallbacksEntered.countDown();
+            try {
+                blockFallbacks.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        });
+
+        try {
+            long now = System.currentTimeMillis();
+            for (int i = 0; i < 64; i++) {
+                SseSession s = new SseSession(
+                        "cap-" + i, 700L + i, 1L, null, "jti-" + i, false,
+                        now + 60_000L, false, null, null, null, null);
+                stoppedHub.dispatchLeaseReleaseAsync(s);
+            }
+            assertThat(allFallbacksEntered.await(2, TimeUnit.SECONDS)).isTrue();
+
+            // 65th rejected cleanup hits the 64-thread cap -> must reset cleanupDispatched so future retry is not lost
+            SseSession overflowSession = new SseSession(
+                    "cap-overflow", 888L, 1L, null, "jti-overflow", false,
+                    now + 60_000L, false, null, null, null, null);
+            assertThat(leaseManager.acquireFull(888L, 1L, "cap-overflow", now).allowed()).isTrue();
+            stoppedHub.dispatchLeaseReleaseAsync(overflowSession);
+            assertThat(overflowSession.markCleanupDispatched()).isTrue();
+            overflowSession.resetCleanupDispatched();
+
+            blockFallbacks.countDown();
+            // After fallback threads finish and release cap slots, dispatching again succeeds
+            awaitCondition(() -> {
+                stoppedHub.dispatchLeaseReleaseAsync(overflowSession);
+                return !leaseManager.hasOnlinePresence(888L, 1L, System.currentTimeMillis());
+            });
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException(ex);
+        } finally {
+            blockFallbacks.countDown();
+            leaseManager.setCleanupDelayHookForTest(null);
+        }
+    }
+
     private static void awaitCondition(java.util.function.BooleanSupplier condition) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + 2_000L;
+        awaitCondition(condition, 2_000L);
+    }
+
+    private static void awaitCondition(java.util.function.BooleanSupplier condition, long timeoutMs)
+            throws InterruptedException {
+        long deadline = System.currentTimeMillis() + timeoutMs;
         while (!condition.getAsBoolean() && System.currentTimeMillis() < deadline) {
             Thread.sleep(10L);
         }
