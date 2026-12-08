@@ -14,7 +14,7 @@ interface JournalSnapshotDao {
     suspend fun active(scope: String): List<JournalSnapshotEntity>
 
     @Query("SELECT * FROM journal_snapshot WHERE scope = :scope AND status = 0 AND deletedAt IS NOT NULL ORDER BY deletedAt DESC, id DESC")
-    suspend fun deleted(scope: String): List<JournalSnapshotEntity> = emptyList()
+    suspend fun deleted(scope: String): List<JournalSnapshotEntity>
 
     @Query("SELECT * FROM journal_snapshot WHERE scope = :scope ORDER BY entryDate DESC, id DESC")
     suspend fun all(scope: String): List<JournalSnapshotEntity>

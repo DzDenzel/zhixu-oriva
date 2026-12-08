@@ -17,6 +17,7 @@ import com.oriva.app.record.JournalMigration
 import com.oriva.app.record.OrivaDatabase
 import com.oriva.app.record.PlanTypeMigration
 import com.oriva.app.record.PluginSyncMigration
+import com.oriva.app.record.RecycleBinMigration
 import com.oriva.app.record.RecordStore
 import com.oriva.app.record.ScheduleLocationMigration
 import com.oriva.app.sync.SyncClient
@@ -68,7 +69,8 @@ class PluginSyncMigrationInstrumentedTest {
             legacy.close()
         }
 
-        val db = Room.databaseBuilder(context, OrivaDatabase::class.java, name).build()
+        val db = Room.databaseBuilder(context, OrivaDatabase::class.java, name)
+            .addMigrations(RecycleBinMigration).build()
         try {
             val records = RecordStore(db, { "fixture\n1" })
             for ((source, fingerprints) in PluginTrustAnchors.fingerprintsBySource) {
@@ -128,7 +130,8 @@ class PluginSyncMigrationInstrumentedTest {
             legacy.close()
         }
 
-        val db = Room.databaseBuilder(context, OrivaDatabase::class.java, name).build()
+        val db = Room.databaseBuilder(context, OrivaDatabase::class.java, name)
+            .addMigrations(RecycleBinMigration).build()
         try {
             val records = RecordStore(db, { "fixture\n1" })
             for ((source, fingerprints) in PluginTrustAnchors.fingerprintsBySource) {
@@ -193,6 +196,7 @@ class PluginSyncMigrationInstrumentedTest {
                 ScheduleLocationMigration,
                 JournalMigration,
                 PluginSyncMigration,
+                RecycleBinMigration,
             )
             .build()
         try {

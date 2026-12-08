@@ -2,7 +2,13 @@ package com.oriva.app
 
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
+import com.oriva.app.record.BehaviorHistoryMigration
+import com.oriva.app.record.JournalMigration
 import com.oriva.app.record.OrivaDatabase
+import com.oriva.app.record.PlanTypeMigration
+import com.oriva.app.record.PluginSyncMigration
+import com.oriva.app.record.RecycleBinMigration
+import com.oriva.app.record.ScheduleLocationMigration
 import com.oriva.app.record.RecordStore
 import com.oriva.app.record.entity.PlanSnapshotEntity
 import kotlinx.coroutines.runBlocking
@@ -18,7 +24,16 @@ class AccountScopeInstrumentedTest {
         path.parentFile!!.mkdirs()
         java.io.File("/data/local/tmp/bug108-mixed.db").copyTo(path, overwrite = true)
         val db = Room.databaseBuilder(context, OrivaDatabase::class.java, path.name)
-            .addMigrations(AccountScopeMigration({ "legacy" }), com.oriva.app.record.PlanTypeMigration, com.oriva.app.record.BehaviorHistoryMigration, com.oriva.app.record.ScheduleLocationMigration, com.oriva.app.record.JournalMigration).build()
+            .addMigrations(
+                AccountScopeMigration({ "legacy" }),
+                PlanTypeMigration,
+                BehaviorHistoryMigration,
+                ScheduleLocationMigration,
+                JournalMigration,
+                PluginSyncMigration,
+                RecycleBinMigration,
+            )
+            .build()
         try {
             assertEquals(2, db.planSnapshotDao().all("local\nlocal").size)
             assertEquals(2, db.planSnapshotDao().all("legacy\n7").size)

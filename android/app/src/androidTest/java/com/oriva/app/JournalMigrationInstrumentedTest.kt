@@ -16,6 +16,7 @@ import com.oriva.app.record.JournalMigration
 import com.oriva.app.record.OrivaDatabase
 import com.oriva.app.record.PlanTypeMigration
 import com.oriva.app.record.PluginSyncMigration
+import com.oriva.app.record.RecycleBinMigration
 import com.oriva.app.record.RecordStore
 import com.oriva.app.record.ScheduleLocationMigration
 import com.oriva.app.record.SyncConfirmation
@@ -36,6 +37,36 @@ import java.util.UUID
  * REQ-039 A5: 验证 Room v11 -> v12 零数据丢失迁移、dataScope 隔离、localRevision 触发及负 ID 重绑。
  */
 class JournalMigrationInstrumentedTest {
+
+    @Test
+    fun queuedRestoreCanUploadWhileRemoteJournalIsStillTrashed() = runBlocking {
+        withDb({ "instance\n1" }) { _, store ->
+            val trashed = SyncJournalView(
+                id = 725L,
+                userId = 1L,
+                clientId = "restore-fixture",
+                entryDate = "2026-12-08",
+                content = "回收站记录",
+                status = 0,
+                version = 3L,
+                deletedAt = "2026-12-08T08:00:00",
+            )
+            suspend fun pull(journal: SyncJournalView) =
+                store.saveSnapshots(plans = emptyList(), strategies = emptyList(), journals = listOf(journal))
+
+            pull(trashed)
+            store.restoreJournal(trashed.id)
+            pull(trashed)
+
+            assertTrue(store.confirmations().isEmpty())
+            assertEquals(1, store.journal(trashed.id)?.status)
+            assertEquals(1, store.pending().count { it.type == "journal_upsert" })
+
+            pull(trashed.copy(version = 4L))
+            assertEquals(trashed.id, store.confirmations().single().id)
+        }
+    }
+
 
     @Test
     fun migration11To12RetainsExistingTablesAndSupportsScopedJournalSync() = runBlocking {
@@ -74,6 +105,7 @@ class JournalMigrationInstrumentedTest {
                 ScheduleLocationMigration,
                 JournalMigration,
                 PluginSyncMigration,
+                RecycleBinMigration,
             )
             .build()
         try {

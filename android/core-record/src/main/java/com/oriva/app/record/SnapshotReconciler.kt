@@ -128,7 +128,8 @@ internal class SnapshotReconciler(
         }
         if (remoteJournals != null) {
             val activeScope = store.dataScope()
-            val remoteJournalIds = remoteJournals.map { it.id }.toSet()
+            val remoteJournalById = remoteJournals.associateBy { it.id }
+            val remoteJournalIds = remoteJournalById.keys
             val activeJournalIds = remoteJournals.filter { it.status == 1 }.map { it.id }.toSet()
             val remoteJournalByClientId = remoteJournals
                 .mapNotNull { entry -> entry.clientId?.takeIf { it.isNotBlank() }?.let { it to entry } }
@@ -211,7 +212,10 @@ internal class SnapshotReconciler(
                         pending.delete(pending.all().filter { it.syncEntityKey() == key && it.id <= row.id }.map { it.id })
                         pending.deleteByClientId("conflict:$key")
                     } else if (queued.item.status == 1 && queued.localId !in activeJournalIds) {
-                        markConflict(row, remote)
+                        val remoteJournal = remoteJournalById.getValue(queued.localId)
+                        val restoringCurrentTrash = queued.item.operation == "RESTORE" &&
+                            remoteJournal.deletedAt != null && queued.baseVersion == remoteJournal.version
+                        if (!restoringCurrentTrash) markConflict(row, remote)
                     }
                 }
             }

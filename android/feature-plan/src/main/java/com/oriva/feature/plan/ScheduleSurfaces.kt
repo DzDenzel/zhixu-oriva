@@ -79,7 +79,7 @@ import java.util.TimeZone
 internal fun scheduleDeleteDetail(schedule: ScheduleSnapshotEntity): String = buildString {
     append(if (schedule.repeatRule.isNullOrBlank()) "这条日程会被删除" else "这是一条重复日程，每一次都会一起删除")
     append(if (schedule.remindAdvanceMin != null) "，它的提醒也会取消。" else "。")
-    append("删除后不能撤销。")
+    append("日程将在回收站保留 30 天，可在此期间恢复。")
 }
 
 private data class RepeatOption(val label: String, val type: String?)

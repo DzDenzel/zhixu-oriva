@@ -15,10 +15,10 @@ interface PlanSnapshotDao {
     suspend fun all(scope: String): List<PlanSnapshotEntity>
 
     @Query("SELECT * FROM plan_snapshot WHERE scope = :scope")
-    suspend fun allIncludingDeleted(scope: String): List<PlanSnapshotEntity> = all(scope)
+    suspend fun allIncludingDeleted(scope: String): List<PlanSnapshotEntity>
 
     @Query("SELECT * FROM plan_snapshot WHERE scope = :scope AND deletedAt IS NOT NULL ORDER BY deletedAt DESC, id DESC")
-    suspend fun deleted(scope: String): List<PlanSnapshotEntity> = emptyList()
+    suspend fun deleted(scope: String): List<PlanSnapshotEntity>
 
     @Query("DELETE FROM plan_snapshot WHERE scope = :scope")
     suspend fun clear(scope: String)
@@ -33,7 +33,7 @@ interface PlanSnapshotDao {
     suspend fun byId(scope: String, id: Long): PlanSnapshotEntity?
 
     @Query("SELECT * FROM plan_snapshot WHERE scope = :scope AND id = :id")
-    suspend fun byIdIncludingDeleted(scope: String, id: Long): PlanSnapshotEntity? = byId(scope, id)
+    suspend fun byIdIncludingDeleted(scope: String, id: Long): PlanSnapshotEntity?
 
     @Query("DELETE FROM plan_snapshot WHERE scope = :scope AND id = :id")
     suspend fun delete(scope: String, id: Long)

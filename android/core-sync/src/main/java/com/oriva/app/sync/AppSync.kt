@@ -9,7 +9,7 @@ import com.oriva.app.record.RecordStore
 import com.oriva.app.record.entity.UserPluginEntity
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.coroutines.*
@@ -982,7 +982,7 @@ class AppSync private constructor(context: Context) {
     private fun handleSseFrame(frame: SseEventClient.SseFrame) {
         when (frame.event) {
             "sync.nudge" -> {
-                val obj = runCatching { sseJson.parseToJsonElement(frame.data).jsonObject }.getOrNull()
+                val obj = frame.payload(sseJson)
                 val sourceDeviceId = obj?.get("sourceDeviceId")?.jsonPrimitive?.longOrNull
                 if (sourceDeviceId != null && sourceDeviceId == TokenStore.deviceId) return
                 sseNudgeDebounceJob?.cancel()
@@ -994,22 +994,13 @@ class AppSync private constructor(context: Context) {
                 }
             }
             "device.approval.requested" -> {
-                val obj = runCatching { sseJson.parseToJsonElement(frame.data).jsonObject }.getOrNull() ?: return
-                val reqId = obj["requestId"]?.jsonPrimitive?.contentOrNull ?: return
-                val view = PendingApprovalView(
-                    requestId = reqId,
-                    candidateDeviceName = obj["candidateDeviceName"]?.jsonPrimitive?.contentOrNull,
-                    candidatePlatform = obj["candidatePlatform"]?.jsonPrimitive?.contentOrNull,
-                    candidateIp = obj["candidateIp"]?.jsonPrimitive?.contentOrNull,
-                    candidateLocation = obj["candidateLocation"]?.jsonPrimitive?.contentOrNull,
-                    verificationCode = obj["verificationCode"]?.jsonPrimitive?.contentOrNull,
-                    createdAt = obj["createdAt"]?.jsonPrimitive?.contentOrNull,
-                    expiresAt = obj["expiresAt"]?.jsonPrimitive?.contentOrNull,
-                )
-                pendingApprovalsState.value = (listOf(view) + pendingApprovalsState.value.filterNot { it.requestId == reqId })
+                val obj = frame.payload(sseJson) ?: return
+                val view = runCatching { sseJson.decodeFromJsonElement<PendingApprovalView>(obj) }.getOrNull() ?: return
+                if (view.requestId.isBlank() || view.decisionNonce.isNullOrBlank()) return
+                pendingApprovalsState.value = listOf(view) + pendingApprovalsState.value.filterNot { it.requestId == view.requestId }
             }
             "device.approval.resolved" -> {
-                val obj = runCatching { sseJson.parseToJsonElement(frame.data).jsonObject }.getOrNull() ?: return
+                val obj = frame.payload(sseJson) ?: return
                 val reqId = obj["requestId"]?.jsonPrimitive?.contentOrNull ?: return
                 pendingApprovalsState.value = pendingApprovalsState.value.filterNot { it.requestId == reqId }
             }
@@ -1044,8 +1035,9 @@ class AppSync private constructor(context: Context) {
         requestId: String,
         decision: String,
         verificationCode: String?,
-        decisionNonce: String = java.util.UUID.randomUUID().toString(),
     ): ApiResponse<ApprovalDecisionResult> {
+        val decisionNonce = pendingApprovalsState.value.firstOrNull { it.requestId == requestId }?.decisionNonce
+        if (decisionNonce.isNullOrBlank()) return ApiResponse(code = 1005, message = "审批凭据已失效")
         val res = api.submitApprovalDecision(requestId, ApprovalDecisionRequest(decision, decisionNonce, verificationCode))
         if (res.code == 0 || res.code == 1005) {
             pendingApprovalsState.value = pendingApprovalsState.value.filterNot { it.requestId == requestId }

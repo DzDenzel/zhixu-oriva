@@ -45,7 +45,15 @@ class SseEventClient(
         val id: String?,
         val event: String,
         val data: String,
-    )
+    ) {
+        fun payload(json: Json): JsonObject? = runCatching {
+            val body = json.parseToJsonElement(data).jsonObject
+            if ("type" !in body) body else {
+                check(body["type"]?.jsonPrimitive?.content == event)
+                body["payload"]?.jsonObject
+            }
+        }.getOrNull()
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val generation = AtomicLong(0L)
@@ -96,6 +104,7 @@ class SseEventClient(
                         myGen = myGen,
                         config = config,
                         token = token,
+                        isPendingApprovalStream = isPendingApprovalStream,
                         onFrame = { frame ->
                             if (frame.event == "connected") {
                                 attempt = 0
@@ -146,6 +155,7 @@ class SseEventClient(
         myGen: Long,
         config: ConnectionConfig,
         token: String,
+        isPendingApprovalStream: Boolean,
         onFrame: suspend (SseFrame) -> Unit,
     ): StreamOutcome = withContext(Dispatchers.IO) {
         val baseUrl = config.apiBaseUrl.trimEnd('/')
@@ -184,8 +194,9 @@ class SseEventClient(
             call.execute().use { response ->
                 synchronized(lock) { activeResponse = response }
                 val httpCode = response.code
-                if (!response.isSuccessful) {
-                    val peek = runCatching { response.body?.string()?.take(4096) }.getOrNull()
+                val contentType = response.header("Content-Type").orEmpty()
+                if (!response.isSuccessful || !contentType.startsWith("text/event-stream", ignoreCase = true)) {
+                    val peek = runCatching { response.peekBody(4096).string() }.getOrNull()
                     val code = peek?.let { parseBusinessCode(it) }
                     val isTerminal = httpCode in TERMINAL_HTTP_CODES || (code != null && code in TERMINAL_ERROR_CODES)
                     return@withContext StreamOutcome(terminal = isTerminal, httpCode = httpCode, businessCode = code)
@@ -220,7 +231,9 @@ class SseEventClient(
                                 dataParts.clear()
                                 dataBytes.set(0)
                                 onFrame(frame)
-                                if (ev == "device.revoked" || ev == "approval.resolved") {
+                                if (ev == "device.revoked" ||
+                                    (isPendingApprovalStream && ev == "device.approval.resolved")
+                                ) {
                                     return@withContext StreamOutcome(terminal = true)
                                 }
                             } else {

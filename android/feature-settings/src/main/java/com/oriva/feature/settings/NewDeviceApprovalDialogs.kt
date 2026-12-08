@@ -57,7 +57,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 private val approvalJson = Json { ignoreUnknownKeys = true }
@@ -135,12 +134,13 @@ internal fun PendingApprovalWaitingDialog(
             sseClient.start(
                 config = connection,
                 token = pendingToken,
+                isPendingApprovalStream = true,
                 onFrame = { frame ->
-                    if (frame.event == "approval.resolved") {
-                        val obj = runCatching { approvalJson.parseToJsonElement(frame.data).jsonObject }.getOrNull()
+                    if (frame.event == "device.approval.resolved") {
+                        val obj = frame.payload(approvalJson)
                         val resolvedId = obj?.get("requestId")?.jsonPrimitive?.contentOrNull
                         val resolvedStatus = obj?.get("status")?.jsonPrimitive?.contentOrNull
-                        if (resolvedId == null || resolvedId == requestId) {
+                        if (resolvedId == requestId) {
                             scope.launch {
                                 when (resolvedStatus) {
                                     "APPROVED" -> {
@@ -358,7 +358,11 @@ internal fun PendingApprovalWaitingDialog(
                             Text(cmd, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
                             TextButton(onClick = {
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText("oriva-approve-cmd", cmd))
+                                val clip = ClipData.newPlainText("oriva-approve-cmd", cmd)
+                                clip.description.extras = android.os.PersistableBundle().apply {
+                                    putBoolean("android.content.extra.IS_SENSITIVE", true)
+                                }
+                                cm?.setPrimaryClip(clip)
                                 statusMessage = "已复制宿主机审批命令"
                             }) {
                                 Text("复制命令")

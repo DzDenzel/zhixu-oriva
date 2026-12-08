@@ -12,6 +12,7 @@ import com.oriva.app.record.PluginSyncMigration
 import com.oriva.app.record.RecordStore
 import com.oriva.app.record.RecycleBinMigration
 import com.oriva.app.record.ScheduleLocationMigration
+import com.oriva.app.sync.AppSync
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -39,7 +40,7 @@ class V28MigrationRecycleBinAndSandboxInstrumentedTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val dbName = "oriva-v28-mig-${UUID.randomUUID()}.db"
         val legacy = context.openOrCreateDatabase(dbName, 0, null)
-        val oldScope = "instance-old\n10"
+        val oldScope = AppSync.get(context).captureUserPluginWriteIdentity().scope
         val newScope = "instance-new\n10"
         try {
             val schema = JSONObject(
@@ -108,6 +109,7 @@ class V28MigrationRecycleBinAndSandboxInstrumentedTest {
 
             assertEquals(1, db.planSnapshotDao().deleted(oldScope).size)
             assertEquals(1, db.scheduleSnapshotDao().deleted(oldScope).size)
+            assertEquals(1, db.journalSnapshotDao().deleted(oldScope).size)
             assertNotNull(db.planSnapshotDao().byIdIncludingDeleted(oldScope, 101L))
 
             // CachedPluginQueries must exclude trashed plans/schedules
@@ -127,6 +129,7 @@ class V28MigrationRecycleBinAndSandboxInstrumentedTest {
             assertTrue(db.planSnapshotDao().deleted(oldScope).isEmpty())
             assertEquals(1, db.planSnapshotDao().deleted(newScope).size)
             assertEquals(1, db.scheduleSnapshotDao().deleted(newScope).size)
+            assertEquals(1, db.journalSnapshotDao().deleted(newScope).size)
         } finally {
             db.close()
             context.deleteDatabase(dbName)

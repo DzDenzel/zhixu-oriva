@@ -80,6 +80,7 @@ class JournalMigrationAndProtectionTest {
                     journals += item
                 }
                 override suspend fun active(scope: String) = journals.filter { it.scope == scope && it.status == 1 }
+                override suspend fun deleted(scope: String) = journals.filter { it.scope == scope && it.status == 0 && it.deletedAt != null }
                 override suspend fun all(scope: String) = journals.filter { it.scope == scope }
                 override suspend fun byId(scope: String, id: Long) = journals.firstOrNull { it.scope == scope && it.id == id }
                 override suspend fun delete(scope: String, id: Long) { journals.removeAll { it.scope == scope && it.id == id } }
@@ -87,6 +88,10 @@ class JournalMigrationAndProtectionTest {
             }
 
             override fun pendingRecordDao() = object : PendingRecordDao {
+                override fun updateSync(record: PendingRecordEntity) = error("Unexpected synchronous update")
+                override fun insertSync(record: PendingRecordEntity) = error("Unexpected synchronous insert")
+                override fun allSync(scope: String): List<PendingRecordEntity> = error("Unexpected synchronous read")
+                override fun deleteSync(scope: String, ids: List<Long>) = error("Unexpected synchronous delete")
                 override fun observeConfirmations(scope: String): Flow<List<PendingRecordEntity>> = emptyFlow()
                 override suspend fun update(record: PendingRecordEntity) {
                     val idx = pending.indexOfFirst { it.id == record.id }

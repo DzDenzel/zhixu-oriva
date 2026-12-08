@@ -197,7 +197,7 @@ fun PlanDetailScreen(planId: Long, onEdit: () -> Unit = {}, onBack: () -> Unit =
         AlertDialog(
             onDismissRequest = { showDelete = false },
             title = { Text("确认删除计划？") },
-            text = { Text("删除后无法恢复，执行记录仍会保留。") },
+            text = { Text("计划将移入回收站，30 天内可以恢复。执行记录仍会保留。") },
             confirmButton = {
                 DestructiveButton("删除", onClick = {
                     showDelete = false

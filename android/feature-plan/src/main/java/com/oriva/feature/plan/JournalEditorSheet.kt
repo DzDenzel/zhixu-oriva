@@ -117,7 +117,7 @@ fun JournalEditorSheet(
             AlertDialog(
                 onDismissRequest = { if (!saving) confirmDelete = false },
                 title = { Text("删除这条日常记录？") },
-                text = { Text("删除后将从列表移除并同步到云端，无法撤销。") },
+                text = { Text("这条记录将移入回收站，30 天内可以恢复。") },
                 confirmButton = {
                     TextButton(
                         enabled = !saving,

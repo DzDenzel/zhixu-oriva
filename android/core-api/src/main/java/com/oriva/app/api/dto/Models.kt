@@ -1,6 +1,7 @@
 package com.oriva.app.api.dto
 
 import com.oriva.app.api.RelocationProofDocument
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /** 统一响应体（对应后端 ApiResponse）。 */
@@ -69,13 +70,14 @@ data class BindPublicKeyRequest(
 @Serializable
 data class PendingApprovalView(
     val requestId: String = "",
-    val candidateDeviceName: String? = null,
-    val candidatePlatform: String? = null,
-    val candidateIp: String? = null,
-    val candidateLocation: String? = null,
+    @SerialName("newDeviceName") val candidateDeviceName: String? = null,
+    @SerialName("platform") val candidatePlatform: String? = null,
+    @SerialName("ip") val candidateIp: String? = null,
+    @SerialName("coarseLocation") val candidateLocation: String? = null,
     val verificationCode: String? = null,
-    val createdAt: String? = null,
+    @SerialName("loginAt") val createdAt: String? = null,
     val expiresAt: String? = null,
+    val decisionNonce: String? = null,
 )
 
 @Serializable

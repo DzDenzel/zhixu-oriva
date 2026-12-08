@@ -12,6 +12,7 @@ import com.oriva.app.dnd.DndResult
 import com.oriva.app.record.OccurrenceDate
 import com.oriva.app.record.PlanOccurrence
 import com.oriva.app.record.RecordStore
+import com.oriva.app.record.entity.PlanSnapshotEntity
 import com.oriva.app.sync.AppSync
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -100,6 +101,43 @@ class QuietResidueInstrumentedTest {
         dnd.reconcile(null)
         assertEquals(DndResult.Applied, dnd.reconcile(RESIDUAL_PLAN_ID))
         assertEquals(NotificationManager.INTERRUPTION_FILTER_ALARMS, awaitFilter(NotificationManager.INTERRUPTION_FILTER_ALARMS))
+    }
+
+
+    @Test fun deletingRunningPlanReleasesItsDndRule() = runBlocking {
+        val store = RecordStore(context)
+        val now = java.time.LocalTime.now()
+        val formatter = java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss")
+        val id = -280142L
+        val plan = PlanSnapshotEntity(
+            id = id,
+            userId = 0L,
+            name = "DND recycle-bin fixture",
+            type = "学习",
+            startTime = now.minusMinutes(10).format(formatter),
+            endTime = now.plusMinutes(10).format(formatter),
+            repeatRule = """{"type":"daily"}""",
+            color = null,
+            icon = null,
+            remindAdvanceMin = null,
+            remindMethods = null,
+            status = 1,
+            version = null,
+            scope = store.currentScope(),
+        )
+        try {
+            store.saveLocalPlan(plan)
+            assertEquals(DndResult.Applied, DndController(context).reconcile(id))
+            assertEquals(NotificationManager.INTERRUPTION_FILTER_ALARMS, awaitFilter(NotificationManager.INTERRUPTION_FILTER_ALARMS))
+
+            AppSync.get(context).softDeletePlan(id, plan.scope)
+
+            assertNull(store.plan(id))
+            assertEquals(NotificationManager.INTERRUPTION_FILTER_ALL, awaitFilter(NotificationManager.INTERRUPTION_FILTER_ALL))
+            assertNull(context.orivaPreferences.data.first()[OrivaPreferenceKeys.dndPlanId])
+        } finally {
+            store.purgePlan(id, plan.scope)
+        }
     }
 
     private companion object { const val RESIDUAL_PLAN_ID = -142L }

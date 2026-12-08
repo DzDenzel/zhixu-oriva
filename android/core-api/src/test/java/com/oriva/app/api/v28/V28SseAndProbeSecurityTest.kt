@@ -4,9 +4,14 @@ import com.oriva.app.api.ConnectionConfig
 import com.oriva.app.api.ConnectionProbe
 import com.oriva.app.api.DeploymentWizardValidator
 import com.oriva.app.api.SseBoundedLineReader
+import com.oriva.app.api.SseEventClient
+import com.oriva.app.api.dto.PendingApprovalView
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromJsonElement
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -34,6 +39,28 @@ import java.util.concurrent.atomic.AtomicReference
  * - [DeploymentWizardValidator] matches the shared Backend/Web/Android malicious allowlist vectors.
  */
 class V28SseAndProbeSecurityTest {
+
+    @Test
+    fun deviceApprovalDecodesServerEnvelopeAndDecisionNonce() {
+        val name = "device.approval.requested"
+        val frame = SseEventClient.SseFrame(
+            "evt_approval", name,
+            """{"type":"device.approval.requested","payload":{"requestId":"request","newDeviceName":"QA phone","platform":"android","ip":"127.0.0.1","coarseLocation":"loopback","loginAt":"2026-12-08T10:00:00Z","decisionNonce":"server-nonce","verificationCode":"123456"}}""",
+        )
+        val json = Json { ignoreUnknownKeys = true }
+        val approval = json.decodeFromJsonElement<PendingApprovalView>(checkNotNull(frame.payload(json)))
+
+        assertEquals("request", approval.requestId)
+        assertEquals("QA phone", approval.candidateDeviceName)
+        assertEquals("android", approval.candidatePlatform)
+        assertEquals("127.0.0.1", approval.candidateIp)
+        assertEquals("loopback", approval.candidateLocation)
+        assertEquals("2026-12-08T10:00:00Z", approval.createdAt)
+        assertEquals("server-nonce", approval.decisionNonce)
+        assertEquals("123456", approval.verificationCode)
+        assertNull(frame.copy(event = "device.approval.resolved").payload(json))
+    }
+
 
     @Test
     fun sseBoundedLineReaderDeliversShort150ByteFramesImmediatelyWithoutBlockingFor64KiB() {

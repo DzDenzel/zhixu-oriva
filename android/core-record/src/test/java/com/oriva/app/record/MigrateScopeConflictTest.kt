@@ -662,6 +662,9 @@ class MigrateScopeConflictTest {
                 override suspend fun all(scope: String) = state.plans.filter { it.scope == scope }.map {
                     PlanSnapshotEntity(it.id, 0L, it.name, "学习", null, null, null, null, null, null, null, 1, 1L, scope = it.scope)
                 }
+                override suspend fun allIncludingDeleted(scope: String) = all(scope)
+                override suspend fun deleted(scope: String) = emptyList<PlanSnapshotEntity>()
+                override suspend fun byIdIncludingDeleted(scope: String, id: Long) = byId(scope, id)
                 override suspend fun clear(scope: String) = Unit
                 override suspend fun replaceId(scope: String, oldId: Long, newId: Long) = Unit
                 override suspend fun updateVersion(scope: String, id: Long, version: Long) = Unit
@@ -675,6 +678,9 @@ class MigrateScopeConflictTest {
                 override suspend fun all(scope: String) = state.schedules.filter { it.scope == scope }.map {
                     ScheduleSnapshotEntity(it.id, 0L, "Sched ${it.id}", "2026-12-06", null, "2026-12-06", null, true, null, null, null, null, it.linkedPlanId, false, null, 1, 1L, scope = it.scope)
                 }
+                override suspend fun allIncludingDeleted(scope: String) = all(scope)
+                override suspend fun deleted(scope: String) = emptyList<ScheduleSnapshotEntity>()
+                override suspend fun byIdIncludingDeleted(scope: String, id: Long) = byId(scope, id)
                 override suspend fun byId(scope: String, id: Long): ScheduleSnapshotEntity? = null
                 override suspend fun delete(scope: String, id: Long) = Unit
                 override suspend fun markPlanDeleted(scope: String, planId: Long) = Unit
@@ -687,6 +693,7 @@ class MigrateScopeConflictTest {
                     state.journals += JournalRow(item.scope, item.id, item.content)
                 }
                 override suspend fun active(scope: String) = all(scope)
+                override suspend fun deleted(scope: String) = emptyList<JournalSnapshotEntity>()
                 override suspend fun all(scope: String) = state.journals.filter { it.scope == scope }.map {
                     JournalSnapshotEntity(it.id, 0L, null, "2026-12-06", content = it.content, scope = it.scope)
                 }
@@ -698,6 +705,10 @@ class MigrateScopeConflictTest {
             }
 
             override fun pendingRecordDao() = object : PendingRecordDao {
+                override fun updateSync(record: PendingRecordEntity) = error("Unexpected synchronous update")
+                override fun insertSync(record: PendingRecordEntity) = error("Unexpected synchronous insert")
+                override fun allSync(scope: String): List<PendingRecordEntity> = error("Unexpected synchronous read")
+                override fun deleteSync(scope: String, ids: List<Long>) = error("Unexpected synchronous delete")
                 override fun observeConfirmations(scope: String): Flow<List<PendingRecordEntity>> = emptyFlow()
                 override suspend fun update(record: PendingRecordEntity) {
                     val idx = state.pending.indexOfFirst { it.id == record.id }
@@ -738,6 +749,10 @@ class MigrateScopeConflictTest {
             }
 
             override fun pluginRecordDao() = object : PluginRecordDao {
+                override fun upsertAllSync(items: List<PluginRecordEntity>) = error("Unexpected synchronous upsert")
+                override fun byKeySync(scope: String, pluginId: String, recordKey: String): PluginRecordEntity? = error("Unexpected synchronous read")
+                override fun countActiveForPluginSync(scope: String, pluginId: String): Int = error("Unexpected synchronous count")
+                override fun deleteSync(scope: String, pluginId: String, recordKey: String) = error("Unexpected synchronous delete")
                 override suspend fun upsertAll(items: List<PluginRecordEntity>) = Unit
                 override suspend fun all(scope: String) = emptyList<PluginRecordEntity>()
                 override suspend fun allForPlugin(scope: String, pluginId: String) = emptyList<PluginRecordEntity>()

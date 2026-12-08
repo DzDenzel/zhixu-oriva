@@ -9,9 +9,9 @@ class ScheduleDeleteDetailTest {
         true, null, null, remind, rule, null, tzId = null, status = 1, version = 1)
 
     @Test fun oneOffWithoutReminder() =
-        assertEquals("这条日程会被删除。删除后不能撤销。", scheduleDeleteDetail(schedule(null, null)))
+        assertEquals("这条日程会被删除。日程将在回收站保留 30 天，可在此期间恢复。", scheduleDeleteDetail(schedule(null, null)))
 
     @Test fun repeatingWithReminder() =
-        assertEquals("这是一条重复日程，每一次都会一起删除，它的提醒也会取消。删除后不能撤销。",
+        assertEquals("这是一条重复日程，每一次都会一起删除，它的提醒也会取消。日程将在回收站保留 30 天，可在此期间恢复。",
             scheduleDeleteDetail(schedule("""{"type":"yearly"}""", 10)))
 }
