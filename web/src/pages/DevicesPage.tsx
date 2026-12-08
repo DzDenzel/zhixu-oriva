@@ -44,6 +44,8 @@ export function DevicesPage({ revision = 0, api, me, onNotify, onLogout }: Devic
   }, [connectOpen, origin, me?.instanceLabel]);
   const deviceName = (device: DeviceItem) => device.deviceName ||
     (device.platform === 'web' ? '浏览器' : device.platform === 'android' ? '安卓手机' : '设备');
+  const primaryDevice = devices.find((d) => d.isPrimary);
+  const canManageDevices = !primaryDevice || me?.deviceId === primaryDevice.id;
 
   const loadSequence = useRef(0);
 
@@ -201,6 +203,12 @@ export function DevicesPage({ revision = 0, api, me, onNotify, onLogout }: Devic
         </Dialog>
       )}
 
+      {!canManageDevices && primaryDevice && (
+        <p class="notice notice-brass" role="note">
+          {`当前账号主设备为「${deviceName(primaryDevice)}」，仅主设备可执行解绑或切换主设备操作；如需退出当前浏览器，请使用左下角「退出登录」。`}
+        </p>
+      )}
+
       {loading ? (
         <div class="paper-card muted">正在加载已绑定设备…</div>
       ) : devices.length === 0 ? (
@@ -236,33 +244,35 @@ export function DevicesPage({ revision = 0, api, me, onNotify, onLogout }: Devic
                     {loginPlace && ` · ${loginPlace}`}
                   </div>}
                 </div>
-                <div class="row-wrap">
-                  {!dev.isPrimary && (
+                {canManageDevices && (
+                  <div class="row-wrap">
+                    {!dev.isPrimary && (
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        disabled={busyId === dev.id}
+                        onClick={() => void handleSetPrimary(dev)}
+                      >
+                        设为主设备
+                      </button>
+                    )}
                     <button
                       type="button"
-                      class="btn btn-sm"
+                      class="btn btn-sm btn-danger"
                       disabled={busyId === dev.id}
-                      onClick={() => void handleSetPrimary(dev)}
+                      onClick={() => setConfirmUnbind(dev)}
                     >
-                      设为主设备
+                      解绑
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    class="btn btn-sm btn-danger"
-                    disabled={busyId === dev.id}
-                    onClick={() => setConfirmUnbind(dev)}
-                  >
-                    解绑
-                  </button>
-                </div>
+                  </div>
+                )}
               </article>
             );
           })}
         </div>
       )}
 
-      {confirmUnbind && (
+      {canManageDevices && confirmUnbind && (
         <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="unbind-title">
           <div class="modal-panel stack-md">
             <h2 id="unbind-title" class="section-title">

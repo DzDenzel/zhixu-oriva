@@ -39,14 +39,16 @@ export function Dialog({ title, titleId, onClose, children }: {
   );
 }
 
-export function DeleteDialog({ title, onClose, onDelete }: {
+export function DeleteDialog({ title, warning, onClose, onDelete }: {
   title: string;
+  warning?: string;
   onClose: () => void;
   onDelete: () => void;
 }) {
   return (
     <Dialog title={`将「${title}」移入回收站？`} titleId="delete-title" onClose={onClose}>
       <p class="muted">可在回收站保留期内恢复。</p>
+      {warning && <p class="notice notice-brass" role="note">{warning}</p>}
       <div class="row-wrap">
         <button type="button" class="btn" autoFocus onClick={onClose}>取消</button>
         <button type="button" class="btn btn-danger" onClick={onDelete}>移入回收站</button>
