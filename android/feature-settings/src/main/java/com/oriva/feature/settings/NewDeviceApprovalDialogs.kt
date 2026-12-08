@@ -345,8 +345,8 @@ internal fun PendingApprovalWaitingDialog(
                     }
                 }
 
-                if (supportsAdminConsole && status == "PENDING") {
-                    val cmd = "./deploy/approve-login.sh --request-id $requestId --decision APPROVE"
+                if (supportsAdminConsole && status == "PENDING" && verificationCode.matches(Regex("[0-9]{6}"))) {
+                    val cmd = "sh deploy/approve-login.sh $requestId $verificationCode"
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = InkTone.raised,
