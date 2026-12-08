@@ -67,11 +67,7 @@ export function LoginPage({
       }
     } catch (err) {
       if (err instanceof ApiError) {
-        if (err.message.includes('15 分钟') || err.message.includes('尝试过多')) {
-          setErrorText('尝试次数过多（15 分钟内最多 5 次），请 15 分钟后再试。');
-        } else {
-          setErrorText(err.message);
-        }
+        setErrorText(err.message || '登录失败，请稍后重试');
       } else {
         setErrorText('登录失败，请稍后重试');
       }
