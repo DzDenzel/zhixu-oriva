@@ -74,6 +74,7 @@ import com.oriva.app.api.orivaPreferences
 import com.oriva.app.engine.executionHaptic
 import com.oriva.app.record.RecordStore
 import com.oriva.app.record.entity.PlanSnapshotEntity
+import com.oriva.app.record.entity.ScheduleSnapshotEntity
 import com.oriva.app.record.entity.StrategySnapshotEntity
 import com.oriva.design.ExecutionStatusCard
 import com.oriva.design.PlanCard
@@ -103,8 +104,7 @@ fun PlanDetailScreen(planId: Long, onEdit: () -> Unit = {}, onBack: () -> Unit =
     var executionHistory by remember { mutableStateOf<List<com.oriva.app.record.entity.ExecutionHistoryEntity>>(emptyList()) }
     var customTypes by remember { mutableStateOf<List<PlanTypeDefinition>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
-    var showDelete by remember { mutableStateOf(false) }
-    var linkedSchedulesForDelete by remember { mutableStateOf<List<com.oriva.app.record.entity.ScheduleSnapshotEntity>>(emptyList()) }
+    var deleteTarget by remember { mutableStateOf<Pair<PlanSnapshotEntity, List<ScheduleSnapshotEntity>>?>(null) }
     var pendingAction by remember { mutableStateOf<PendingPlanAction?>(null) }
     val loadedPlugins by PluginRuntimeRegistry.plugins.collectAsState()
     val granted = rememberPermissionPresentation().granted
@@ -120,7 +120,9 @@ fun PlanDetailScreen(planId: Long, onEdit: () -> Unit = {}, onBack: () -> Unit =
     var actionApps by remember { mutableStateOf<List<AppOption>>(emptyList()) }
 
 
-    PlanActionDialogHost(actionGate, pendingAction, onDismiss = { pendingAction = null })
+    if (plan?.id == planId && plan?.scope == authState.dataScope) {
+        PlanActionDialogHost(actionGate, pendingAction, onDismiss = { pendingAction = null })
+    }
 
     suspend fun refresh() {
         val owned = store.forScope(authState.dataScope)
@@ -177,7 +179,11 @@ fun PlanDetailScreen(planId: Long, onEdit: () -> Unit = {}, onBack: () -> Unit =
         scope.launch {
             requestOrRunPlanAction(
                 actionGate, value, action,
-                onPrompt = { pendingAction = it },
+                onPrompt = {
+                    if (plan?.id == value.id && plan?.scope == value.scope && value.scope == authState.dataScope) {
+                        pendingAction = it
+                    }
+                },
                 onCompleted = {
                     executionHaptic(context)
                     after()
@@ -190,23 +196,29 @@ fun PlanDetailScreen(planId: Long, onEdit: () -> Unit = {}, onBack: () -> Unit =
     LaunchedEffect(planId, authState.dataScope, localRevision, executionHistoryDates(clock)) {
         if (plan?.id != planId || plan?.scope != authState.dataScope) {
             plan = null; strategy = null; executionHistory = emptyList(); loading = true
+            deleteTarget = null
+            pendingAction = null
         }
         refresh()
     }
 
-    if (showDelete) {
-        val deleteMessage = buildPlanDeleteConfirmMessage(linkedSchedulesForDelete)
+    deleteTarget?.takeIf { (targetPlan, _) ->
+        targetPlan.id == planId && targetPlan.scope == authState.dataScope
+    }?.let { (targetPlan, linkedSchedules) ->
+        val deleteMessage = buildPlanDeleteConfirmMessage(linkedSchedules)
         AlertDialog(
-            onDismissRequest = { showDelete = false },
+            onDismissRequest = { deleteTarget = null },
             title = { Text("确认删除计划？") },
             text = { Text(deleteMessage) },
             confirmButton = {
                 DestructiveButton("删除", onClick = {
-                    showDelete = false
-                    plan?.let { requestAction(it, ProtectedPlanAction.DELETE, onBack) }
+                    deleteTarget = null
+                    if (targetPlan.id == planId && targetPlan.scope == authState.dataScope) {
+                        requestAction(targetPlan, ProtectedPlanAction.DELETE, onBack)
+                    }
                 })
             },
-            dismissButton = { TextButton(onClick = { showDelete = false }) { Text("取消") } }
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("取消") } }
         )
     }
 
@@ -303,11 +315,16 @@ fun PlanDetailScreen(planId: Long, onEdit: () -> Unit = {}, onBack: () -> Unit =
                             }
                             androidx.compose.material3.OutlinedButton(
                                 onClick = {
+                                    val snapshot = value
                                     scope.launch {
-                                        linkedSchedulesForDelete = runCatching {
-                                            store.forScope(authState.dataScope).activeSchedulesLinkedToPlan(value.id)
+                                        val linked = runCatching {
+                                            store.forScope(snapshot.scope).activeSchedulesLinkedToPlan(snapshot.id)
                                         }.getOrDefault(emptyList())
-                                        showDelete = true
+                                        if (plan?.id == snapshot.id && plan?.scope == snapshot.scope &&
+                                            snapshot.scope == authState.dataScope
+                                        ) {
+                                            deleteTarget = snapshot to linked
+                                        }
                                     }
                                 },
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp),

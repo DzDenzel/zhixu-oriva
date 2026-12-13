@@ -571,7 +571,7 @@ class AuthServiceTest {
     }
 
     @Test
-    void bindDeviceAssignsPrimaryOnlyWhenAccountHasNoPrimaryDeviceIncludingGuestTransfer() {
+    void onlyFirstDeviceBecomesPrimaryOnLoginOrOrdinaryClaim() {
         User user = new User();
         user.setId(10L);
         user.setEmail("owner@example.org");
@@ -584,7 +584,7 @@ class AuthServiceTest {
 
         // 1. First device on account -> isPrimary = true
         when(deviceMapper.findByDeviceUid("uid-first")).thenReturn(null);
-        when(deviceMapper.findByUserId(10L)).thenReturn(java.util.List.of());
+        when(deviceMapper.countByUserId(10L)).thenReturn(0);
         doAnswer(inv -> {
             ((Device) inv.getArgument(0)).setId(101L);
             return 1;
@@ -604,16 +604,11 @@ class AuthServiceTest {
 
         // 2. Second new device via direct claim -> isPrimary = false
         when(deviceMapper.findByDeviceUid("uid-second")).thenReturn(null);
-        when(deviceMapper.findByUserId(10L)).thenReturn(java.util.List.of(firstDevice));
-        LoginRequest secondLogin = loginReq("owner@example.org", "pw", null);
-        secondLogin.setDeviceUid("uid-second");
-        secondLogin.setDeviceName("OPPO PJD110 · Android 15");
-        secondLogin.setPlatform("android");
-        authService.login(secondLogin);
+        when(deviceMapper.countByUserId(10L)).thenReturn(1);
+        var secondClaim = authService.bindDeviceForClaim("uid-second", "OPPO PJD110 · Android 15",
+                "android", 10L, null, null, null, firstDevice.getId());
 
-        ArgumentCaptor<Device> secondCaptor = ArgumentCaptor.forClass(Device.class);
-        verify(deviceMapper, org.mockito.Mockito.times(2)).insert(secondCaptor.capture());
-        assertThat(secondCaptor.getAllValues().get(1).getIsPrimary()).isFalse();
+        assertThat(secondClaim.device().getIsPrimary()).isFalse();
 
         // 3. Previously anonymous device (was primary under guest user 999L) transfers to account 10L -> must become isPrimary = false
         Device guestDevice = device(303L, 999L, "uid-guest-transfer");
@@ -624,38 +619,21 @@ class AuthServiceTest {
         when(deviceMapper.findByDeviceUid("uid-guest-transfer")).thenReturn(guestDevice);
         when(deviceMapper.findByIdForUpdate(303L)).thenReturn(guestDevice);
         when(userMapper.findById(999L)).thenReturn(guestUser);
-        when(deviceMapper.findByUserId(10L)).thenReturn(java.util.List.of(firstDevice));
         when(deviceMapper.transferOwned(any(Device.class), eq(999L))).thenReturn(1);
 
-        LoginRequest transferLogin = loginReq("owner@example.org", "pw", null);
-        transferLogin.setDeviceUid("uid-guest-transfer");
-        transferLogin.setDeviceName("Xiaomi 24031PN0DC · Android 15");
-        transferLogin.setPlatform("android");
-        AuthResponse transferRes = authService.login(transferLogin);
-
-        assertThat(transferRes.getGuestUserId()).isEqualTo(999L);
-        InOrder transferOrder = inOrder(userMapper, deviceMapper);
-        transferOrder.verify(userMapper).findByIdForUpdate(10L);
-        transferOrder.verify(deviceMapper).transferOwned(guestDevice, 999L);
+        var transferred = authService.bindDeviceForClaim("uid-guest-transfer", "Xiaomi 24031PN0DC · Android 15",
+                "android", 10L, null, null, null, firstDevice.getId());
+        assertThat(transferred.transferredGuestUserId()).isEqualTo(999L);
+        verify(deviceMapper).transferOwned(guestDevice, 999L);
         assertThat(guestDevice.getUserId()).isEqualTo(10L);
         assertThat(guestDevice.getIsPrimary()).isFalse();
         assertThat(guestDevice.getDeviceName()).isEqualTo("Xiaomi 24031PN0DC · Android 15");
         assertThat(guestDevice.getDeviceNameAuto()).isTrue();
 
-        // 4. If primary device was unbound (no existing primary left), next claim/first login becomes primary
-        Device nonPrimaryOnly = device(303L, 10L, "uid-guest-transfer");
-        nonPrimaryOnly.setIsPrimary(false);
-        when(deviceMapper.findByDeviceUid("uid-third")).thenReturn(null);
-        when(deviceMapper.findByUserId(10L)).thenReturn(java.util.List.of(nonPrimaryOnly));
-        LoginRequest thirdLogin = loginReq("owner@example.org", "pw", null);
-        thirdLogin.setDeviceUid("uid-third");
-        thirdLogin.setDeviceName("Edge · macOS");
-        thirdLogin.setPlatform("web");
-        authService.login(thirdLogin);
-
-        ArgumentCaptor<Device> thirdCaptor = ArgumentCaptor.forClass(Device.class);
-        verify(deviceMapper, org.mockito.Mockito.times(3)).insert(thirdCaptor.capture());
-        assertThat(thirdCaptor.getAllValues().get(2).getIsPrimary()).isTrue();
+        // Ordinary claims leave a primary-free account with existing devices in recovery.
+        var thirdClaim = authService.bindDeviceForClaim("uid-third", "Edge · macOS",
+                "web", 10L, null, null, null, guestDevice.getId());
+        assertThat(thirdClaim.device().getIsPrimary()).isFalse();
     }
 
     @Test
@@ -699,7 +677,6 @@ class AuthServiceTest {
         when(deviceMapper.findByDeviceUid("uid-guest-clear")).thenReturn(guestDevice);
         when(deviceMapper.findByIdForUpdate(702L)).thenReturn(guestDevice);
         when(userMapper.findById(998L)).thenReturn(guestOwner);
-        when(deviceMapper.findByUserId(20L)).thenReturn(java.util.List.of());
         when(deviceMapper.transferOwned(any(Device.class), eq(998L))).thenReturn(1);
 
         LoginRequest guestTransferBlank = loginReq("b@example.org", "pw", null);
@@ -738,7 +715,6 @@ class AuthServiceTest {
             existing.setIsPrimary(true);
             when(deviceMapper.findByDeviceUid("uid-ph")).thenReturn(existing);
             when(deviceMapper.findByIdForUpdate(501L)).thenReturn(existing);
-            when(deviceMapper.findByUserId(20L)).thenReturn(java.util.List.of(existing));
 
             var chl = challengeService.issue("uid-ph");
             LoginRequest req = loginReq("u20@example.org", "pw", null);
@@ -761,10 +737,9 @@ class AuthServiceTest {
         autoDevice.setDeviceName("OPPO PJD110 · Android 14");
         autoDevice.setDeviceNameAuto(true);
         autoDevice.setDevicePublicKey(pubBase64);
-        autoDevice.setIsPrimary(true);
+        autoDevice.setIsPrimary(false);
         when(deviceMapper.findByDeviceUid("uid-os")).thenReturn(autoDevice);
         when(deviceMapper.findByIdForUpdate(502L)).thenReturn(autoDevice);
-        when(deviceMapper.findByUserId(20L)).thenReturn(java.util.List.of(autoDevice));
         var chlOs = challengeService.issue("uid-os");
         LoginRequest osUpgrade = loginReq("u20@example.org", "pw", null);
         osUpgrade.setDeviceUid("uid-os");
@@ -774,6 +749,7 @@ class AuthServiceTest {
                 "ORIVA-LOGIN-POP-V1\nu20@example.org\nuid-os\n" + chlOs.challengeId() + "\n" + chlOs.challengeNonce()));
         authService.login(osUpgrade);
         assertThat(autoDevice.getDeviceName()).isEqualTo("OPPO PJD110 · Android 15");
+        assertThat(autoDevice.getIsPrimary()).isFalse();
 
         // 3. Custom-renamed device (deviceNameAuto = false) is NEVER overwritten even if it shares the " · " prefix
         Device customNamed = device(503L, 20L, "uid-custom");
@@ -783,7 +759,6 @@ class AuthServiceTest {
         customNamed.setIsPrimary(true);
         when(deviceMapper.findByDeviceUid("uid-custom")).thenReturn(customNamed);
         when(deviceMapper.findByIdForUpdate(503L)).thenReturn(customNamed);
-        when(deviceMapper.findByUserId(20L)).thenReturn(java.util.List.of(customNamed));
         var chlCustom = challengeService.issue("uid-custom");
         LoginRequest customLogin = loginReq("u20@example.org", "pw", null);
         customLogin.setDeviceUid("uid-custom");
@@ -793,6 +768,7 @@ class AuthServiceTest {
                 "ORIVA-LOGIN-POP-V1\nu20@example.org\nuid-custom\n" + chlCustom.challengeId() + "\n" + chlCustom.challengeNonce()));
         authService.login(customLogin);
         assertThat(customNamed.getDeviceName()).isEqualTo("OPPO PJD110 · 书房主力机");
+        assertThat(customNamed.getIsPrimary()).isTrue();
 
         // 4. Lone UTF-16 surrogates are stripped while valid supplementary pairs and <=80 length truncation stay valid UTF-16
         assertThat(AuthService.normalizeDeviceName("OPPO \uD83D PJD110 \uDE00 📱")).isEqualTo("OPPO  PJD110  📱");

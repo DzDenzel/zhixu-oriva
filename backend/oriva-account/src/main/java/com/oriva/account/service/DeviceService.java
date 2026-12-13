@@ -154,6 +154,9 @@ public class DeviceService {
         if (target == null) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "设备不存在");
         }
+        if (Boolean.TRUE.equals(target.getIsPrimary()) && owned.size() > 1) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "请先将主设备权限转移给其他设备，再解绑当前主设备");
+        }
         deleteOwnedAndNotify(userId, deviceId);
     }
 
@@ -166,6 +169,9 @@ public class DeviceService {
                 .filter(d -> Boolean.TRUE.equals(d.getIsPrimary()))
                 .findFirst()
                 .orElse(null);
+        if (primary == null && owned.size() > 1) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "账号主设备状态异常，请先通过管理员恢复主设备权限");
+        }
         if (primary != null && !primary.getId().equals(actorDeviceId)) {
             throw new BusinessException(ErrorCode.FORBIDDEN, "仅主设备可执行解绑或变更主设备操作");
         }

@@ -55,6 +55,9 @@ class VersionedDeleteTest {
                     "--spring.datasource.username=" + System.getenv("F37_DB_USER"),
                     "--spring.datasource.password=" + System.getenv("F37_DB_PASSWORD"));
             json = app.getBean(ObjectMapper.class);
+            execute("INSERT INTO users(id) VALUES (201),(202)");
+            execute("INSERT INTO devices(id, user_id, platform, device_uid) VALUES "
+                    + "(201, 201, 'web', 'delete-201'), (202, 202, 'web', 'delete-202')");
         } catch (Exception | Error failure) { cleanup(); throw failure; }
     }
 
@@ -99,7 +102,7 @@ class VersionedDeleteTest {
         int port = ((ServletWebServerApplicationContext) app).getWebServer().getPort();
         var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/"
                         + table + "/" + id + (baseVersion == null ? "" : "?baseVersion=" + baseVersion)))
-                .header("Authorization", "Bearer " + app.getBean(JwtUtil.class).generate(user, 1L))
+                .header("Authorization", "Bearer " + app.getBean(JwtUtil.class).generate(user, user))
                 .DELETE().build();
         var response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
         assertThat(response.statusCode()).isEqualTo(200);
@@ -110,7 +113,7 @@ class VersionedDeleteTest {
         int port = ((ServletWebServerApplicationContext) app).getWebServer().getPort();
         var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/recycle-bin/"
                         + table + "/" + id + (baseVersion == null ? "" : "?baseVersion=" + baseVersion)))
-                .header("Authorization", "Bearer " + app.getBean(JwtUtil.class).generate(user, 1L))
+                .header("Authorization", "Bearer " + app.getBean(JwtUtil.class).generate(user, user))
                 .DELETE().build();
         var response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
         assertThat(response.statusCode()).isEqualTo(200);
@@ -153,7 +156,7 @@ class VersionedDeleteTest {
             int port=((ServletWebServerApplicationContext)app).getWebServer().getPort();
             String body=sync ? "{\"strategies\":[{\"planId\":"+id+",\"autoDnd\":true,\"notifySilence\":false}]}" : "{\"autoDnd\":true,\"notifySilence\":false}";
             var request=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+"/api/v1/"+(sync ? "sync/push" : "plans/"+id+"/strategy")))
-                    .header("Authorization","Bearer "+app.getBean(JwtUtil.class).generate(201L,1L))
+                    .header("Authorization","Bearer "+app.getBean(JwtUtil.class).generate(201L,201L))
                     .header("Content-Type","application/json").method(sync ? "POST" : "PUT",HttpRequest.BodyPublishers.ofString(body)).build();
             var response=HttpClient.newHttpClient().send(request,HttpResponse.BodyHandlers.ofString());
             assertThat(response.statusCode()).isEqualTo(200);

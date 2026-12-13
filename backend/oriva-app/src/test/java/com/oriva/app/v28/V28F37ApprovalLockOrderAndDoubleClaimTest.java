@@ -3,6 +3,7 @@ package com.oriva.app.v28;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.oriva.OrivaApplication;
+import com.oriva.account.service.ApprovalService;
 import com.oriva.account.service.DeviceService;
 import com.oriva.common.ErrorCode;
 import com.oriva.common.auth.JwtUtil;
@@ -28,6 +29,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.MessageDigest;
+import java.security.Signature;
 import java.security.spec.ECGenParameterSpec;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -552,6 +554,89 @@ class V28F37ApprovalLockOrderAndDoubleClaimTest {
         } finally {
             dropSchema(schema);
         }
+    }
+
+    @Test
+    void approvedClaimsCreateFreshIdentityAndOnlyAdminClaimPromotesReplacement() throws Exception {
+        String schema = createSchema("claim_identity");
+        try (var app = start(schema, true)) {
+            MockMvc mvc = MockMvcBuilders.webAppContextSetup((WebApplicationContext) app).build();
+            String pwHash = app.getBean(PasswordEncoder.class).encode("pass-recovery-28");
+            String primaryKey = Base64.getEncoder().encodeToString(genP256().getPublic().getEncoded());
+            exec(schema, "INSERT INTO users(id, email, password_hash, initial_device_claimed) VALUES "
+                    + "(8321, 'recovery@example.invalid', '" + pwHash + "', 1)");
+            exec(schema, "INSERT INTO devices(id, user_id, device_name, platform, device_uid, device_public_key, is_primary) VALUES "
+                    + "(8322, 8321, 'Primary', 'android', 'owner-device', '" + primaryKey + "', 1),"
+                    + "(8323, 8321, 'Trusted', 'web', 'trusted-device', NULL, 0)");
+            String trustedToken = app.getBean(JwtUtil.class).generate(8321L, 8323L);
+
+            var loginPayload = new java.util.HashMap<>(Map.of(
+                    "account", "recovery@example.invalid", "password", "pass-recovery-28",
+                    "deviceUid", "owner-device", "deviceName", "Replacement", "platform", "android"));
+            JsonNode pending = JSON.readTree(mvc.perform(post("/api/v1/auth/login")
+                            .contentType(MediaType.APPLICATION_JSON).content(JSON.writeValueAsBytes(loginPayload)))
+                    .andExpect(jsonPath("$.data.approvalStatus").value("PENDING_APPROVAL"))
+                    .andReturn().getResponse().getContentAsString()).path("data");
+            String requestId = pending.path("approvalRequestId").asText();
+            assertThat(query(schema, "SELECT device_public_key FROM device_login_approvals WHERE request_id='" + requestId + "'"))
+                    .containsExactly("<NULL>");
+
+            JsonNode approvals = JSON.readTree(mvc.perform(get("/api/v1/auth/approvals/pending")
+                            .header("Authorization", "Bearer " + trustedToken))
+                    .andExpect(jsonPath("$.code").value(0))
+                    .andReturn().getResponse().getContentAsString()).path("data");
+            mvc.perform(post("/api/v1/auth/approvals/" + requestId + "/decision")
+                            .header("Authorization", "Bearer " + trustedToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(JSON.writeValueAsBytes(Map.of("decision", "APPROVE",
+                                    "decisionNonce", approvals.get(0).path("decisionNonce").asText(),
+                                    "verificationCode", pending.path("verificationCode").asText()))))
+                    .andExpect(jsonPath("$.code").value(0));
+            long trustedClaimId = claimDevice(mvc, pending);
+            assertThat(trustedClaimId).isNotIn(8322L, 8323L);
+            assertThat(query(schema, "SELECT device_uid, is_primary, device_public_key FROM devices WHERE id=" + trustedClaimId))
+                    .singleElement().asString().matches("claimed-[0-9a-f]{32}\\|0\\|<NULL>");
+            assertThat(query(schema, "SELECT is_primary, device_public_key FROM devices WHERE id=8322"))
+                    .containsExactly("1|" + primaryKey);
+
+            var challengeResult = mvc.perform(post("/api/v1/auth/login/challenge")
+                            .contentType(MediaType.APPLICATION_JSON).content("{\"deviceUid\":\"owner-device\"}"))
+                    .andExpect(jsonPath("$.code").value(0)).andReturn();
+            JsonNode challenge = JSON.readTree(challengeResult.getResponse().getContentAsString()).path("data");
+            String challengeId = challenge.path("challengeId").asText();
+            KeyPair replacement = genP256();
+            String replacementKey = Base64.getEncoder().encodeToString(replacement.getPublic().getEncoded());
+            var signature = Signature.getInstance("SHA256withECDSA");
+            signature.initSign(replacement.getPrivate());
+            signature.update(("ORIVA-LOGIN-POP-V1\nrecovery@example.invalid\nowner-device\n"
+                    + challengeId + "\n" + challenge.path("challengeNonce").asText()).getBytes(StandardCharsets.UTF_8));
+            loginPayload.put("challengeId", challengeId);
+            loginPayload.put("devicePublicKey", replacementKey);
+            loginPayload.put("deviceSignature", Base64.getUrlEncoder().withoutPadding().encodeToString(signature.sign()));
+            JsonNode adminPending = JSON.readTree(mvc.perform(post("/api/v1/auth/login")
+                            .contentType(MediaType.APPLICATION_JSON).content(JSON.writeValueAsBytes(loginPayload)))
+                    .andExpect(jsonPath("$.data.approvalStatus").value("PENDING_APPROVAL"))
+                    .andReturn().getResponse().getContentAsString()).path("data");
+            app.getBean(ApprovalService.class).resolveByAdminConsole(adminPending.path("approvalRequestId").asText(),
+                    "APPROVE", adminPending.path("verificationCode").asText());
+            assertThat(query(schema, "SELECT id FROM devices WHERE user_id=8321 AND is_primary=1")).containsExactly("8322");
+            long adminClaimId = claimDevice(mvc, adminPending);
+            assertThat(adminClaimId).isNotIn(8322L, 8323L, trustedClaimId);
+            assertThat(query(schema, "SELECT id, device_public_key FROM devices WHERE user_id=8321 AND is_primary=1"))
+                    .containsExactly(adminClaimId + "|" + replacementKey);
+            assertThat(query(schema, "SELECT device_uid, is_primary, device_public_key FROM devices WHERE id=8322"))
+                    .containsExactly("owner-device|0|" + primaryKey);
+        } finally {
+            dropSchema(schema);
+        }
+    }
+
+    private static long claimDevice(MockMvc mvc, JsonNode pending) throws Exception {
+        var result = mvc.perform(post("/api/v1/auth/approvals/" + pending.path("approvalRequestId").asText() + "/claim")
+                        .header("Authorization", "Bearer " + pending.path("pendingToken").asText())
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(jsonPath("$.code").value(0)).andReturn();
+        return JSON.readTree(result.getResponse().getContentAsString()).path("data").path("deviceId").asLong();
     }
 
     private static KeyPair genP256() throws Exception {

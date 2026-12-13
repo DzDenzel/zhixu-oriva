@@ -74,7 +74,9 @@ class AppSync private constructor(context: Context) {
     private val pendingApprovalModalActive = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var sseBackgroundDisconnectJob: Job? = null
     @Volatile private var sseNudgeDebounceJob: Job? = null
-    @Volatile private var activeSseIdentity: Triple<String, String, Long?>? = null
+    private data class SseIdentity(val apiBaseUrl: String, val token: String, val deviceId: Long?, val fenceEpoch: Long)
+
+    @Volatile private var activeSseIdentity: SseIdentity? = null
     private val sseLifecycleLock = Any()
 
     private val pluginWriteQueue = UserPluginWriteQueue(scope) { error ->
@@ -949,42 +951,38 @@ class AppSync private constructor(context: Context) {
     }
 
     private fun reconcileSseLifecycle() {
-        val conn = ConnectionStore.state.value.config
-        val auth = TokenStore.state.value
-        val token = auth.session.token.takeUnless { auth.signedOut }
-        val usable = conn != null && auth.session.usable && !auth.provisional && auth.identityVerified && !token.isNullOrBlank()
-        val shouldKeep = usable && (appForeground.get() || pendingApprovalModalActive.get())
         synchronized(sseLifecycleLock) {
+            val sseFenceEpoch = TokenStore.currentFenceEpoch()
+            val conn = ConnectionStore.state.value.config
+            val auth = TokenStore.state.value
+            val token = auth.session.token.takeUnless { auth.signedOut }
+            val usable = auth.session.usable && !auth.provisional && auth.identityVerified && !token.isNullOrBlank()
+            val shouldKeep = usable && (appForeground.get() || pendingApprovalModalActive.get())
             if (!shouldKeep || conn == null || token == null) {
                 activeSseIdentity = null
                 sseClient.stop()
                 return
             }
-            val nextIdentity = Triple(conn.apiBaseUrl, token, auth.session.deviceId)
+            val sseToken = token
+            val sseDeviceId = auth.session.deviceId
+            val nextIdentity = SseIdentity(conn.apiBaseUrl, sseToken, sseDeviceId, sseFenceEpoch)
             if (activeSseIdentity == nextIdentity) return
             activeSseIdentity = nextIdentity
             sseClient.start(
                 config = conn,
-                token = token,
-                localDeviceId = auth.session.deviceId,
-                onFrame = { frame -> handleSseFrame(frame) },
+                token = sseToken,
+                localDeviceId = sseDeviceId,
+                onFrame = { frame -> handleSseFrame(frame, nextIdentity) },
                 onTerminalStop = { httpCode, businessCode ->
                     if (httpCode == 401 || businessCode == 1001) {
-                        synchronized(sseLifecycleLock) {
-                            activeSseIdentity = null
-                        }
-                        scope.launch {
-                            runCatching { TokenStore.signOut(app.orivaPreferences) }
-                            pendingApprovalsState.value = emptyList()
-                            deviceRevokedState.value = true
-                        }
+                        signOutRevokedSession(nextIdentity)
                     }
                 },
             )
         }
     }
 
-    private fun handleSseFrame(frame: SseEventClient.SseFrame) {
+    private fun handleSseFrame(frame: SseEventClient.SseFrame, identity: SseIdentity) {
         when (frame.event) {
             "sync.nudge" -> {
                 val obj = frame.payload(sseJson)
@@ -1013,25 +1011,33 @@ class AppSync private constructor(context: Context) {
                 processDeviceRevokedFrame(
                     frame = frame,
                     json = sseJson,
-                    myDeviceId = TokenStore.deviceId,
-                    onSelfRevoked = {
-                        synchronized(sseLifecycleLock) {
-                            activeSseIdentity = null
-                            sseClient.stop()
-                        }
-                        scope.launch {
-                            runCatching { TokenStore.signOut(app.orivaPreferences) }
-                            pendingApprovalsState.value = emptyList()
-                            deviceRevokedState.value = true
-                        }
-                    },
+                    myDeviceId = identity.deviceId,
+                    onSelfRevoked = { signOutRevokedSession(identity) },
                     onOtherDeviceRevoked = {
                         scope.launch {
+                            if (TokenStore.currentFenceEpoch() != identity.fenceEpoch ||
+                                TokenStore.token != identity.token || TokenStore.deviceId != identity.deviceId
+                            ) return@launch
                             runCatching { refreshDevicesAndProfile() }
                             coordinator.refresh()
                         }
                     },
                 )
+            }
+        }
+    }
+
+    private fun signOutRevokedSession(identity: SseIdentity) {
+        scope.launch {
+            val signedOut = try {
+                TokenStore.signOutIfMatches(app.orivaPreferences, identity.token, identity.deviceId, identity.fenceEpoch)
+            } catch (error: java.io.IOException) {
+                android.util.Log.w("OrivaSync", "Could not clear revoked session", error)
+                false
+            }
+            if (signedOut) {
+                pendingApprovalsState.value = emptyList()
+                deviceRevokedState.value = true
             }
         }
     }

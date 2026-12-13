@@ -45,7 +45,7 @@ export function DevicesPage({ revision = 0, api, me, onNotify, onLogout }: Devic
   const deviceName = (device: DeviceItem) => device.deviceName ||
     (device.platform === 'web' ? '浏览器' : device.platform === 'android' ? '安卓手机' : '设备');
   const primaryDevice = devices.find((d) => d.isPrimary);
-  const canManageDevices = !primaryDevice || me?.deviceId === primaryDevice.id;
+  const canManageDevices = primaryDevice ? me?.deviceId === primaryDevice.id : devices.length <= 1;
 
   const loadSequence = useRef(0);
 
@@ -203,9 +203,11 @@ export function DevicesPage({ revision = 0, api, me, onNotify, onLogout }: Devic
         </Dialog>
       )}
 
-      {!canManageDevices && primaryDevice && (
+      {!canManageDevices && (
         <p class="notice notice-brass" role="note">
-          {`当前账号主设备为「${deviceName(primaryDevice)}」，仅主设备可执行解绑或切换主设备操作；如需退出当前浏览器，请使用左下角「退出登录」。`}
+          {primaryDevice
+            ? `当前账号主设备为「${deviceName(primaryDevice)}」，仅主设备可执行解绑或切换主设备操作；如需退出当前浏览器，请使用左下角「退出登录」。`
+            : '账号主设备状态异常，请先通过管理员恢复主设备权限'}
         </p>
       )}
 
@@ -256,14 +258,18 @@ export function DevicesPage({ revision = 0, api, me, onNotify, onLogout }: Devic
                         设为主设备
                       </button>
                     )}
-                    <button
-                      type="button"
-                      class="btn btn-sm btn-danger"
-                      disabled={busyId === dev.id}
-                      onClick={() => setConfirmUnbind(dev)}
-                    >
-                      解绑
-                    </button>
+                    {dev.isPrimary && devices.length > 1 ? (
+                      <span class="ledger-meta">转移主设备后可解绑</span>
+                    ) : (
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-danger"
+                        disabled={busyId === dev.id}
+                        onClick={() => setConfirmUnbind(dev)}
+                      >
+                        解绑
+                      </button>
+                    )}
                   </div>
                 )}
               </article>
@@ -272,7 +278,8 @@ export function DevicesPage({ revision = 0, api, me, onNotify, onLogout }: Devic
         </div>
       )}
 
-      {canManageDevices && confirmUnbind && (
+      {canManageDevices && confirmUnbind
+        && devices.some((device) => device.id === confirmUnbind.id && (!device.isPrimary || devices.length === 1)) && (
         <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="unbind-title">
           <div class="modal-panel stack-md">
             <h2 id="unbind-title" class="section-title">

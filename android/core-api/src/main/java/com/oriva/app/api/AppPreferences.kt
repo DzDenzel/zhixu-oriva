@@ -367,7 +367,29 @@ object TokenStore {
 
     /** Remove credentials only; keep local data and its account boundary through cold starts. */
     suspend fun signOut(store: DataStore<Preferences>) = lock.withLock {
+        signOutLocked(store)
+        Unit
+    }
+
+    suspend fun signOutIfMatches(
+        store: DataStore<Preferences>,
+        expectedToken: String,
+        expectedDeviceId: Long?,
+        expectedFenceEpoch: Long,
+    ): Boolean = lock.withLock {
+        signOutLocked(store) { p ->
+            currentFenceEpoch() == expectedFenceEpoch && p[tokenKey] == expectedToken &&
+                (expectedDeviceId == null || p[deviceKey] == expectedDeviceId)
+        }
+    }
+
+    private suspend fun signOutLocked(
+        store: DataStore<Preferences>,
+        matches: (Preferences) -> Boolean = { true },
+    ): Boolean {
+        var signedOut = false
         val committed = store.edit { p ->
+            if (!matches(p)) return@edit
             captureLegacyOwner(p)
             val owner = p[dataOwnerKey] ?: p[userKey].takeIf { p[signedInKey] == true }
             owner?.let { p[dataOwnerKey] = it }
@@ -375,7 +397,9 @@ object TokenStore {
             p.remove(tokenKey); p.remove(userKey); p.remove(deviceKey); p.remove(signedInKey)
             p.remove(provisionalKey)
             p[signedOutKey] = true
+            signedOut = true
         }
+        if (!signedOut) return false
         synchronized(stateLock) {
             val connState = ConnectionStore.state.value
             publishIdentity(
@@ -393,6 +417,7 @@ object TokenStore {
                 )
             )
         }
+        return true
     }
 
     /**

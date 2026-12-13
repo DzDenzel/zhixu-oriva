@@ -207,11 +207,12 @@ internal fun LazyListScope.accountSettingsItems(
         }
         val primaryDevice = devices.firstOrNull { it.isPrimary == true }
         val currentDeviceId = authState.session.deviceId
-        val canOperateDevices = primaryDevice == null || (currentDeviceId != null && primaryDevice.id == currentDeviceId)
+        val canOperateDevices = if (primaryDevice == null) devices.size <= 1 else primaryDevice.id == currentDeviceId
         if (!loadingDevices && devices.isNotEmpty() && !canOperateDevices) {
             item {
                 Text(
-                    "当前主设备为「${primaryDevice?.deviceName ?: "主设备"}」，仅主设备可执行解绑或更换主设备操作；如需退出本机请点击上方「退出登录」。",
+                    if (primaryDevice == null) "账号主设备状态异常，请先通过管理员恢复主设备权限"
+                    else "当前主设备为「${primaryDevice.deviceName ?: "主设备"}」，仅主设备可执行解绑或更换主设备操作；如需退出本机请点击上方「退出登录」。",
                     style = InkText.caption,
                     color = InkTone.soft,
                     modifier = Modifier.padding(horizontal = 6.dp),
@@ -226,6 +227,7 @@ internal fun LazyListScope.accountSettingsItems(
                 device = device,
                 isCurrent = currentDeviceId != null && currentDeviceId == device.id,
                 showManagementActions = canOperateDevices,
+                hasOtherDevices = devices.size > 1,
                 onPrimary = { onSetPrimaryDevice(device) },
                 onUnbind = { onUnbindDevice(device) },
             )

@@ -144,7 +144,6 @@ class V28ApprovalTxAndAdminNonceFailClosedTest {
 
             when(cfg.deviceMapper.existsOwnedDevice(userId, approverDeviceId)).thenReturn(true);
             when(cfg.deviceMapper.findById(approverDeviceId)).thenReturn(approver);
-            when(cfg.attemptRecorder.isGloballyRateLimited(userId, null)).thenReturn(false);
             when(cfg.approvalMapper.findByRequestId(reqId)).thenReturn(row);
             when(cfg.verificationCodeService.isApprovalOtpDeliveryConfigured()).thenReturn(true);
             when(cfg.verificationCodeService.matchesForApproval(reqId, code)).thenReturn(true);

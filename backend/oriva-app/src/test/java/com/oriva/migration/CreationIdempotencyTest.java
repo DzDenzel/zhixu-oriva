@@ -114,6 +114,10 @@ class CreationIdempotencyTest {
     }
     @Test
     void committedResponseDiscardedBeforeReplayCreatesExactlyOneRow() throws Exception {
+        try (var c = connection(url()); var statement = c.createStatement()) {
+            statement.executeUpdate("INSERT INTO users(id) VALUES (108)");
+            statement.executeUpdate("INSERT INTO devices(id, user_id, platform, device_uid) VALUES (1, 108, 'web', 'f80-108')");
+        }
         int port = ((ServletWebServerApplicationContext) app).getWebServer().getPort();
         String token = app.getBean(JwtUtil.class).generate(108L, 1L);
         String body = scheduleJson("disconnect-schedule");

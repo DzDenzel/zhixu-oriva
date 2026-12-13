@@ -33,6 +33,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.info.BuildProperties;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -73,6 +74,14 @@ public class AuthService {
     private static final int MAX_APPROVAL_CREATE_PER_10MIN = 5;
     private static final long APPROVAL_TTL_SECONDS = 300L;
     private static final String APPROVAL_CREATE_RATE_PREFIX = "approval:create:rate:";
+    private static final Duration APPROVAL_CREATE_WINDOW = Duration.ofMinutes(10);
+    private static final RedisScript<Long> APPROVAL_CREATE_RATE_SCRIPT = RedisScript.of("""
+            local count = redis.call('INCR', KEYS[1])
+            if count == 1 or redis.call('TTL', KEYS[1]) == -1 then
+                redis.call('EXPIRE', KEYS[1], ARGV[1])
+            end
+            return count
+            """, Long.class);
 
     private final UserMapper userMapper;
     private final DeviceMapper deviceMapper;
@@ -119,6 +128,7 @@ public class AuthService {
     private DevicePresenceChecker devicePresenceChecker;
 
     private final SecureRandom secureRandom = new SecureRandom();
+    private final Map<Long, ApprovalCreateWindow> localApprovalCreates = new HashMap<>();
 
     @Autowired
     public AuthService(
@@ -584,7 +594,6 @@ public class AuthService {
 
             String verifiedDevicePubKey = null;
             Long verifiedGuestUserId = null;
-            boolean sameOwnerExistingDevice = false;
 
             if (existing != null) {
                 if (!lockedUser.getId().equals(existing.getUserId())) {
@@ -613,7 +622,6 @@ public class AuthService {
                         }
                     }
                 } else {
-                    sameOwnerExistingDevice = true;
                     // 路径 B1: 已绑公钥设备强制单次 ECDSA P-256 PoP
                     if (hasText(existing.getDevicePublicKey())) {
                         if (challengeNonce != null && hasText(req.getDeviceSignature())
@@ -626,16 +634,11 @@ public class AuthService {
                                 return LoginPhase1Result.issued(buildAuth(bound.device(), null));
                             }
                         }
-                        // PoP 缺失或未通过 -> 零写入退出 tx1 释锁，交由 tx2 进入 PENDING_APPROVAL
-                        return LoginPhase1Result.needApproval(existing.getDevicePublicKey(), null);
-                    }
-
-                    // 路径 B2: 纯存量无公钥设备的单次升级桥接（仅限 device_public_key IS NULL + 有效同设备 full JWT + 新公钥 PoP）
-                    boolean bearerMatchesSameDevice = incomingBearerClaims != null
+                    } else if (incomingBearerClaims != null
                             && lockedUser.getId().equals(incomingBearerClaims.get("uid", Long.class))
-                            && existing.getId().equals(incomingBearerClaims.get("did", Long.class));
-                    if (bearerMatchesSameDevice && normalizedReqPubKey != null
-                            && challengeNonce != null && hasText(req.getDeviceSignature())) {
+                            && existing.getId().equals(incomingBearerClaims.get("did", Long.class))
+                            && normalizedReqPubKey != null && challengeNonce != null && hasText(req.getDeviceSignature())) {
+                        // 路径 B2: 使用同设备 JWT 与新密钥 PoP 为存量设备补绑公钥。
                         String popMsg = loginPopPayload(normalizedAccount, req.getDeviceUid(), req.getChallengeId(), challengeNonce);
                         if (EcdsaPopVerifier.verify(normalizedReqPubKey, popMsg, req.getDeviceSignature())) {
                             if (deviceMapper.bindPublicKeyIfNull(existing.getId(), lockedUser.getId(), normalizedReqPubKey) == 1) {
@@ -647,11 +650,15 @@ public class AuthService {
                             }
                         }
                     }
-                    // R4-2: 路径 B2 判定失败 -> 零写入干净退出 tx1 释放 users 与 devices 行锁，交由 tx2 建审批单
-                    if (normalizedReqPubKey != null) {
-                        verifiedDevicePubKey = verifyNewKeyAttestationForLogin(
-                                normalizedReqPubKey, normalizedAccount, req.getDeviceUid(),
-                                req.getChallengeId(), challengeNonce, req.getDeviceSignature());
+                    // 未通过同设备 PoP 时，审批单只能携带已验签的新密钥。
+                    if (normalizedReqPubKey != null && !normalizedReqPubKey.equals(existing.getDevicePublicKey())) {
+                        try {
+                            verifiedDevicePubKey = verifyNewKeyAttestationForLogin(
+                                    normalizedReqPubKey, normalizedAccount, req.getDeviceUid(),
+                                    req.getChallengeId(), challengeNonce, req.getDeviceSignature());
+                        } catch (BusinessException failedAttestation) {
+                            return LoginPhase1Result.needApproval(null, null);
+                        }
                     }
                     return LoginPhase1Result.needApproval(verifiedDevicePubKey, null);
                 }
@@ -662,8 +669,7 @@ public class AuthService {
             }
 
             // 免批条件 (a): V13 后新建账号首台设备（initial_device_claimed == 0 && devices 数 == 0）
-            if (!sameOwnerExistingDevice
-                    && !Boolean.TRUE.equals(lockedUser.getInitialDeviceClaimed())
+            if (!Boolean.TRUE.equals(lockedUser.getInitialDeviceClaimed())
                     && deviceMapper.countByUserId(lockedUser.getId()) == 0) {
                 if (userMapper.claimInitialDevice(lockedUser.getId()) != 1 && fromForUpdate) {
                     throw new BusinessException(ErrorCode.UNAUTHORIZED, "首台设备认领并发冲突，请重试");
@@ -688,10 +694,10 @@ public class AuthService {
         // Phase 2 (tx2): 全新独立事务，严格按 users FOR UPDATE -> device_login_approvals FOR UPDATE 加锁（零 devices 锁!）
         if (approvalAttemptRecorder != null) {
             long waitSec = approvalAttemptRecorder.remainingCooldownSeconds(userId, loginIp);
-            if (waitSec > 0L || approvalAttemptRecorder.isGloballyRateLimited(userId, loginIp)) {
+            if (waitSec > 0L) {
                 throw new BusinessException(
                         ErrorCode.TOO_MANY_REQUESTS,
-                        ApprovalAttemptRecorder.formatCooldownMessage(waitSec > 0L ? waitSec : 60L));
+                        ApprovalAttemptRecorder.formatCooldownMessage(waitSec));
             }
         }
         enforceApprovalCreationRateLimit(userId);
@@ -1005,6 +1011,12 @@ public class AuthService {
                                         Long approvedByDeviceId) {
         Device probe = deviceMapper.findByDeviceUid(deviceUid);
         Device lockedExisting = probe != null ? deviceMapper.findByIdForUpdate(probe.getId()) : null;
+        if (lockedExisting != null && userId.equals(lockedExisting.getUserId())) {
+            String freshDeviceUid = "claimed-" + UUID.randomUUID().toString().replace("-", "");
+            Device inserted = insertNewDevice(freshDeviceUid, deviceName, platform, userId,
+                    verifiedPublicKey, LocalDateTime.now(), loginIp, coarseLocation, approvedByDeviceId);
+            return new BindDeviceResult(inserted, null);
+        }
         return bindDeviceInternal(deviceUid, deviceName, platform, userId,
                 verifiedPublicKey, loginIp, coarseLocation, approvedByDeviceId, lockedExisting);
     }
@@ -1022,7 +1034,7 @@ public class AuthService {
             return new BindDeviceResult(inserted, null);
         }
         if (userId.equals(device.getUserId())) {
-            device.setIsPrimary(!hasPrimaryDevice(userId, device.getId()));
+            device.setIsPrimary(Boolean.TRUE.equals(device.getIsPrimary()));
             if (shouldRefreshDeviceName(device.getDeviceName(), device.getDeviceNameAuto(), normalizedName)) {
                 device.setDeviceName(normalizedName);
                 device.setDeviceNameAuto(true);
@@ -1068,7 +1080,7 @@ public class AuthService {
         device.setUserId(userId);
         device.setDeviceName(normalizedName);
         device.setDeviceNameAuto(true);
-        device.setIsPrimary(!hasPrimaryDevice(userId, null));
+        device.setIsPrimary(deviceMapper.countByUserId(userId) == 0);
         if (hasText(platform)) {
             device.setPlatform(platform);
         }
@@ -1098,7 +1110,7 @@ public class AuthService {
         device.setDeviceNameAuto(true);
         device.setPlatform(platform);
         device.setUserId(userId);
-        device.setIsPrimary(!hasPrimaryDevice(userId, null));
+        device.setIsPrimary(deviceMapper.countByUserId(userId) == 0);
         device.setLastOnlineAt(now);
         device.setLastLoginAt(loginAt);
         device.setLastLoginIp(loginIp);
@@ -1211,23 +1223,35 @@ public class AuthService {
     }
 
     private void enforceApprovalCreationRateLimit(Long userId) {
-        if (redis == null || userId == null) {
-            return;
+        long count;
+        if (redis == null) {
+            if (deploymentEnabled) {
+                throw ApprovalAttemptRecorder.limiterUnavailable();
+            }
+            count = incrementLocalApprovalCreates(userId);
+        } else {
+            count = ApprovalAttemptRecorder.executeLimiterScript(
+                    redis, APPROVAL_CREATE_RATE_SCRIPT, List.of(APPROVAL_CREATE_RATE_PREFIX + userId),
+                    Long.toString(APPROVAL_CREATE_WINDOW.toSeconds()));
         }
-        String key = APPROVAL_CREATE_RATE_PREFIX + userId;
-        try {
-            Long count = redis.opsForValue().increment(key);
-            if (count != null && count == 1L) {
-                redis.expire(key, Duration.ofMinutes(10));
-            }
-            if (count != null && count > MAX_APPROVAL_CREATE_PER_10MIN) {
-                throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS, "登录确认请求过于频繁，请稍后再试");
-            }
-        } catch (BusinessException e) {
-            throw e;
-        } catch (Exception ignored) {
+        if (count > MAX_APPROVAL_CREATE_PER_10MIN) {
+            throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS, "登录确认请求过于频繁，请稍后再试");
         }
     }
+
+    private long incrementLocalApprovalCreates(Long userId) {
+        synchronized (localApprovalCreates) {
+            long now = System.nanoTime();
+            localApprovalCreates.values().removeIf(window -> now - window.expiresAt() >= 0);
+            ApprovalCreateWindow window = localApprovalCreates.get(userId);
+            long count = window == null ? 1 : window.count() + 1;
+            long expiresAt = window == null ? now + APPROVAL_CREATE_WINDOW.toNanos() : window.expiresAt();
+            localApprovalCreates.put(userId, new ApprovalCreateWindow(count, expiresAt));
+            return count;
+        }
+    }
+
+    private record ApprovalCreateWindow(long count, long expiresAt) {}
 
     int countOnlineTrustedDevices(Long userId, LocalDateTime now) {
         List<Device> devices = deviceMapper.findByUserId(userId);
@@ -1296,25 +1320,6 @@ public class AuthService {
 
     private boolean isAnonymousUser(User user) {
         return user != null && !hasText(user.getPhone()) && !hasText(user.getEmail()) && !hasText(user.getPasswordHash());
-    }
-
-    private boolean hasPrimaryDevice(Long userId, Long excludeDeviceId) {
-        var devices = deviceMapper.findByUserId(userId);
-        if (devices == null || devices.isEmpty()) {
-            return false;
-        }
-        for (Device candidate : devices) {
-            if (candidate == null) {
-                continue;
-            }
-            if (excludeDeviceId != null && excludeDeviceId.equals(candidate.getId())) {
-                continue;
-            }
-            if (Boolean.TRUE.equals(candidate.getIsPrimary())) {
-                return true;
-            }
-        }
-        return false;
     }
 
     static String normalizeDeviceName(String raw) {

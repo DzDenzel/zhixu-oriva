@@ -20,31 +20,33 @@ import com.oriva.common.auth.UserContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
-import java.util.Collection;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyCollection;
-import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -58,64 +60,14 @@ class ApprovalAttemptRecorderTest {
     @Mock
     private StringRedisTemplate redis;
     @Mock
-    private ValueOperations<String, String> valueOps;
-    @Mock
     private SseEventPublisher sseEventPublisher;
 
-    private Map<String, String> store;
-    private Map<String, Long> ttlSeconds;
+    private final AtomicLong nanoTime = new AtomicLong();
     private ApprovalAttemptRecorder recorder;
 
     @BeforeEach
     void setUp() {
-        store = new ConcurrentHashMap<>();
-        ttlSeconds = new ConcurrentHashMap<>();
-
-        lenient().when(redis.opsForValue()).thenReturn(valueOps);
-        lenient().when(valueOps.increment(anyString())).thenAnswer(inv -> {
-            String key = inv.getArgument(0);
-            long next = Long.parseLong(store.getOrDefault(key, "0")) + 1L;
-            store.put(key, String.valueOf(next));
-            return next;
-        });
-        lenient().when(valueOps.get(anyString())).thenAnswer(inv -> store.get(inv.getArgument(0)));
-        lenient().doAnswer(inv -> {
-            String key = inv.getArgument(0);
-            String val = inv.getArgument(1);
-            Duration dur = inv.getArgument(2);
-            store.put(key, val);
-            ttlSeconds.put(key, dur.toSeconds());
-            return null;
-        }).when(valueOps).set(anyString(), anyString(), any(Duration.class));
-        lenient().when(redis.expire(anyString(), any(Duration.class))).thenAnswer(inv -> {
-            String key = inv.getArgument(0);
-            Duration dur = inv.getArgument(1);
-            if (store.containsKey(key)) {
-                ttlSeconds.put(key, dur.toSeconds());
-                return Boolean.TRUE;
-            }
-            return Boolean.FALSE;
-        });
-        lenient().when(redis.getExpire(anyString(), eq(TimeUnit.SECONDS))).thenAnswer(inv -> {
-            String key = inv.getArgument(0);
-            return ttlSeconds.getOrDefault(key, -2L);
-        });
-        lenient().when(redis.delete(anyString())).thenAnswer(inv -> {
-            String key = inv.getArgument(0);
-            boolean existed = store.remove(key) != null;
-            ttlSeconds.remove(key);
-            return existed;
-        });
-        lenient().when(redis.delete(anyCollection())).thenAnswer(inv -> {
-            long removed = 0L;
-            for (String key : (Collection<String>) inv.getArgument(0)) {
-                if (store.remove(key) != null) removed++;
-                ttlSeconds.remove(key);
-            }
-            return removed;
-        });
-
-        recorder = new ApprovalAttemptRecorder(approvalMapper, redis, sseEventPublisher);
+        recorder = new ApprovalAttemptRecorder(approvalMapper, null, sseEventPublisher, nanoTime::get);
     }
 
     @AfterEach
@@ -154,12 +106,9 @@ class ApprovalAttemptRecorderTest {
             assertThat(recorder.isGloballyRateLimited(userId, clientIp)).isTrue();
             assertThat(recorder.remainingCooldownSeconds(userId, clientIp)).isEqualTo(expectedCooldown);
 
-            // Fail counter was deleted so next round starts cleanly after lock expires
-            assertThat(store).doesNotContainKey("approval:fail:user:" + userId);
-
-            // Simulate lock expiry
-            store.entrySet().removeIf(e -> e.getKey().startsWith("approval:lock:"));
-            ttlSeconds.entrySet().removeIf(e -> e.getKey().startsWith("approval:lock:"));
+            recorder.clearCooldown(userId, clientIp);
+            assertThat(recorder.remainingCooldownSeconds(userId, clientIp)).isEqualTo(expectedCooldown);
+            nanoTime.addAndGet(Duration.ofSeconds(expectedCooldown).toNanos());
             assertThat(recorder.isGloballyRateLimited(userId, clientIp)).isFalse();
         }
 
@@ -189,7 +138,7 @@ class ApprovalAttemptRecorderTest {
     }
 
     @Test
-    void approvalServiceUsesDynamicCooldownMessageAndSupportsLegacyMockedBooleanRateLimit() {
+    void approvalServiceUsesDynamicCooldownMessageAndClearsExpiredTierAfterSuccess() {
         DeviceMapper deviceMapper = mock(DeviceMapper.class);
         UserMapper userMapper = mock(UserMapper.class);
         AuthService authService = mock(AuthService.class);
@@ -204,27 +153,16 @@ class ApprovalAttemptRecorderTest {
         when(deviceMapper.existsOwnedDevice(userId, approverDeviceId)).thenReturn(true);
         when(clientIpResolver.resolveCurrentIp()).thenReturn("198.51.100.10");
 
-        // 1) Mocked recorder where only isGloballyRateLimited returns true (remainingCooldownSeconds defaults to 0)
-        ApprovalAttemptRecorder legacyMockRecorder = mock(ApprovalAttemptRecorder.class);
-        when(legacyMockRecorder.isGloballyRateLimited(userId, "198.51.100.10")).thenReturn(true);
-        ApprovalService legacyService = new ApprovalService(
-                approvalMapper, userMapper, deviceMapper, authService, legacyMockRecorder,
-                verificationCodeService, clientIpResolver, sseEventPublisher, commitTxService);
-
         ApprovalDecisionRequest req = new ApprovalDecisionRequest();
         req.setDecision("APPROVE");
         req.setDecisionNonce("nonce");
         req.setVerificationCode("000000");
 
-        assertThatThrownBy(() -> legacyService.submitDecision(userId, approverDeviceId, reqId, req))
-                .isInstanceOf(BusinessException.class)
-                .satisfies(ex -> assertThat(((BusinessException) ex).getCode())
-                        .isEqualTo(ErrorCode.TOO_MANY_REQUESTS.getCode()))
-                .hasMessage("审批尝试过于频繁，请 1 分钟后重试");
-
-        // 2) Real recorder with active 5-minute lock (300s) surfaces dynamic 5-minute message
-        store.put("approval:lock:user:" + userId, "300");
-        ttlSeconds.put("approval:lock:user:" + userId, 300L);
+        assertThat(tripCooldown(recorder, userId, reqId, null)).isEqualTo(60L);
+        nanoTime.addAndGet(Duration.ofSeconds(60).toNanos());
+        assertThat(tripCooldown(recorder, userId, reqId, null)).isEqualTo(120L);
+        nanoTime.addAndGet(Duration.ofSeconds(120).toNanos());
+        assertThat(tripCooldown(recorder, userId, reqId, null)).isEqualTo(300L);
 
         ApprovalService realService = new ApprovalService(
                 approvalMapper, userMapper, deviceMapper, authService, recorder,
@@ -236,11 +174,7 @@ class ApprovalAttemptRecorderTest {
                         .isEqualTo(ErrorCode.TOO_MANY_REQUESTS.getCode()))
                 .hasMessage("审批尝试过于频繁，请 5 分钟后重试");
 
-        // 3) Successful fallback commit clears cooldown
-        store.clear();
-        ttlSeconds.clear();
-        store.put("approval:tier:user:" + userId, "3");
-        ttlSeconds.put("approval:tier:user:" + userId, 3600L);
+        nanoTime.addAndGet(Duration.ofSeconds(300).toNanos());
 
         DeviceLoginApproval snapshot = new DeviceLoginApproval();
         snapshot.setId(5L);
@@ -260,9 +194,10 @@ class ApprovalAttemptRecorderTest {
         fb.setMethod("ACCOUNT_OTP");
         fb.setCode("123456");
         assertThat(realService.verifyFallbackCode(userId, reqId, reqId, fb).status()).isEqualTo("APPROVED");
-        assertThat(store).doesNotContainKey("approval:tier:user:" + userId);
+        assertThat(tripCooldown(recorder, userId, reqId, null)).isEqualTo(60L);
+        nanoTime.addAndGet(Duration.ofSeconds(60).toNanos());
 
-        // Also check admin console & decision approval path compiles cleanly
+        // A trusted-device approval also resets the expired tier.
         Device approver = new Device();
         approver.setId(approverDeviceId);
         approver.setUserId(userId);
@@ -275,21 +210,16 @@ class ApprovalAttemptRecorderTest {
                 .thenReturn(new ApprovalDecisionResult(reqId, "APPROVED", "2026-12-09T00:00:00Z"));
         assertThat(realService.submitDecision(userId, approverDeviceId, reqId, req).status()).isEqualTo("APPROVED");
 
-        // 4) resolveByAdminConsole surfaces active cooldown and clears on APPROVE
-        store.put("approval:lock:user:" + userId, "120");
-        ttlSeconds.put("approval:lock:user:" + userId, 120L);
+        assertThat(tripCooldown(recorder, userId, reqId, null)).isEqualTo(60L);
         assertThatThrownBy(() -> realService.resolveByAdminConsole(reqId, "APPROVE", "654321"))
                 .isInstanceOf(BusinessException.class)
-                .hasMessage("审批尝试过于频繁，请 2 分钟后重试");
+                .hasMessage("审批尝试过于频繁，请 1 分钟后重试");
 
-        store.clear();
-        ttlSeconds.clear();
-        store.put("approval:tier:user:" + userId, "2");
-        ttlSeconds.put("approval:tier:user:" + userId, 3600L);
+        nanoTime.addAndGet(Duration.ofSeconds(60).toNanos());
         when(commitTxService.commitAdminConsoleResolveInTx(reqId, "APPROVED"))
                 .thenReturn(new ApprovalDecisionResult(reqId, "APPROVED", "2026-12-09T00:00:00Z"));
         assertThat(realService.resolveByAdminConsole(reqId, "APPROVE", "654321").status()).isEqualTo("APPROVED");
-        assertThat(store).doesNotContainKey("approval:tier:user:" + userId);
+        assertThat(tripCooldown(recorder, userId, reqId, null)).isEqualTo(60L);
     }
 
     @Test
@@ -319,8 +249,11 @@ class ApprovalAttemptRecorderTest {
         when(passwordEncoder.matches("secret", "hashed")).thenReturn(true);
         when(deviceMapper.findByDeviceUid("new-uid")).thenReturn(null);
 
-        store.put("approval:lock:user:" + userId, "300");
-        ttlSeconds.put("approval:lock:user:" + userId, 300L);
+        assertThat(tripCooldown(recorder, userId, "prior-attempts", null)).isEqualTo(60L);
+        nanoTime.addAndGet(Duration.ofSeconds(60).toNanos());
+        assertThat(tripCooldown(recorder, userId, "prior-attempts", null)).isEqualTo(120L);
+        nanoTime.addAndGet(Duration.ofSeconds(120).toNanos());
+        assertThat(tripCooldown(recorder, userId, "prior-attempts", null)).isEqualTo(300L);
 
         LoginRequest loginReq = new LoginRequest();
         loginReq.setAccount("owner@example.com");
@@ -333,5 +266,134 @@ class ApprovalAttemptRecorderTest {
                 .satisfies(ex -> assertThat(((BusinessException) ex).getCode())
                         .isEqualTo(ErrorCode.TOO_MANY_REQUESTS.getCode()))
                 .hasMessage("审批尝试过于频繁，请 5 分钟后重试");
+    }
+    @Test
+    void missingRedisInDeploymentFailsClosed() {
+        ReflectionTestUtils.setField(recorder, "deploymentEnabled", true);
+        stubPendingApproval(301L, "missing-redis");
+        assertRateLimited(() -> recorder.recordFallbackFailure("missing-redis", null));
+        assertRateLimited(() -> recorder.remainingCooldownSeconds(301L, null));
+        assertRateLimited(() -> recorder.clearCooldown(301L, null));
+    }
+
+    @Test
+    void redisErrorsAndNullResultsFailClosed() {
+        var redisRecorder = new ApprovalAttemptRecorder(approvalMapper, redis, null);
+        stubPendingApproval(302L, "broken-redis");
+
+        assertRateLimited(() -> redisRecorder.remainingCooldownSeconds(302L, null));
+        assertRateLimited(() -> redisRecorder.recordFallbackFailure("broken-redis", null));
+        assertRateLimited(() -> redisRecorder.clearCooldown(302L, null));
+
+        when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(), any(Object[].class)))
+                .thenThrow(new RedisConnectionFailureException("unavailable"));
+        assertRateLimited(() -> redisRecorder.remainingCooldownSeconds(302L, null));
+        assertRateLimited(() -> redisRecorder.recordFallbackFailure("broken-redis", null));
+        assertRateLimited(() -> redisRecorder.clearCooldown(302L, null));
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "F37_ENABLED", matches = "true")
+    void redisLuaSerializesConcurrentFailuresAndPreservesActiveLocks() throws Exception {
+        String host = System.getenv().getOrDefault("F37_REDIS_HOST", "127.0.0.1");
+        int port = Integer.parseInt(System.getenv().getOrDefault("F37_REDIS_PORT", "6379"));
+        var config = new RedisStandaloneConfiguration(host, port);
+        config.setPassword(System.getenv().getOrDefault("F37_REDIS_PASSWORD", ""));
+        var factory = new LettuceConnectionFactory(config);
+        factory.afterPropertiesSet();
+        var template = new StringRedisTemplate(factory);
+        var redisRecorder = new ApprovalAttemptRecorder(approvalMapper, template, null);
+        long userId = 992816L;
+        String ip = "198.51.100.217";
+        String ipHash = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(ip.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        var lockKeys = List.of("approval:lock:user:" + userId, "approval:lock:ip:" + ipHash);
+        var tierKeys = List.of("approval:tier:user:" + userId, "approval:tier:ip:" + ipHash);
+        var failKeys = List.of("approval:fail:user:" + userId, "approval:fail:ip:" + ipHash);
+        var keys = new ArrayList<String>();
+        keys.addAll(lockKeys);
+        keys.addAll(tierKeys);
+        keys.addAll(failKeys);
+        try {
+            template.delete(keys);
+            stubPendingApproval(userId, "concurrent-redis");
+            int burstSize = 24;
+            var barrier = new CyclicBarrier(burstSize);
+            try (var pool = Executors.newFixedThreadPool(burstSize)) {
+                var attempts = new ArrayList<java.util.concurrent.Future<Long>>();
+                for (int i = 0; i < burstSize; i++) {
+                    attempts.add(pool.submit(() -> {
+                        barrier.await(10, TimeUnit.SECONDS);
+                        return redisRecorder.recordFallbackFailure("concurrent-redis", ip).cooldownSeconds();
+                    }));
+                }
+                for (var attempt : attempts) {
+                    assertThat(attempt.get(10, TimeUnit.SECONDS)).isBetween(0L, 60L);
+                }
+            }
+            assertThat(template.opsForValue().multiGet(tierKeys)).containsExactly("1", "1");
+            assertThat(template.countExistingKeys(failKeys)).isZero();
+            redisRecorder.clearCooldown(userId, ip);
+            assertThat(redisRecorder.remainingCooldownSeconds(userId, null)).isBetween(1L, 60L);
+            assertThat(redisRecorder.remainingCooldownSeconds(userId + 1, ip)).isBetween(1L, 60L);
+            assertThat(template.opsForValue().multiGet(tierKeys)).containsExactly("1", "1");
+
+            template.delete(lockKeys);
+            for (int i = 1; i < ApprovalAttemptRecorder.GLOBAL_FAILURE_LIMIT; i++) {
+                assertThat(redisRecorder.recordFallbackFailure("concurrent-redis", ip).cooldownSeconds()).isZero();
+            }
+            assertThat(redisRecorder.recordFallbackFailure("concurrent-redis", ip).cooldownSeconds()).isEqualTo(120L);
+            assertThat(template.opsForValue().multiGet(tierKeys)).containsExactly("2", "2");
+        } finally {
+            try {
+                template.delete(keys);
+            } finally {
+                factory.destroy();
+            }
+        }
+    }
+
+    @Test
+    void approvalCreationUsesLocalBudgetAndFailsClosedWhenRedisIsUnavailable() {
+        var authService = new AuthService(mock(UserMapper.class), mock(DeviceMapper.class), mock(MergeMapper.class),
+                mock(VerificationCodeService.class), mock(PasswordEncoder.class), mock(JwtUtil.class),
+                mock(DeploymentAuthLimiter.class));
+        Runnable create = () -> ReflectionTestUtils.invokeMethod(authService, "enforceApprovalCreationRateLimit", 303L);
+        for (int i = 0; i < 5; i++) {
+            create.run();
+        }
+        assertRateLimited(create);
+
+        ReflectionTestUtils.setField(authService, "deploymentEnabled", true);
+        assertRateLimited(create);
+        ReflectionTestUtils.setField(authService, "redis", redis);
+        assertRateLimited(create);
+        when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(), eq("600")))
+                .thenThrow(new RedisConnectionFailureException("unavailable"));
+        assertRateLimited(create);
+    }
+
+    private long tripCooldown(ApprovalAttemptRecorder limiter, long userId, String requestId, String ip) {
+        stubPendingApproval(userId, requestId);
+        for (int i = 1; i < ApprovalAttemptRecorder.GLOBAL_FAILURE_LIMIT; i++) {
+            assertThat(limiter.recordFallbackFailure(requestId, ip).cooldownSeconds()).isZero();
+        }
+        return limiter.recordFallbackFailure(requestId, ip).cooldownSeconds();
+    }
+
+    private void stubPendingApproval(long userId, String requestId) {
+        var row = new DeviceLoginApproval();
+        row.setId(userId);
+        row.setUserId(userId);
+        row.setRequestId(requestId);
+        row.setStatus("PENDING");
+        when(approvalMapper.findByRequestIdForUpdate(requestId)).thenReturn(row);
+        when(approvalMapper.incrementFallbackAttemptsCas(userId)).thenReturn(1);
+    }
+
+    private static void assertRateLimited(Runnable action) {
+        assertThatThrownBy(action::run)
+                .isInstanceOfSatisfying(BusinessException.class, error ->
+                        assertThat(error.getCode()).isEqualTo(ErrorCode.TOO_MANY_REQUESTS.getCode()));
     }
 }

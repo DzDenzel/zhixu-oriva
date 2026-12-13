@@ -325,6 +325,13 @@ public class ApprovalService {
         if (approvalMapper.claimApprovedCas(row.getId(), bound.device().getId()) != 1) {
             throw new BusinessException(ErrorCode.APPROVAL_REJECTED_OR_EXPIRED);
         }
+        if ("ADMIN_CONSOLE".equals(row.getApprovalMethod())) {
+            deviceMapper.clearPrimary(userId);
+            if (deviceMapper.setPrimary(bound.device().getId(), userId) != 1) {
+                throw new BusinessException(ErrorCode.UNAUTHORIZED, "设备归属状态已变更，请重试");
+            }
+            bound.device().setIsPrimary(true);
+        }
         if (sseEventPublisher != null) {
             final Long deviceId = bound.device().getId();
             runAfterCommit(() -> sseEventPublisher.publishSyncNudge(userId, deviceId, List.of("devices")));
@@ -339,7 +346,7 @@ public class ApprovalService {
 
     private void enforceGlobalApprovalRateLimit(Long userId, String clientIp) {
         long waitSec = attemptRecorder.remainingCooldownSeconds(userId, clientIp);
-        if (waitSec > 0L || attemptRecorder.isGloballyRateLimited(userId, clientIp)) {
+        if (waitSec > 0L) {
             throwApprovalRateLimited(waitSec);
         }
     }

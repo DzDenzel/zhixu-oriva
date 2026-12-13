@@ -167,23 +167,22 @@ class DeviceServiceTest {
     }
 
     @Test
-    void primaryActorCanUnbindOtherOrSelfAndTransferPrimary() {
+    void primaryActorCanUnbindOtherDevicesAndTransferPrimary() {
         com.oriva.common.SseEventPublisher publisher = mock(com.oriva.common.SseEventPublisher.class);
         DeviceService serviceWithSse = new DeviceService(deviceMapper, userMapper, null, null, publisher);
         Device primary = primaryDevice(1L, 10L);
         Device secondary = device(2L, 10L, LocalDateTime.now());
         when(deviceMapper.findByUserIdForUpdate(10L)).thenReturn(List.of(primary, secondary));
         when(deviceMapper.deleteOwned(2L, 10L)).thenReturn(1);
-        when(deviceMapper.deleteOwned(1L, 10L)).thenReturn(1);
         when(deviceMapper.setPrimary(2L, 10L)).thenReturn(1);
 
         serviceWithSse.unbind(10L, 1L, 2L);
         verify(deviceMapper).deleteOwned(2L, 10L);
         verify(publisher).publishDeviceRevoked(10L, 2L, "UNBOUND_BY_USER");
 
-        serviceWithSse.unbind(10L, 1L, 1L);
-        verify(deviceMapper).deleteOwned(1L, 10L);
-        verify(publisher).publishDeviceRevoked(10L, 1L, "UNBOUND_BY_USER");
+        assertForbidden(() -> serviceWithSse.unbind(10L, 1L, 1L));
+        verify(deviceMapper, never()).deleteOwned(1L, 10L);
+        verify(publisher, never()).publishDeviceRevoked(10L, 1L, "UNBOUND_BY_USER");
 
         serviceWithSse.setPrimary(10L, 1L, 2L);
         InOrder order = inOrder(userMapper, deviceMapper);
@@ -194,19 +193,34 @@ class DeviceServiceTest {
     }
 
     @Test
-    void zeroPrimaryLegacyAccountAllowsOwnedActorToRecover() {
+    void solePrimaryDeviceCanUnbindItself() {
+        when(deviceMapper.findByUserIdForUpdate(10L)).thenReturn(List.of(primaryDevice(1L, 10L)));
+        when(deviceMapper.deleteOwned(1L, 10L)).thenReturn(1);
+
+        deviceService.unbind(10L, 1L, 1L);
+        verify(deviceMapper).deleteOwned(1L, 10L);
+    }
+
+    @Test
+    void multipleDevicesWithoutPrimaryRequireAdminRecovery() {
         Device d1 = device(1L, 10L, LocalDateTime.now());
         Device d2 = device(2L, 10L, LocalDateTime.now());
         when(deviceMapper.findByUserIdForUpdate(10L)).thenReturn(List.of(d1, d2));
-        when(deviceMapper.setPrimary(2L, 10L)).thenReturn(1);
-        when(deviceMapper.deleteOwned(1L, 10L)).thenReturn(1);
 
-        deviceService.setPrimary(10L, 2L, 2L);
-        verify(deviceMapper).clearPrimary(10L);
-        verify(deviceMapper).setPrimary(2L, 10L);
+        assertForbidden(() -> deviceService.unbind(10L, 2L, 1L));
+        assertForbidden(() -> deviceService.unbind(10L, 2L, 2L));
+        assertForbidden(() -> deviceService.setPrimary(10L, 2L, 2L));
+        verify(deviceMapper, never()).deleteOwned(any(), any());
+        verify(deviceMapper, never()).setPrimary(any(), any());
+    }
 
-        deviceService.unbind(10L, 2L, 1L);
-        verify(deviceMapper).deleteOwned(1L, 10L);
+    @Test
+    void soleLegacyDeviceCanSetItselfAsPrimary() {
+        when(deviceMapper.findByUserIdForUpdate(10L)).thenReturn(List.of(device(1L, 10L, LocalDateTime.now())));
+        when(deviceMapper.setPrimary(1L, 10L)).thenReturn(1);
+
+        deviceService.setPrimary(10L, 1L, 1L);
+        verify(deviceMapper).setPrimary(1L, 10L);
     }
 
     @Test

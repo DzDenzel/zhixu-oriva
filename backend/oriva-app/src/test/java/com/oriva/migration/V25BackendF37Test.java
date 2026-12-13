@@ -61,6 +61,7 @@ class V25BackendF37Test {
                     "--spring.datasource.username=" + System.getenv("F37_DB_USER"),
                     "--spring.datasource.password=" + System.getenv("F37_DB_PASSWORD"));
             sql("INSERT INTO users(id) VALUES (301)");
+            sql("INSERT INTO devices(id, user_id, platform, device_uid) VALUES (1, 301, 'web', 'v25-301')");
             json = app.getBean(ObjectMapper.class);
             baseUrl = "http://127.0.0.1:"
                     + ((ServletWebServerApplicationContext) app).getWebServer().getPort()

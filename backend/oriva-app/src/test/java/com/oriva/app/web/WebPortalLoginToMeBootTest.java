@@ -7,6 +7,7 @@ import com.oriva.account.entity.User;
 import com.oriva.account.mapper.DeviceMapper;
 import com.oriva.account.mapper.UserMapper;
 import com.oriva.account.service.DeploymentAuthLimiter;
+import com.oriva.common.ErrorCode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -41,7 +42,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * 真实 Spring Boot 端到端登录 -> /api/v1/me 链路测试：
- * 覆盖 platform="web" 登录签发 JWT、真实 owner_user_id 判定 OWNER vs STANDARD 与设备解绑清空。
+ * 覆盖 platform="web" 登录签发 JWT、真实 owner_user_id 判定 OWNER vs STANDARD 与设备解绑后的会话拒绝。
  */
 @SpringBootTest(
         classes = {OrivaApplication.class, WebPortalLoginToMeBootTest.MockDataSourceConfig.class},
@@ -134,6 +135,10 @@ class WebPortalLoginToMeBootTest {
             return deviceStore.values().stream().filter(d -> uid.equals(d.getDeviceUid())).findFirst().orElse(null);
         });
         when(deviceMapper.findById(any())).thenAnswer(inv -> deviceStore.get(inv.<Long>getArgument(0)));
+        when(deviceMapper.existsOwnedDevice(any(), any())).thenAnswer(inv -> {
+            Device device = deviceStore.get(inv.<Long>getArgument(1));
+            return device != null && device.getUserId().equals(inv.<Long>getArgument(0));
+        });
         when(deviceMapper.findByUserId(any())).thenAnswer(inv -> {
             Long uid = inv.getArgument(0);
             return deviceStore.values().stream().filter(d -> uid.equals(d.getUserId())).toList();
@@ -147,7 +152,7 @@ class WebPortalLoginToMeBootTest {
     }
 
     @Test
-    void webPlatformLoginIssuesJwtAndMeReturnsVerifiedOwnerStandardAndUnboundDeviceStates() throws Exception {
+    void webPlatformLoginIssuesJwtAndMeReturnsProfilesOnlyForOwnedDevices() throws Exception {
         // 1. Owner logs in with platform="web"
         String loginBody = json.writeValueAsString(Map.of(
                 "account", "owner@oriva.local",
@@ -180,14 +185,12 @@ class WebPortalLoginToMeBootTest {
                 .andExpect(jsonPath("$.data.devicePlatform").value("web"))
                 .andExpect(jsonPath("$.data.instanceLabel").value("书房服务器"));
 
-        // 3. Unbind device -> GET /api/v1/me clears deviceId/deviceName/devicePlatform completely
+        // 3. The same token is rejected once the device is removed.
         deviceStore.remove(ownerDeviceId);
         mvc.perform(get("/api/v1/me").header("Authorization", "Bearer " + ownerToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(0))
-                .andExpect(jsonPath("$.data.deviceId").doesNotExist())
-                .andExpect(jsonPath("$.data.deviceName").doesNotExist())
-                .andExpect(jsonPath("$.data.devicePlatform").doesNotExist());
+                .andExpect(jsonPath("$.code").value(ErrorCode.UNAUTHORIZED.getCode()))
+                .andExpect(jsonPath("$.data").isEmpty());
 
         // 4. Non-owner account logs in with platform="web" -> GET /api/v1/me returns STANDARD (never OWNER)
         String memberLoginBody = json.writeValueAsString(Map.of(

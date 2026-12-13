@@ -13,6 +13,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.oriva.app.api.dto.DeviceDto
 import com.oriva.design.InkHue
+import com.oriva.design.InkText
+import com.oriva.design.InkTone
 import com.oriva.design.SettingsDivider
 import com.oriva.design.SettingsGroup
 import com.oriva.design.SettingsItem
@@ -113,6 +115,7 @@ internal fun DeviceRow(
     device: DeviceDto,
     isCurrent: Boolean = false,
     showManagementActions: Boolean = true,
+    hasOtherDevices: Boolean,
     onPrimary: () -> Unit,
     onUnbind: () -> Unit,
 ) {
@@ -132,8 +135,12 @@ internal fun DeviceRow(
             SettingsDivider(inset = 14.dp)
             Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp), horizontalArrangement = Arrangement.End) {
                 if (!primary) TextButton(onClick = onPrimary, modifier = Modifier.heightIn(min = 48.dp)) { Text("设为主设备") }
-                TextButton(onClick = onUnbind, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("解绑", color = MaterialTheme.colorScheme.error)
+                if (primary && hasOtherDevices) {
+                    Text("转移主设备后可解绑", style = InkText.caption, color = InkTone.soft, modifier = Modifier.padding(12.dp))
+                } else {
+                    TextButton(onClick = onUnbind, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text("解绑", color = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
         }

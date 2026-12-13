@@ -13,7 +13,7 @@ import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.HandlerInterceptor;
 
 /**
- * 认证拦截器：校验 Bearer token、强制 {@code pending_approval} 与 {@code @RequireActiveDevice} 二次兜底、
+ * 认证拦截器：校验 Bearer token、限制 {@code pending_approval} 路由并验证正式会话的设备归属，
  * 写入 {@link UserContext}，并在存在 {@code full} 设备声明时回调活跃记录器。
  */
 @Slf4j
@@ -74,16 +74,9 @@ public class AuthInterceptor implements HandlerInterceptor {
             if (scope != null && !JwtUtil.SCOPE_FULL.equals(scope)) {
                 throw new BusinessException(ErrorCode.UNAUTHORIZED);
             }
-            if (did == null && handler instanceof HandlerMethod && deviceOwnershipVerifier != null) {
+            if (handler instanceof HandlerMethod && deviceOwnershipVerifier != null
+                    && (did == null || !deviceOwnershipVerifier.existsOwnedDevice(uid, did))) {
                 throw new BusinessException(ErrorCode.UNAUTHORIZED);
-            }
-            if (handler instanceof HandlerMethod hm
-                    && (hm.hasMethodAnnotation(RequireActiveDevice.class)
-                    || hm.getBeanType().isAnnotationPresent(RequireActiveDevice.class))
-                    && deviceOwnershipVerifier != null) {
-                if (did == null || !deviceOwnershipVerifier.existsOwnedDevice(uid, did)) {
-                    throw new BusinessException(ErrorCode.UNAUTHORIZED);
-                }
             }
             UserContext.set(uid, did, JwtUtil.SCOPE_FULL, null, claims.getId());
         } catch (BusinessException e) {

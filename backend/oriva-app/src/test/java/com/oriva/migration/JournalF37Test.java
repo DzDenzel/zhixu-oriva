@@ -68,6 +68,7 @@ class JournalF37Test {
             mergeMapper = app.getBean(MergeMapper.class);
             try (var c = connection(schema); var s = c.createStatement()) {
                 s.execute("INSERT INTO users(id) VALUES (501),(502),(503)");
+                s.execute("INSERT INTO devices(id, user_id, platform, device_uid) VALUES (1, 502, 'web', 'journal-502')");
             }
         } catch (Exception | Error failure) {
             cleanup();

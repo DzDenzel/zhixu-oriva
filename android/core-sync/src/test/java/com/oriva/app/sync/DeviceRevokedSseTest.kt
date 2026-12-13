@@ -11,8 +11,10 @@ import com.oriva.app.api.ConnectionStore
 import com.oriva.app.api.SseEventClient
 import com.oriva.app.api.TokenStore
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
@@ -112,6 +114,7 @@ class DeviceRevokedSseTest {
         val sseJson = Json { ignoreUnknownKeys = true }
         val deviceRevokedState = MutableStateFlow(false)
         var refreshed = false
+        val epoch = TokenStore.currentFenceEpoch()
 
         val selfRevokedFrame = SseEventClient.SseFrame(
             id = null,
@@ -124,8 +127,7 @@ class DeviceRevokedSseTest {
             json = sseJson,
             myDeviceId = TokenStore.deviceId,
             onSelfRevoked = {
-                runBlocking { TokenStore.signOut(store) }
-                deviceRevokedState.value = true
+                deviceRevokedState.value = runBlocking { TokenStore.signOutIfMatches(store, "tok-10", 10L, epoch) }
             },
             onOtherDeviceRevoked = {
                 refreshed = true
@@ -137,5 +139,35 @@ class DeviceRevokedSseTest {
         assertTrue(deviceRevokedState.value)
         assertFalse(TokenStore.hasSession)
         assertTrue(TokenStore.state.value.signedOut)
+    }
+
+    @Test
+    fun delayedRevocationLeavesReplacementSessionSignedIn() = withTempStore { store ->
+        val config = ConnectionConfig(
+            instanceLabel = "Server",
+            apiBaseUrl = "https://oriva.example.com/api/v1/",
+            pluginsCatalogUrl = "https://oriva.example.com/api/v1/plugins/catalog/",
+            lanAllowed = false,
+        )
+        TokenStore.restore(store)
+        TokenStore.changeConnection(store, config)
+        TokenStore.save(store, AuthSession("old-token", userId = 1L, deviceId = 10L, signedIn = true))
+        val oldEpoch = TokenStore.currentFenceEpoch()
+        val deliverRevocation = CompletableDeferred<Unit>()
+        val result = CoroutineScope(kotlin.coroutines.coroutineContext).async {
+            deliverRevocation.await()
+            TokenStore.signOutIfMatches(store, "old-token", 10L, oldEpoch)
+        }
+
+        TokenStore.save(store, AuthSession("new-token", userId = 1L, deviceId = 20L, signedIn = true))
+        deliverRevocation.complete(Unit)
+
+        assertFalse(result.await())
+        assertFalse(TokenStore.signOutIfMatches(store, "new-token", 10L, oldEpoch))
+        assertFalse(TokenStore.signOutIfMatches(store, "new-token", 20L, oldEpoch - 1))
+        TokenStore.restore(store)
+        assertEquals("new-token", TokenStore.token)
+        assertEquals(20L, TokenStore.deviceId)
+        assertFalse(TokenStore.state.value.signedOut)
     }
 }

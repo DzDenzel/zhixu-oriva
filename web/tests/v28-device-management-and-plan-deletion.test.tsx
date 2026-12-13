@@ -44,11 +44,25 @@ describe('primary-only Web device management', () => {
     );
   });
 
-  it.each([true, false])('shows management actions when the browser is primary or unset (primary=%s)', async (browserIsPrimary) => {
-    const container = await showDevices([{ ...browser, isPrimary: browserIsPrimary }, phone]);
-    expect(buttons(container, '设为主设备')).toHaveLength(browserIsPrimary ? 1 : 2);
-    expect(buttons(container, '解绑')).toHaveLength(2);
+  it('allows transfer and secondary unbind when the browser is primary', async () => {
+    const container = await showDevices([{ ...browser, isPrimary: true }, phone]);
+    expect(buttons(container, '设为主设备')).toHaveLength(1);
+    expect(buttons(container, '解绑')).toHaveLength(1);
+    expect(container.textContent).toContain('转移主设备后可解绑');
     expect(container.querySelector('.notice.notice-brass[role="note"]')).toBeNull();
+  });
+
+  it('requires admin recovery when several devices have no primary', async () => {
+    const container = await showDevices([browser, phone]);
+    expect(buttons(container, '设为主设备')).toHaveLength(0);
+    expect(buttons(container, '解绑')).toHaveLength(0);
+    expect(container.textContent).toContain('账号主设备状态异常，请先通过管理员恢复主设备权限');
+  });
+
+  it('allows the only primary device to unbind itself', async () => {
+    const container = await showDevices([{ ...browser, isPrimary: true }]);
+    expect(buttons(container, '解绑')).toHaveLength(1);
+    expect(container.textContent).not.toContain('转移主设备后可解绑');
   });
 });
 

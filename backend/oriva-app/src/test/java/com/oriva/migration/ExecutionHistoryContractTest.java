@@ -47,10 +47,11 @@ class ExecutionHistoryContractTest {
                     "--spring.datasource.password=" + System.getenv("F37_DB_PASSWORD"));
             sql("ALTER TABLE execution_records MODIFY client_id VARCHAR(64) NULL");
             sql("ALTER TABLE unlock_records MODIFY client_id VARCHAR(64) NULL");
-            for (long user = 201; user <= 218; user++) sql("INSERT INTO users(id) VALUES (" + user + ")");
-            sql("INSERT INTO devices(id, user_id, device_name, device_name_auto, platform, device_uid, is_primary) "
-                    + "VALUES (1, 214, 'Merge Device', 1, 'web', 'exec-dev-214', 1), "
-                    + "(2150, 215, 'Guard Device', 1, 'web', 'exec-dev-215', 1)");
+            for (long user = 201; user <= 218; user++) {
+                sql("INSERT INTO users(id) VALUES (" + user + ")");
+                sql("INSERT INTO devices(id, user_id, platform, device_uid, is_primary) VALUES ("
+                        + deviceId(user) + ", " + user + ", 'web', 'exec-dev-" + user + "', 1)");
+            }
             json = app.getBean(ObjectMapper.class);
             baseUrl = "http://127.0.0.1:" + ((ServletWebServerApplicationContext) app).getWebServer().getPort() + "/api/v1";
         } catch (Exception | Error failure) { cleanup(); throw failure; }
@@ -69,7 +70,7 @@ class ExecutionHistoryContractTest {
 
     private JsonNode request(long user, String method, String path, String body) throws Exception {
         var builder = HttpRequest.newBuilder(URI.create(baseUrl + path))
-                .header("Authorization", "Bearer " + app.getBean(JwtUtil.class).generate(user, 1L))
+                .header("Authorization", "Bearer " + app.getBean(JwtUtil.class).generate(user, deviceId(user)))
                 .header("Content-Type", "application/json");
         builder.method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body));
         var response = HttpClient.newHttpClient().send(builder.build(), HttpResponse.BodyHandlers.ofString());
@@ -77,6 +78,10 @@ class ExecutionHistoryContractTest {
         JsonNode result = json.readTree(response.body());
         assertThat(result.path("code").asInt()).as(response.body()).isZero();
         return result.path("data");
+    }
+
+    private static long deviceId(long user) {
+        return user == 214L ? 1L : user;
     }
 
     private String plan(String extra) {
@@ -117,9 +122,9 @@ class ExecutionHistoryContractTest {
         for (String body : new String[]{"{\"guestUserId\":216}",
                 "{\"guestUserId\":213}",
                 "{\"guestUserId\":213,\"guestToken\":" + json.writeValueAsString(app.getBean(JwtUtil.class).generate(213L,2L)) + "}",
-                "{\"guestUserId\":216,\"guestToken\":" + json.writeValueAsString(app.getBean(JwtUtil.class).generate(216L,1L)) + "}"}) {
+                "{\"guestUserId\":216,\"guestToken\":" + json.writeValueAsString(app.getBean(JwtUtil.class).generate(216L,deviceId(215))) + "}"}) {
             var request = HttpRequest.newBuilder(URI.create(baseUrl + "/auth/merge"))
-                    .header("Authorization", "Bearer " + app.getBean(JwtUtil.class).generate(215L, 2150L))
+                    .header("Authorization", "Bearer " + app.getBean(JwtUtil.class).generate(215L, deviceId(215)))
                     .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build();
             var response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
             assertThat(json.readTree(response.body()).path("code").asInt()).as("merge source rejected").isEqualTo(1001);
@@ -135,7 +140,7 @@ class ExecutionHistoryContractTest {
                 "[{\"date\":\"2026-10-16\",\"status\":2}]", "[{\"date\":\"2026-10-16\",\"status\":\"1\"}]", tooMany}) {
             String body = plan(",\"statusLog\":" + json.writeValueAsString(log));
             var builder = HttpRequest.newBuilder(URI.create(baseUrl + "/plans"))
-                    .header("Authorization", "Bearer " + app.getBean(JwtUtil.class).generate(208L, 1L))
+                    .header("Authorization", "Bearer " + app.getBean(JwtUtil.class).generate(208L, deviceId(208)))
                     .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body));
             var response = HttpClient.newHttpClient().send(builder.build(), HttpResponse.BodyHandlers.ofString());
             assertThat(json.readTree(response.body()).path("code").asInt()).as(log)

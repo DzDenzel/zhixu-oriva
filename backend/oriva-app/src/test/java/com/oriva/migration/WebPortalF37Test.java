@@ -143,18 +143,7 @@ class WebPortalF37Test {
         assertThat(meNode.path("data").path("accountMasked").asText()).isEqualTo("ow***r@f37.example");
         assertThat(meNode.path("data").path("instanceLabel").asText()).isEqualTo("F37实库实例");
 
-        // 3. Delete device in MySQL -> GET /api/v1/me clears deviceId/deviceName/devicePlatform
-        app.getBean(DeviceMapper.class).deleteOwned(deviceId, 701L);
-        HttpResponse<String> afterUnbind = http.send(
-                HttpRequest.newBuilder(URI.create(base + "/api/v1/me"))
-                        .header("Authorization", "Bearer " + token)
-                        .GET().build(),
-                HttpResponse.BodyHandlers.ofString());
-        assertThat(afterUnbind.statusCode()).isEqualTo(200);
-        var unbindNode = json.readTree(afterUnbind.body());
-        assertThat(unbindNode.path("data").path("deviceId").isNull()).isTrue();
-
-        // 4. Unknown /api/** across Accept: text/html and Accept: application/json
+        // 3. Unknown /api/** across Accept: text/html and Accept: application/json
         for (String accept : List.of("text/html", "application/json", "*/*")) {
             HttpResponse<String> anon = http.send(
                     HttpRequest.newBuilder(URI.create(base + "/api/v1/not-exists"))
@@ -171,14 +160,25 @@ class WebPortalF37Test {
             assertThat(authed.statusCode()).isEqualTo(404);
             assertThat(json.readTree(authed.body()).path("code").asInt()).isEqualTo(1003);
         }
+
+        // 4. Deleting the real device row revokes access to the profile.
+        app.getBean(DeviceMapper.class).deleteOwned(deviceId, 701L);
+        HttpResponse<String> afterUnbind = http.send(
+                HttpRequest.newBuilder(URI.create(base + "/api/v1/me"))
+                        .header("Authorization", "Bearer " + token)
+                        .GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(afterUnbind.statusCode()).isEqualTo(200);
+        var unbindNode = json.readTree(afterUnbind.body());
+        assertThat(unbindNode.path("code").asInt()).isEqualTo(1001);
+        assertThat(unbindNode.path("data").isNull()).isTrue();
     }
 
     @Test
     void pluginsSyncAcrossDevicesWithTenantIsolationIdempotencyAndAtomicQuota() throws Exception {
-        var jwt = app.getBean(JwtUtil.class);
-        String owner = jwt.generate(701L, 1701L);
-        String secondDevice = jwt.generate(701L, 999L);
-        String member = jwt.generate(702L, 1702L);
+        String owner = createUserToken(721L);
+        String secondDevice = createDeviceToken(721L, 72102L);
+        String member = createUserToken(722L);
         HttpClient http = HttpClient.newHttpClient();
         var create = json.createObjectNode();
         create.putArray("userPlugins").addObject()
@@ -186,7 +186,7 @@ class WebPortalF37Test {
                 .put("enabled", true).putNull("configJson");
         create.putArray("pluginRecords").addObject()
                 .put("pluginId", "notes").put("recordKey", "Today").put("payloadJson", "{\"done\":false}")
-                .put("clientId", "device-a:create").put("userId", 702);
+                .put("clientId", "device-a:create").put("userId", 722);
         for (int attempt = 0; attempt < 2; attempt++) {
             var results = sendSync(http, owner, create).path("results");
             assertThat(results.get(0).path("key").asText()).isEqualTo("userPlugin:notes");
@@ -241,7 +241,7 @@ class WebPortalF37Test {
         }
 
         try (var connection = connection(schema); var statement = connection.prepareStatement(
-                "INSERT INTO plugin_records(user_id,plugin_id,record_key,payload_json) VALUES (701,'notes',?,'null')")) {
+                "INSERT INTO plugin_records(user_id,plugin_id,record_key,payload_json) VALUES (721,'notes',?,'null')")) {
             for (int i = 0; i < 197; i++) {
                 statement.setString(1, "fill-" + i);
                 statement.addBatch();
@@ -298,7 +298,7 @@ class WebPortalF37Test {
     void onlyExistingRowsBecomeCompactReplayableTombstones() throws Exception {
         long userId = 712L;
         String token = createUserToken(userId);
-        String offlineDevice = app.getBean(JwtUtil.class).generate(userId, 999L);
+        String offlineDevice = createDeviceToken(userId, 71202L);
         HttpClient http = HttpClient.newHttpClient();
         String large = "\"" + "a".repeat(16_382) + "\"";
         var nonexistent = recordMutation("notes", "never-created", large, null, true, "ghost-delete");
@@ -398,7 +398,13 @@ class WebPortalF37Test {
 
     private String createUserToken(long userId) throws Exception {
         sql("INSERT INTO users(id,email) VALUES (" + userId + ",'quota-" + userId + "@f37.example')");
-        return app.getBean(JwtUtil.class).generate(userId, userId * 100L + 1L);
+        return createDeviceToken(userId, userId * 100L + 1L);
+    }
+
+    private String createDeviceToken(long userId, long deviceId) throws Exception {
+        sql("INSERT INTO devices(id,user_id,platform,device_uid) VALUES ("
+                + deviceId + "," + userId + ",'web','web-fixture-" + deviceId + "')");
+        return app.getBean(JwtUtil.class).generate(userId, deviceId);
     }
 
     private void sql(String sql) throws Exception {

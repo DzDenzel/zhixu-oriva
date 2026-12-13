@@ -24,12 +24,13 @@ import java.util.List;
 
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * DeviceController MockMvc 集成单测：验证主设备权限门禁（1006 FORBIDDEN）与 @RequireActiveDevice 拦截（1001）。
+ * DeviceController MockMvc 集成单测：验证主设备权限门禁（1006 FORBIDDEN）与设备归属拦截（1001）。
  */
 @ExtendWith(MockitoExtension.class)
 class DeviceControllerTest {
@@ -40,6 +41,8 @@ class DeviceControllerTest {
     private DeviceMapper deviceMapper;
     @Mock
     private UserMapper userMapper;
+    @Mock
+    private DeviceOwnershipVerifier ownershipVerifier;
 
     private JwtUtil jwtUtil;
     private MockMvc mvc;
@@ -48,8 +51,6 @@ class DeviceControllerTest {
     void setUp() {
         jwtUtil = new JwtUtil(TEST_SECRET, 60L);
         DeviceService deviceService = new DeviceService(deviceMapper, userMapper);
-        DeviceOwnershipVerifier ownershipVerifier = (userId, deviceId) ->
-                Long.valueOf(10L).equals(userId) && (Long.valueOf(1L).equals(deviceId) || Long.valueOf(2L).equals(deviceId));
         mvc = MockMvcBuilders.standaloneSetup(new DeviceController(deviceService))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .addInterceptors(new AuthInterceptor(jwtUtil, null, ownershipVerifier))
@@ -65,6 +66,7 @@ class DeviceControllerTest {
     void nonPrimaryDeviceGets1006OnSetPrimaryAndUnbind() throws Exception {
         Device primary = device(1L, 10L, true);
         Device secondary = device(2L, 10L, false);
+        when(ownershipVerifier.existsOwnedDevice(10L, 2L)).thenReturn(true);
         when(deviceMapper.findByUserIdForUpdate(10L)).thenReturn(List.of(primary, secondary));
 
         String secondaryToken = jwtUtil.generate(10L, 2L);
@@ -86,6 +88,7 @@ class DeviceControllerTest {
     void primaryDeviceSucceedsAndInactiveDeviceGets1001() throws Exception {
         Device primary = device(1L, 10L, true);
         Device secondary = device(2L, 10L, false);
+        when(ownershipVerifier.existsOwnedDevice(10L, 1L)).thenReturn(true);
         when(deviceMapper.findByUserIdForUpdate(10L)).thenReturn(List.of(primary, secondary));
         when(deviceMapper.setPrimary(2L, 10L)).thenReturn(1);
         when(deviceMapper.deleteOwned(2L, 10L)).thenReturn(1);
@@ -101,6 +104,19 @@ class DeviceControllerTest {
 
         String revokedToken = jwtUtil.generate(10L, 99L);
         mvc.perform(delete("/api/v1/devices/2").header("Authorization", "Bearer " + revokedToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.UNAUTHORIZED.getCode()));
+    }
+
+    @Test
+    void deviceListRejectsSameTokenAfterOwnershipIsRemoved() throws Exception {
+        when(ownershipVerifier.existsOwnedDevice(10L, 1L)).thenReturn(true, false);
+        String token = jwtUtil.generate(10L, 1L);
+
+        mvc.perform(get("/api/v1/devices").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0));
+        mvc.perform(get("/api/v1/devices").header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(ErrorCode.UNAUTHORIZED.getCode()));
     }

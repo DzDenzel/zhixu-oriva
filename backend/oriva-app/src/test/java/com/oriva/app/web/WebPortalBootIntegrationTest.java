@@ -2,6 +2,7 @@ package com.oriva.app.web;
 
 import com.oriva.OrivaApplication;
 import com.oriva.account.service.AuthService;
+import com.oriva.account.service.DeviceOwnershipVerifierImpl;
 import com.oriva.app.setup.DeploymentMetadataService;
 import com.oriva.common.DeploymentMetadataProvider;
 import com.oriva.common.ErrorCode;
@@ -108,6 +109,9 @@ class WebPortalBootIntegrationTest {
 
     @MockitoBean
     private StringRedisTemplate stringRedisTemplate;
+
+    @MockitoBean
+    private DeviceOwnershipVerifierImpl deviceOwnershipVerifier;
 
     @Autowired
     private ApplicationContext context;
@@ -270,6 +274,7 @@ class WebPortalBootIntegrationTest {
     @Test
     void methodNotAllowedPreservesAllowHeaderOptionsHeadWorkAndAuthenticatedUnknownApiReturnsJson404() throws Exception {
         List<String> accepts = List.of("", "application/json", "text/html", "text/html,application/json;q=0.8", "*/*");
+        when(deviceOwnershipVerifier.existsOwnedDevice(1L, 10L)).thenReturn(true);
         String token = jwtUtil.generate(1L, 10L);
 
         // R2: Known public POST-only route called with GET returns 405 + non-empty Allow: POST + JSON (even for Accept: text/html).
