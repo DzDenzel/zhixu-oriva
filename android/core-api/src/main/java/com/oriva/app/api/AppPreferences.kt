@@ -47,7 +47,8 @@ data class AuthSession(
     val userId: Long? = null,
     val deviceId: Long? = null,
     val guestUserId: Long? = null,
-    val signedIn: Boolean = false
+    val signedIn: Boolean = false,
+    val deviceUid: String? = null,
 ) {
     val usable: Boolean get() = !token.isNullOrBlank() && userId != null && deviceId != null
 }
@@ -111,6 +112,7 @@ object TokenStore {
     val token get() = session.token
     val userId get() = session.userId
     val deviceId get() = session.deviceId
+    val deviceUid get() = session.deviceUid
     val guestUserId get() = session.guestUserId
     val signedIn get() = session.signedIn
     val hasSession get() = session.usable
@@ -121,7 +123,9 @@ object TokenStore {
     private val tokenKey = stringPreferencesKey("token")
     private val userKey = longPreferencesKey("user_id")
     private val deviceKey = longPreferencesKey("device_id")
+    private val deviceUidKey = stringPreferencesKey("device_uid")
     private val guestKey = longPreferencesKey("guest_user_id")
+    private val adoptedDeviceUidsKey = stringPreferencesKey("adopted_device_uids_v1")
     private val signedInKey = booleanPreferencesKey("signed_in")
     private val signedOutKey = booleanPreferencesKey("auth_signed_out")
     private val everSignedInKey = booleanPreferencesKey("auth_ever_signed_in")
@@ -172,6 +176,68 @@ object TokenStore {
     private fun encodeNamespaces(map: Map<String, TrustedNamespaceRecord>): String =
         Json.encodeToString(map)
 
+    private fun decodeAdoptedDeviceUids(raw: String?): Map<String, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching { Json.decodeFromString<Map<String, String>>(raw) }.getOrDefault(emptyMap())
+    }
+
+    private fun encodeAdoptedDeviceUids(map: Map<String, String>): String =
+        Json.encodeToString(map)
+
+    fun normalizeAccountKey(account: String): String =
+        account.trim().lowercase(java.util.Locale.ROOT)
+
+    internal fun isValidAdoptedDeviceUid(uid: String?): Boolean =
+        !uid.isNullOrBlank() && uid.length <= 128 && uid.none { it.isISOControl() || it.isWhitespace() }
+
+    suspend fun resolveAdoptedDeviceUid(
+        store: DataStore<Preferences>,
+        apiBaseUrl: String?,
+        account: String?,
+        fallbackUid: String,
+    ): String {
+        val baseUrl = apiBaseUrl?.takeIf { it.isNotBlank() } ?: return fallbackUid
+        val normalizedAccount = account?.let(::normalizeAccountKey)?.takeIf { it.isNotBlank() } ?: return fallbackUid
+        val map = decodeAdoptedDeviceUids(store.data.first()[adoptedDeviceUidsKey])
+        return map["acct:$baseUrl\n$normalizedAccount"]?.takeIf(::isValidAdoptedDeviceUid) ?: fallbackUid
+    }
+
+    suspend fun resolveAdoptedDeviceUidByUser(
+        store: DataStore<Preferences>,
+        apiBaseUrl: String?,
+        userId: Long?,
+        fallbackUid: String,
+    ): String {
+        val baseUrl = apiBaseUrl?.takeIf { it.isNotBlank() } ?: return fallbackUid
+        val uid = userId ?: return fallbackUid
+        val map = decodeAdoptedDeviceUids(store.data.first()[adoptedDeviceUidsKey])
+        return map["uid:$baseUrl\n$uid"]?.takeIf(::isValidAdoptedDeviceUid) ?: fallbackUid
+    }
+
+    suspend fun recordAdoptedDeviceUid(
+        store: DataStore<Preferences>,
+        apiBaseUrl: String?,
+        account: String?,
+        userId: Long?,
+        adoptedDeviceUid: String?,
+    ) = lock.withLock {
+        val baseUrl = apiBaseUrl?.takeIf { it.isNotBlank() } ?: return@withLock
+        val cleanUid = adoptedDeviceUid?.trim()?.takeIf(::isValidAdoptedDeviceUid) ?: return@withLock
+        val normalizedAccount = account?.let(::normalizeAccountKey)?.takeIf { it.isNotBlank() }
+        if (normalizedAccount == null && userId == null) return@withLock
+        store.edit { p ->
+            val map = decodeAdoptedDeviceUids(p[adoptedDeviceUidsKey]).toMutableMap()
+            if (normalizedAccount != null) {
+                map["acct:$baseUrl\n$normalizedAccount"] = cleanUid
+            }
+            if (userId != null) {
+                map["uid:$baseUrl\n$userId"] = cleanUid
+            }
+            p[adoptedDeviceUidsKey] = encodeAdoptedDeviceUids(map)
+        }
+        Unit
+    }
+
     private fun decodeJournal(raw: String?): PendingRelocationJournal? {
         if (raw.isNullOrBlank()) return null
         return runCatching { Json.decodeFromString<PendingRelocationJournal>(raw) }.getOrNull()
@@ -197,6 +263,7 @@ object TokenStore {
             initialPrefs[deviceKey],
             initialPrefs[guestKey],
             initialPrefs[signedInKey] ?: false,
+            initialPrefs[deviceUidKey],
         )
         val connState = ConnectionStore.state.value
         val quarantined = pendingJournal != null
@@ -293,6 +360,7 @@ object TokenStore {
             p[tokenKey] = checkNotNull(value.token)
             p[userKey] = checkNotNull(value.userId)
             p[deviceKey] = checkNotNull(value.deviceId)
+            value.deviceUid?.takeIf(::isValidAdoptedDeviceUid)?.let { p[deviceUidKey] = it } ?: p.remove(deviceUidKey)
             value.guestUserId?.let { p[guestKey] = it } ?: p.remove(guestKey)
             p[signedInKey] = value.signedIn
             p[signedOutKey] = false
@@ -337,7 +405,7 @@ object TokenStore {
         val activeNs = conn.namespaceId
         val committed = store.edit { p ->
             captureLegacyOwner(p)
-            p.remove(tokenKey); p.remove(userKey); p.remove(deviceKey); p.remove(guestKey); p.remove(signedInKey)
+            p.remove(tokenKey); p.remove(userKey); p.remove(deviceKey); p.remove(deviceUidKey); p.remove(guestKey); p.remove(signedInKey)
             p.remove(provisionalKey)
             p[signedOutKey] = true
         }
@@ -377,7 +445,7 @@ object TokenStore {
         expectedDeviceId: Long?,
         expectedFenceEpoch: Long,
     ): Boolean = lock.withLock {
-        signOutLocked(store) { p ->
+        signOutLocked(store, clearRevokedAdoptedUid = true) { p ->
             currentFenceEpoch() == expectedFenceEpoch && p[tokenKey] == expectedToken &&
                 (expectedDeviceId == null || p[deviceKey] == expectedDeviceId)
         }
@@ -385,18 +453,36 @@ object TokenStore {
 
     private suspend fun signOutLocked(
         store: DataStore<Preferences>,
+        clearRevokedAdoptedUid: Boolean = false,
         matches: (Preferences) -> Boolean = { true },
     ): Boolean {
         var signedOut = false
+        val activeBaseUrl = ConnectionStore.state.value.config?.apiBaseUrl
         val committed = store.edit { p ->
             if (!matches(p)) return@edit
             captureLegacyOwner(p)
+            val revokedUserId = p[userKey]
+            val revokedDeviceUid = p[deviceUidKey]
             val owner = p[dataOwnerKey] ?: p[userKey].takeIf { p[signedInKey] == true }
             owner?.let { p[dataOwnerKey] = it }
             state.value.dataOwnerInstance?.let { p[dataOwnerInstanceKey] = it }
-            p.remove(tokenKey); p.remove(userKey); p.remove(deviceKey); p.remove(signedInKey)
+            p.remove(tokenKey); p.remove(userKey); p.remove(deviceKey); p.remove(deviceUidKey); p.remove(signedInKey)
             p.remove(provisionalKey)
             p[signedOutKey] = true
+            if (clearRevokedAdoptedUid && !activeBaseUrl.isNullOrBlank()) {
+                val adopted = decodeAdoptedDeviceUids(p[adoptedDeviceUidsKey]).toMutableMap()
+                if (adopted.isNotEmpty()) {
+                    val userEntryKey = revokedUserId?.let { "uid:$activeBaseUrl\n$it" }
+                    val targetUid = revokedDeviceUid ?: userEntryKey?.let { adopted[it] }
+                    val acctPrefix = "acct:$activeBaseUrl\n"
+                    adopted.entries.removeIf { (k, v) ->
+                        (userEntryKey != null && k == userEntryKey) ||
+                            (!targetUid.isNullOrBlank() && k.startsWith(acctPrefix) && v == targetUid)
+                    }
+                    if (adopted.isEmpty()) p.remove(adoptedDeviceUidsKey)
+                    else p[adoptedDeviceUidsKey] = encodeAdoptedDeviceUids(adopted)
+                }
+            }
             signedOut = true
         }
         if (!signedOut) return false
@@ -469,7 +555,7 @@ object TokenStore {
                 if (owner != null && p[dataOwnerInstanceKey] == null) {
                     (state.value.dataOwnerInstance ?: previous.instanceId)?.let { p[dataOwnerInstanceKey] = it }
                 }
-                p.remove(tokenKey); p.remove(userKey); p.remove(deviceKey); p.remove(guestKey); p.remove(signedInKey)
+                p.remove(tokenKey); p.remove(userKey); p.remove(deviceKey); p.remove(deviceUidKey); p.remove(guestKey); p.remove(signedInKey)
                 p.remove(provisionalKey)
                 p[signedOutKey] = mustLogin
             }
@@ -539,7 +625,7 @@ object TokenStore {
             if (owner != null && p[dataOwnerInstanceKey] == null) {
                 (state.value.dataOwnerInstance ?: previous.instanceId)?.let { p[dataOwnerInstanceKey] = it }
             }
-            p.remove(tokenKey); p.remove(userKey); p.remove(deviceKey); p.remove(guestKey); p.remove(signedInKey)
+            p.remove(tokenKey); p.remove(userKey); p.remove(deviceKey); p.remove(deviceUidKey); p.remove(guestKey); p.remove(signedInKey)
             p.remove(provisionalKey)
             p[signedOutKey] = mustLogin
             p[ConnectionStore.localOnlyKey] = config == null
@@ -653,7 +739,7 @@ object TokenStore {
                 )
                 val committed = store.edit { prefs ->
                     captureLegacyOwner(prefs)
-                    prefs.remove(tokenKey); prefs.remove(userKey); prefs.remove(deviceKey); prefs.remove(guestKey); prefs.remove(signedInKey)
+                    prefs.remove(tokenKey); prefs.remove(userKey); prefs.remove(deviceKey); prefs.remove(deviceUidKey); prefs.remove(guestKey); prefs.remove(signedInKey)
                     prefs.remove(provisionalKey)
                     prefs[signedOutKey] = true
                     prefs[activeNamespaceIdKey] = freshId
@@ -785,7 +871,7 @@ object TokenStore {
                     captureLegacyOwner(prefs)
                     val owner = prefs[dataOwnerKey] ?: prefs[userKey]
                     owner?.let { prefs[dataOwnerKey] = it }
-                    prefs.remove(tokenKey); prefs.remove(userKey); prefs.remove(deviceKey); prefs.remove(guestKey); prefs.remove(signedInKey)
+                    prefs.remove(tokenKey); prefs.remove(userKey); prefs.remove(deviceKey); prefs.remove(deviceUidKey); prefs.remove(guestKey); prefs.remove(signedInKey)
                     prefs.remove(provisionalKey)
                     prefs[signedOutKey] = true
                     if (currentConn.config != null) {
@@ -851,7 +937,7 @@ object TokenStore {
                     prefs[dataOwnerKey] = activeUserId
                     prefs[dataOwnerInstanceKey] = boundRecord.namespaceId
                 }
-                prefs.remove(tokenKey); prefs.remove(userKey); prefs.remove(deviceKey); prefs.remove(guestKey); prefs.remove(signedInKey)
+                prefs.remove(tokenKey); prefs.remove(userKey); prefs.remove(deviceKey); prefs.remove(deviceUidKey); prefs.remove(guestKey); prefs.remove(signedInKey)
                 prefs[provisionalKey] = true
                 prefs[signedOutKey] = true
                 prefs[pendingRelocationJournalKey] = Json.encodeToString(journal)
@@ -947,7 +1033,7 @@ object TokenStore {
         namespaces[journal.namespaceId] = updatedRecord
         val updatedNonces = existingNonces + journal.nonce
         val committed = store.edit { prefs ->
-            prefs.remove(tokenKey); prefs.remove(userKey); prefs.remove(deviceKey); prefs.remove(guestKey); prefs.remove(signedInKey)
+            prefs.remove(tokenKey); prefs.remove(userKey); prefs.remove(deviceKey); prefs.remove(deviceUidKey); prefs.remove(guestKey); prefs.remove(signedInKey)
             prefs.remove(provisionalKey)
             prefs[signedOutKey] = true
             prefs[activeNamespaceIdKey] = journal.namespaceId

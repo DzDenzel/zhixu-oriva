@@ -408,6 +408,37 @@ class V28SseAndProbeSecurityTest {
         }
     }
 
+    @Test
+    fun deviceIdentityKeyStoreSignsClaimedReplacementDeviceUidForRepeatLoginAndBindKeyProofs() {
+        val kpg = java.security.KeyPairGenerator.getInstance("EC").apply {
+            initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
+        }
+        val testKp = kpg.generateKeyPair()
+        val claimedUid = "claimed-0123456789abcdef0123456789abcdef"
+        com.oriva.app.api.DeviceIdentityKeyStore.setTestKeyPairForTest(testKp)
+        try {
+            val loginProof = com.oriva.app.api.DeviceIdentityKeyStore.buildLoginProof(
+                "  Alice@Example.com ", claimedUid, "chl-1", "nonce-1"
+            )
+            val loginVerifier = java.security.Signature.getInstance("SHA256withECDSA").apply {
+                initVerify(testKp.public)
+                update("ORIVA-LOGIN-POP-V1\nalice@example.com\n$claimedUid\nchl-1\nnonce-1".toByteArray(Charsets.UTF_8))
+            }
+            assertTrue(loginVerifier.verify(java.util.Base64.getUrlDecoder().decode(loginProof.deviceSignature)))
+
+            val bindProof = com.oriva.app.api.DeviceIdentityKeyStore.buildBindPublicKeyProof(
+                101L, 501L, claimedUid, "chl-2", "nonce-2"
+            )
+            val bindVerifier = java.security.Signature.getInstance("SHA256withECDSA").apply {
+                initVerify(testKp.public)
+                update("ORIVA-BIND-KEY-V1\n101\n501\n$claimedUid\nchl-2\nnonce-2".toByteArray(Charsets.UTF_8))
+            }
+            assertTrue(bindVerifier.verify(java.util.Base64.getUrlDecoder().decode(bindProof.deviceSignature)))
+        } finally {
+            com.oriva.app.api.DeviceIdentityKeyStore.setTestKeyPairForTest(null)
+        }
+    }
+
     private fun isValidDomain(raw: String): Boolean = runCatching {
         DeploymentWizardValidator.validateAndRender(
             DeploymentWizardValidator.WizardInput(

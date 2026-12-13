@@ -205,6 +205,26 @@ class V28F37ApprovalLockOrderAndDoubleClaimTest {
                     .andExpect(jsonPath("$.code").value(0));
             List<List<String>> guestIsoTxs = SqlLockOrderTracerConfig.stopAndDrain();
             assertZeroLockOrderInversion(guestIsoTxs, "deviceRegister key-bound guest isolation");
+
+            // Trace 4: ApprovalAttemptRecorder tripping global failure budget across multiple pending approvals ->
+            // Step 1 commits single-row increment (no Redis in tx), Step 3 acquires users FOR UPDATE BEFORE expireAllPendingForUser!
+            exec(schema, "INSERT INTO device_login_approvals(request_id, user_id, device_uid, platform, verification_code_hash, decision_nonce, pending_token_jti, status, expires_at) VALUES "
+                    + "('apr_lock_trace_a0000000000000001', 9001, 'cand-a', 'android', 'h1', 'dn_a', 'jti_a', 'PENDING', DATE_ADD(NOW(), INTERVAL 5 MINUTE)),"
+                    + "('apr_lock_trace_b0000000000000002', 9001, 'cand-b', 'web', 'h2', 'dn_b', 'jti_b', 'PENDING', DATE_ADD(NOW(), INTERVAL 5 MINUTE)),"
+                    + "('apr_lock_trace_c0000000000000003', 9001, 'cand-c', 'ios', 'h3', 'dn_c', 'jti_c', 'PENDING', DATE_ADD(NOW(), INTERVAL 5 MINUTE))");
+            var recorder = app.getBean(com.oriva.account.service.ApprovalAttemptRecorder.class);
+            recorder.clearCooldown(9001L, "198.51.100.199");
+            SqlLockOrderTracerConfig.startRecording();
+            for (int i = 0; i < 4; i++) {
+                recorder.recordFallbackFailure("apr_lock_trace_a0000000000000001", "198.51.100.199");
+            }
+            for (int i = 0; i < 4; i++) {
+                recorder.recordFallbackFailure("apr_lock_trace_b0000000000000002", "198.51.100.199");
+            }
+            List<List<String>> recorderTxs = SqlLockOrderTracerConfig.stopAndDrain();
+            assertZeroLockOrderInversion(recorderTxs, "ApprovalAttemptRecorder global cooldown expireAllPending");
+            assertThat(query(schema, "SELECT status FROM device_login_approvals WHERE request_id='apr_lock_trace_c0000000000000003'"))
+                    .containsExactly("EXPIRED");
         } finally {
             dropSchema(schema);
         }
@@ -621,11 +641,43 @@ class V28F37ApprovalLockOrderAndDoubleClaimTest {
                     "APPROVE", adminPending.path("verificationCode").asText());
             assertThat(query(schema, "SELECT id FROM devices WHERE user_id=8321 AND is_primary=1")).containsExactly("8322");
             long adminClaimId = claimDevice(mvc, adminPending);
+            String adminClaimUid = query(schema, "SELECT device_uid FROM devices WHERE id=" + adminClaimId).getFirst();
+            assertThat(adminClaimUid).matches("claimed-[0-9a-f]{32}");
             assertThat(adminClaimId).isNotIn(8322L, 8323L, trustedClaimId);
             assertThat(query(schema, "SELECT id, device_public_key FROM devices WHERE user_id=8321 AND is_primary=1"))
                     .containsExactly(adminClaimId + "|" + replacementKey);
             assertThat(query(schema, "SELECT device_uid, is_primary, device_public_key FROM devices WHERE id=8322"))
                     .containsExactly("owner-device|0|" + primaryKey);
+
+            // Repeat PoP login adopting the claimed-* deviceUid returned by /claim succeeds directly (APPROVED, zero approval loop!)
+            var repeatChallengeRes = mvc.perform(post("/api/v1/auth/login/challenge")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"deviceUid\":\"" + adminClaimUid + "\"}"))
+                    .andExpect(jsonPath("$.code").value(0)).andReturn();
+            JsonNode repeatChallenge = JSON.readTree(repeatChallengeRes.getResponse().getContentAsString()).path("data");
+            String repeatChlId = repeatChallenge.path("challengeId").asText();
+            var repeatSig = Signature.getInstance("SHA256withECDSA");
+            repeatSig.initSign(replacement.getPrivate());
+            repeatSig.update(("ORIVA-LOGIN-POP-V1\nrecovery@example.invalid\n" + adminClaimUid + "\n"
+                    + repeatChlId + "\n" + repeatChallenge.path("challengeNonce").asText()).getBytes(StandardCharsets.UTF_8));
+            mvc.perform(post("/api/v1/auth/login")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(JSON.writeValueAsBytes(Map.of(
+                                    "account", "recovery@example.invalid",
+                                    "password", "pass-recovery-28",
+                                    "deviceUid", adminClaimUid,
+                                    "deviceName", "Replacement",
+                                    "platform", "android",
+                                    "devicePublicKey", replacementKey,
+                                    "challengeId", repeatChlId,
+                                    "deviceSignature", Base64.getUrlEncoder().withoutPadding().encodeToString(repeatSig.sign())
+                            ))))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(0))
+                    .andExpect(jsonPath("$.data.approvalStatus").value("APPROVED"))
+                    .andExpect(jsonPath("$.data.deviceId").value(adminClaimId))
+                    .andExpect(jsonPath("$.data.deviceUid").value(adminClaimUid))
+                    .andExpect(jsonPath("$.data.token").isNotEmpty());
         } finally {
             dropSchema(schema);
         }
@@ -635,8 +687,12 @@ class V28F37ApprovalLockOrderAndDoubleClaimTest {
         var result = mvc.perform(post("/api/v1/auth/approvals/" + pending.path("approvalRequestId").asText() + "/claim")
                         .header("Authorization", "Bearer " + pending.path("pendingToken").asText())
                         .contentType(MediaType.APPLICATION_JSON).content("{}"))
-                .andExpect(jsonPath("$.code").value(0)).andReturn();
-        return JSON.readTree(result.getResponse().getContentAsString()).path("data").path("deviceId").asLong();
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.deviceUid").isNotEmpty())
+                .andReturn();
+        JsonNode data = JSON.readTree(result.getResponse().getContentAsString()).path("data");
+        assertThat(data.path("deviceUid").asText()).matches("claimed-[0-9a-f]{32}");
+        return data.path("deviceId").asLong();
     }
 
     private static KeyPair genP256() throws Exception {

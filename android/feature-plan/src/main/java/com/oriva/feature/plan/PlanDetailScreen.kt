@@ -100,6 +100,8 @@ fun PlanDetailScreen(planId: Long, onEdit: () -> Unit = {}, onBack: () -> Unit =
     val actionGate = remember { PlanActionGate(store, sync = com.oriva.app.sync.AppSync.get(context)) }
     val scope = rememberCoroutineScope()
     var plan by remember { mutableStateOf<PlanSnapshotEntity?>(null) }
+    var resolvedPlanId by remember(planId, authState.dataScope) { mutableStateOf(planId) }
+    var activeRouteKey by remember { mutableStateOf(planId to authState.dataScope) }
     var strategy by remember { mutableStateOf<StrategySnapshotEntity?>(null) }
     var executionHistory by remember { mutableStateOf<List<com.oriva.app.record.entity.ExecutionHistoryEntity>>(emptyList()) }
     var customTypes by remember { mutableStateOf<List<PlanTypeDefinition>>(emptyList()) }
@@ -120,17 +122,22 @@ fun PlanDetailScreen(planId: Long, onEdit: () -> Unit = {}, onBack: () -> Unit =
     var actionApps by remember { mutableStateOf<List<AppOption>>(emptyList()) }
 
 
-    if (plan?.id == planId && plan?.scope == authState.dataScope) {
+    fun isCurrentPlanIdentity(candidateId: Long?, candidateScope: String?): Boolean =
+        matchesPlanDetailIdentity(candidateId, candidateScope, planId, resolvedPlanId, authState.dataScope)
+
+    if (isCurrentPlanIdentity(plan?.id, plan?.scope)) {
         PlanActionDialogHost(actionGate, pendingAction, onDismiss = { pendingAction = null })
     }
 
-    suspend fun refresh() {
+    suspend fun refresh(preResolvedId: Long? = null) {
         val owned = store.forScope(authState.dataScope)
+        val canonicalId = preResolvedId ?: owned.resolvePlanId(planId)
         val (fromDate, throughDate) = executionHistoryDates(clock)
-        val loadedPlan = owned.plan(planId)
-        val loadedStrategy = owned.strategy(planId)
+        val loadedPlan = owned.plan(canonicalId)
+        val loadedStrategy = owned.strategy(canonicalId)
         val loadedHistory = owned.executionHistoryForDates(fromDate, throughDate)
         val loadedTypes = owned.planTypes()
+        resolvedPlanId = canonicalId
         plan = loadedPlan
         strategy = loadedStrategy
         executionHistory = loadedHistory
@@ -143,10 +150,11 @@ fun PlanDetailScreen(planId: Long, onEdit: () -> Unit = {}, onBack: () -> Unit =
         actionRunning = true
         scope.launch {
             val message = try {
-                val currentPlan = store.plan(planId)
+                val targetId = resolvedPlanId
+                val currentPlan = store.forScope(authState.dataScope).plan(targetId)
                 val until = currentPlan?.let { PlanTime.activeUntilMillis(it, Calendar.getInstance()) } ?: 0
                 val result = PluginRuntimeRegistry.dispatchAction(bound.pluginId,
-                    PluginActionEvent(planId, action.actionId, app?.id, app?.name, until))
+                    PluginActionEvent(currentPlan?.id ?: targetId, action.actionId, app?.id, app?.name, until))
                 result.message ?: when (result.status) {
                     PluginActionStatus.EXECUTED -> "操作已完成"
                     PluginActionStatus.UNAVAILABLE -> "此动作当前不可用"
@@ -180,7 +188,7 @@ fun PlanDetailScreen(planId: Long, onEdit: () -> Unit = {}, onBack: () -> Unit =
             requestOrRunPlanAction(
                 actionGate, value, action,
                 onPrompt = {
-                    if (plan?.id == value.id && plan?.scope == value.scope && value.scope == authState.dataScope) {
+                    if (isCurrentPlanIdentity(value.id, value.scope) && isCurrentPlanIdentity(plan?.id, plan?.scope)) {
                         pendingAction = it
                     }
                 },
@@ -194,16 +202,27 @@ fun PlanDetailScreen(planId: Long, onEdit: () -> Unit = {}, onBack: () -> Unit =
     }
 
     LaunchedEffect(planId, authState.dataScope, localRevision, executionHistoryDates(clock)) {
-        if (plan?.id != planId || plan?.scope != authState.dataScope) {
+        val nextRouteKey = planId to authState.dataScope
+        val canonicalId = store.forScope(authState.dataScope).resolvePlanId(planId)
+        val mustReset = shouldResetPlanDetailState(
+            previousRouteKey = activeRouteKey,
+            nextRouteKey = nextRouteKey,
+            loadedPlanId = plan?.id,
+            loadedPlanScope = plan?.scope,
+            resolvedPlanId = canonicalId,
+        )
+        activeRouteKey = nextRouteKey
+        resolvedPlanId = canonicalId
+        if (mustReset) {
             plan = null; strategy = null; executionHistory = emptyList(); loading = true
             deleteTarget = null
             pendingAction = null
         }
-        refresh()
+        refresh(canonicalId)
     }
 
     deleteTarget?.takeIf { (targetPlan, _) ->
-        targetPlan.id == planId && targetPlan.scope == authState.dataScope
+        isCurrentPlanIdentity(targetPlan.id, targetPlan.scope)
     }?.let { (targetPlan, linkedSchedules) ->
         val deleteMessage = buildPlanDeleteConfirmMessage(linkedSchedules)
         AlertDialog(
@@ -213,8 +232,9 @@ fun PlanDetailScreen(planId: Long, onEdit: () -> Unit = {}, onBack: () -> Unit =
             confirmButton = {
                 DestructiveButton("删除", onClick = {
                     deleteTarget = null
-                    if (targetPlan.id == planId && targetPlan.scope == authState.dataScope) {
-                        requestAction(targetPlan, ProtectedPlanAction.DELETE, onBack)
+                    if (isCurrentPlanIdentity(targetPlan.id, targetPlan.scope)) {
+                        val effectivePlan = plan?.takeIf { isCurrentPlanIdentity(it.id, it.scope) } ?: targetPlan
+                        requestAction(effectivePlan, ProtectedPlanAction.DELETE, onBack)
                     }
                 })
             },
@@ -283,7 +303,8 @@ fun PlanDetailScreen(planId: Long, onEdit: () -> Unit = {}, onBack: () -> Unit =
                         PluginContributionContent(contributions, granted,
                             onAction = { bound, action ->
                                 if (action.input == ContributionActionInput.APPLICATION_SINGLE) {
-                                    val until = plan?.let { PlanTime.activeUntilMillis(it, Calendar.getInstance()) } ?: 0L
+                                    val currentPlan = plan?.takeIf { isCurrentPlanIdentity(it.id, it.scope) }
+                                    val until = currentPlan?.let { PlanTime.activeUntilMillis(it, Calendar.getInstance()) } ?: 0L
                                     if (until == 0L) {
                                         scope.launch { snackbar.showSnackbar("当前计划未在执行，此操作仅在执行期间可用") }
                                     } else {
@@ -320,10 +341,11 @@ fun PlanDetailScreen(planId: Long, onEdit: () -> Unit = {}, onBack: () -> Unit =
                                         val linked = runCatching {
                                             store.forScope(snapshot.scope).activeSchedulesLinkedToPlan(snapshot.id)
                                         }.getOrDefault(emptyList())
-                                        if (plan?.id == snapshot.id && plan?.scope == snapshot.scope &&
-                                            snapshot.scope == authState.dataScope
+                                        if (isCurrentPlanIdentity(snapshot.id, snapshot.scope) &&
+                                            isCurrentPlanIdentity(plan?.id, plan?.scope)
                                         ) {
-                                            deleteTarget = snapshot to linked
+                                            val latestPlan = plan?.takeIf { isCurrentPlanIdentity(it.id, it.scope) } ?: snapshot
+                                            deleteTarget = latestPlan to linked
                                         }
                                     }
                                 },
@@ -392,4 +414,33 @@ internal fun buildPlanDeleteConfirmMessage(
     val suffix = if (linkedSchedules.size > 3) " 等" else ""
     return "注意：仍有 ${linkedSchedules.size} 个日程关联此计划（$titles$suffix），移入回收站后这些日程将提示原计划已删除。确认继续删除吗？\n\n$base"
 }
+
+internal fun matchesPlanDetailIdentity(
+    candidateId: Long?,
+    candidateScope: String?,
+    routePlanId: Long,
+    resolvedPlanId: Long,
+    currentScope: String,
+): Boolean = candidateId != null &&
+    candidateScope == currentScope &&
+    (candidateId == routePlanId || candidateId == resolvedPlanId)
+
+internal fun shouldResetPlanDetailState(
+    previousRouteKey: Pair<Long, String>,
+    nextRouteKey: Pair<Long, String>,
+    loadedPlanId: Long?,
+    loadedPlanScope: String?,
+    resolvedPlanId: Long,
+): Boolean {
+    if (previousRouteKey != nextRouteKey) return true
+    if (loadedPlanId == null) return false
+    return !matchesPlanDetailIdentity(
+        candidateId = loadedPlanId,
+        candidateScope = loadedPlanScope,
+        routePlanId = nextRouteKey.first,
+        resolvedPlanId = resolvedPlanId,
+        currentScope = nextRouteKey.second,
+    )
+}
+
 

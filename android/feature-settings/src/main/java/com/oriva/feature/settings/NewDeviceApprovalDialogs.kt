@@ -73,6 +73,7 @@ internal fun PendingApprovalWaitingDialog(
     authResponse: AuthResponse,
     expectedConnection: ConnectionState,
     expectedFenceEpoch: Long,
+    pendingAccount: String? = null,
     onApproved: () -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -114,6 +115,7 @@ internal fun PendingApprovalWaitingDialog(
                 pendingToken = pendingToken,
                 connection = expectedConnection,
                 expectedFenceEpoch = expectedFenceEpoch,
+                account = pendingAccount,
             )
             if (res.code == 0 && res.data?.token != null) {
                 onApproved()

@@ -77,6 +77,7 @@ class AppSync private constructor(context: Context) {
     private data class SseIdentity(val apiBaseUrl: String, val token: String, val deviceId: Long?, val fenceEpoch: Long)
 
     @Volatile private var activeSseIdentity: SseIdentity? = null
+    @Volatile private var pendingLoginAccountByUrl: Pair<String, String>? = null
     private val sseLifecycleLock = Any()
 
     private val pluginWriteQueue = UserPluginWriteQueue(scope) { error ->
@@ -558,6 +559,7 @@ class AppSync private constructor(context: Context) {
         auth: AuthResponse,
         connection: ConnectionState,
         expectedFenceEpoch: Long = TokenStore.currentFenceEpoch(),
+        account: String? = null,
     ): Long? = withSessionChange {
         recoverPendingRelocationIfNeeded()
         val previous = TokenStore.state.value
@@ -589,7 +591,7 @@ class AppSync private constructor(context: Context) {
         // fail closed unless backend ECDSA challenge-response verification succeeds.
         TokenStore.save(
             store = app.orivaPreferences,
-            value = AuthSession(auth.token, auth.userId, auth.deviceId, guestId, true),
+            value = AuthSession(auth.token, auth.userId, auth.deviceId, guestId, true, auth.deviceUid),
             expectedConnection = connection,
             provisional = true,
             expectedFenceEpoch = expectedFenceEpoch,
@@ -602,6 +604,22 @@ class AppSync private constructor(context: Context) {
             }
             mergeOffer.value = null
             throw t
+        }
+
+        val apiBaseUrl = connection.config?.apiBaseUrl
+        val effectiveAccount = account?.takeIf { it.isNotBlank() }
+            ?: pendingLoginAccountByUrl?.takeIf { it.first == apiBaseUrl }?.second
+        if (!auth.deviceUid.isNullOrBlank()) {
+            TokenStore.recordAdoptedDeviceUid(
+                store = app.orivaPreferences,
+                apiBaseUrl = apiBaseUrl,
+                account = effectiveAccount,
+                userId = auth.userId,
+                adoptedDeviceUid = auth.deviceUid,
+            )
+        }
+        if (pendingLoginAccountByUrl?.first == apiBaseUrl) {
+            pendingLoginAccountByUrl = null
         }
 
         val enrolledState = TokenStore.state.value
@@ -712,7 +730,7 @@ class AppSync private constructor(context: Context) {
                 localIdentityLock.withLock {
                     TokenStore.save(
                         store = app.orivaPreferences,
-                        value = AuthSession(auth.token, auth.userId, auth.deviceId, auth.userId),
+                        value = AuthSession(auth.token, auth.userId, auth.deviceId, auth.userId, signedIn = false, deviceUid = auth.deviceUid ?: uid),
                         expectedConnection = registerConnection,
                         provisional = true,
                         expectedFenceEpoch = capturedFenceEpoch,
@@ -1069,13 +1087,27 @@ class AppSync private constructor(context: Context) {
         return res
     }
 
+    suspend fun deviceUidForAccount(
+        account: String?,
+        apiBaseUrl: String? = ConnectionStore.state.value.config?.apiBaseUrl,
+    ): String = TokenStore.resolveAdoptedDeviceUid(
+        store = app.orivaPreferences,
+        apiBaseUrl = apiBaseUrl,
+        account = account,
+        fallbackUid = currentDeviceUid(),
+    )
+
     suspend fun buildPopLoginRequest(
         account: String,
         password: String?,
         code: String?,
         deviceName: String? = currentAndroidDeviceName(),
     ): LoginRequest {
-        val uid = currentDeviceUid()
+        val apiBaseUrl = ConnectionStore.state.value.config?.apiBaseUrl
+        if (!apiBaseUrl.isNullOrBlank() && account.isNotBlank()) {
+            pendingLoginAccountByUrl = apiBaseUrl to TokenStore.normalizeAccountKey(account)
+        }
+        val uid = deviceUidForAccount(account, apiBaseUrl)
         val proof = runCatching {
             val ch = withTimeout(4_000) { api.loginChallenge(LoginChallengeRequest(uid)) }
             val d = ch.takeIf { it.code == 0 }?.data ?: return@runCatching null
@@ -1145,7 +1177,8 @@ class AppSync private constructor(context: Context) {
         val markerKey = "${conn.apiBaseUrl}|$uid|$did"
         if (prefs.getBoolean(markerKey, false)) return
         runCatching {
-            val deviceUid = currentDeviceUid()
+            val deviceUid = auth.session.deviceUid?.takeIf { it.isNotBlank() }
+                ?: TokenStore.resolveAdoptedDeviceUidByUser(app.orivaPreferences, conn.apiBaseUrl, uid, currentDeviceUid())
             val ch = withTimeout(4_000) { api.loginChallenge(LoginChallengeRequest(deviceUid)) }
             val d = ch.takeIf { it.code == 0 }?.data ?: return
             val pop = DeviceIdentityKeyStore.buildBindPublicKeyProof(uid, did, deviceUid, d.challengeId, d.challengeNonce)
@@ -1163,11 +1196,12 @@ class AppSync private constructor(context: Context) {
         pendingToken: String,
         connection: ConnectionState = ConnectionStore.state.value,
         expectedFenceEpoch: Long = TokenStore.currentFenceEpoch(),
+        account: String? = null,
     ): ApiResponse<AuthResponse> {
         val res = api.claimApproval(requestId, emptyMap(), "Bearer $pendingToken")
         val data = res.data
         if (res.code == 0 && data?.token != null && data.userId != null && data.deviceId != null) {
-            commitLogin(data, connection, expectedFenceEpoch)
+            commitLogin(data, connection, expectedFenceEpoch, account = account)
         }
         return res
     }

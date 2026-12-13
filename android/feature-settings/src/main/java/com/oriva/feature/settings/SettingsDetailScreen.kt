@@ -250,7 +250,7 @@ fun SettingsDetailScreen(
                             } else if (result.code == 0 && auth?.token != null) {
                                 try {
                                     if (!loginAttempts.isCurrent(attempt)) throw CancellationException("登录操作已取消")
-                                    val merged = sync.commitLogin(auth, loginConnection, loginFenceEpoch)
+                                    val merged = sync.commitLogin(auth, loginConnection, loginFenceEpoch, account = account)
                                     accountLabel = account
                                     feedback(if (merged != null) "登录成功，已合并 $merged 条本机内容" else "登录成功")
                                 } catch (e: CancellationException) { throw e }
@@ -296,6 +296,7 @@ fun SettingsDetailScreen(
             authResponse = authResp,
             expectedConnection = expectedConn,
             expectedFenceEpoch = expectedFence,
+            pendingAccount = pendingApprovalAccount,
             onApproved = {
                 pendingApprovalState = null
                 accountLabel = pendingApprovalAccount

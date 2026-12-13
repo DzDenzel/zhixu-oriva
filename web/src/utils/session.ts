@@ -16,11 +16,13 @@ export const LEASE_KEY_PREFIX = 'oriva_web_lease_v1:';
 export const WINDOW_NAME_REVOKED_PREFIX = '__ORIVA_REVOKED_V1__:';
 export const REVOKED_TOKEN_SENTINEL = '__ORIVA_REVOKED__';
 export const DEVICE_UID_KEY = 'oriva.web.deviceUid';
+export const ADOPTED_DEVICE_UIDS_KEY = 'oriva.web.adoptedDeviceUids.v1';
 export const THEME_KEY = 'oriva.web.theme';
 
 const EXPIRY_SKEW_SEC = 60;
 const FALLBACK_OPAQUE_REVOCATION_TTL_SEC = 365 * 24 * 3600;
-const WEB_UID_PATTERN = /^web-[A-Za-z0-9-]{8,64}$/;
+export const DEVICE_UID_PATTERN = /^(?:web|claimed)-[A-Za-z0-9-]{8,64}$/;
+const WEB_UID_PATTERN = DEVICE_UID_PATTERN;
 const DIGEST_HEX_PATTERN = /^[0-9a-f]{16}$/;
 const BASE64URL_SEGMENT_PATTERN = /^[A-Za-z0-9_-]+$/;
 
@@ -324,6 +326,58 @@ export function getOrCreateDeviceUid(): string {
     return created;
   } catch {
     return `web-${generateUuid()}`;
+  }
+}
+
+function normalizeAccountForDeviceUid(account?: string): string {
+  return account ? account.trim().toLowerCase() : '';
+}
+
+function readAdoptedDeviceUidMap(): Record<string, string> {
+  try {
+    const raw = window.localStorage.getItem(ADOPTED_DEVICE_UIDS_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const clean: Record<string, string> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (key && typeof value === 'string' && DEVICE_UID_PATTERN.test(value)) {
+        clean[key] = value;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+export function getDeviceUidForAccount(account?: string): string {
+  const normalized = normalizeAccountForDeviceUid(account);
+  if (normalized) {
+    const adopted = readAdoptedDeviceUidMap()[normalized];
+    if (adopted && DEVICE_UID_PATTERN.test(adopted)) {
+      return adopted;
+    }
+  }
+  return getOrCreateDeviceUid();
+}
+
+export function saveAdoptedDeviceUid(deviceUid: string, account?: string): boolean {
+  if (!DEVICE_UID_PATTERN.test(deviceUid)) {
+    return false;
+  }
+  const normalized = normalizeAccountForDeviceUid(account);
+  try {
+    if (normalized) {
+      const map = readAdoptedDeviceUidMap();
+      map[normalized] = deviceUid;
+      window.localStorage.setItem(ADOPTED_DEVICE_UIDS_KEY, JSON.stringify(map));
+      return true;
+    }
+    window.localStorage.setItem(DEVICE_UID_KEY, deviceUid);
+    return true;
+  } catch {
+    return false;
   }
 }
 

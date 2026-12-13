@@ -146,6 +146,7 @@ data class AuthResponse(
     val token: String? = null,
     val userId: Long? = null,
     val deviceId: Long? = null,
+    val deviceUid: String? = null,
     val guestUserId: Long? = null,
     val approvalStatus: String? = null,
     val approvalRequestId: String? = null,

@@ -970,6 +970,7 @@ public class AuthService {
                 .token(incomingToken)
                 .userId(existing.getUserId())
                 .deviceId(existing.getId())
+                .deviceUid(existing.getDeviceUid())
                 .guestUserId(null)
                 .approvalStatus("APPROVED")
                 .build();
@@ -990,6 +991,7 @@ public class AuthService {
                     .token(jwtUtil.generate(device.getUserId(), null))
                     .userId(device.getUserId())
                     .deviceId(null)
+                    .deviceUid(device.getDeviceUid())
                     .guestUserId(guestUserId)
                     .approvalStatus("APPROVED")
                     .build();
@@ -998,6 +1000,7 @@ public class AuthService {
                 .token(jwtUtil.generate(device.getUserId(), device.getId()))
                 .userId(device.getUserId())
                 .deviceId(device.getId())
+                .deviceUid(device.getDeviceUid())
                 .guestUserId(guestUserId)
                 .approvalStatus("APPROVED")
                 .build();

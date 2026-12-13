@@ -27,15 +27,18 @@ import type {
 } from '../types';
 import { MAX_CATALOG_BYTES, validateSameOriginCatalog } from '../utils/catalog';
 import { MAX_PLUGIN_BYTES } from '../plugins/package';
-import { createDeviceProof, type LoginChallenge } from '../utils/deviceKey';
+import { createDeviceProof, migrateDeviceKey, type LoginChallenge } from '../utils/deviceKey';
 import type { DeploymentInput, DeploymentRender, RelocationProof } from '../utils/deployWizard';
 import { getBrowserTimeZone } from '../utils/format';
 import {
   buildWebDeviceName,
   clearSessionToken,
+  DEVICE_UID_PATTERN,
+  getDeviceUidForAccount,
   getOrCreateDeviceUid,
   parseStrictJwtMetadata,
   readSessionToken,
+  saveAdoptedDeviceUid,
   writeSessionTokenDetailed,
   type ClearSessionResult,
 } from '../utils/session';
@@ -95,6 +98,20 @@ export function createApiClient(options: ApiClientOptions = {}) {
   let sessionGeneration = 0;
   const sessionListeners = new Set<() => void>();
   let enrollment: Promise<boolean> | undefined;
+  const pendingDeviceClaims = new Map<string, { account?: string; deviceUid: string }>();
+  let lastPendingClaim: { account?: string; deviceUid: string } | undefined;
+
+  async function adoptDeviceUidIfNeeded(
+    usedDeviceUid: string | undefined,
+    returnedDeviceUid: string | null | undefined,
+    account?: string,
+  ): Promise<void> {
+    if (!returnedDeviceUid || !DEVICE_UID_PATTERN.test(returnedDeviceUid)) return;
+    if (usedDeviceUid && usedDeviceUid !== returnedDeviceUid) {
+      await migrateDeviceKey(usedDeviceUid, returnedDeviceUid);
+    }
+    saveAdoptedDeviceUid(returnedDeviceUid, account);
+  }
 
   function getSessionGeneration(): number {
     return sessionGeneration;
@@ -285,8 +302,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
 
   async function authenticate(mode: 'login' | 'register' | 'device', account?: string, password?: string, code?: string) {
     const generation = getSessionGeneration();
-    const deviceUid = getOrCreateDeviceUid();
     const normalized = account?.trim().toLowerCase();
+    const deviceUid = mode === 'login' ? getDeviceUidForAccount(normalized) : getOrCreateDeviceUid();
     const fields = mode === 'login'
       ? ['ORIVA-LOGIN-POP-V1', normalized!]
       : mode === 'register'
@@ -302,7 +319,19 @@ export function createApiClient(options: ApiClientOptions = {}) {
     const result = await post<AuthResponse>(`/api/v1/auth/${mode}`, {
       account: account?.trim(), password, code, deviceUid, deviceName: buildWebDeviceName(), platform: 'web', ...proof,
     }, false, mode === 'login' && token ? { Authorization: `Bearer ${token}` } : undefined);
-    return acceptAuth(result);
+    if (result.approvalStatus === 'PENDING_APPROVAL') {
+      const pendingMeta = { account: normalized, deviceUid };
+      if (result.approvalRequestId) {
+        pendingDeviceClaims.set(result.approvalRequestId, pendingMeta);
+      }
+      lastPendingClaim = pendingMeta;
+      return acceptAuth(result);
+    }
+    const accepted = acceptAuth(result);
+    if (mode === 'login') {
+      await adoptDeviceUidIfNeeded(deviceUid, accepted.deviceUid, normalized);
+    }
+    return accepted;
   }
 
   function approvalPath(requestId: string): string {
@@ -374,6 +403,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
       post<{ requestId: string; status: 'APPROVED' | 'DENIED'; resolvedAt: string }>(
         approvalPath(id) + '/decision', { decision, decisionNonce, verificationCode }),
     async claimApproval(id: string, token: string, signal?: AbortSignal) {
+      const tracked = pendingDeviceClaims.get(id) ?? lastPendingClaim;
       const result = await requestJson<AuthResponse>(approvalPath(id) + '/claim', {
         method: 'POST', body: '{}', headers: pendingHeaders(token), signal,
       }, false);
@@ -382,7 +412,17 @@ export function createApiClient(options: ApiClientOptions = {}) {
           parseStrictJwtMetadata(result.token)?.scope !== 'full') {
         throw new ApiError(1005, '登录确认已失效');
       }
-      return acceptAuth(result);
+      pendingDeviceClaims.delete(id);
+      if (lastPendingClaim === tracked) {
+        lastPendingClaim = undefined;
+      }
+      const accepted = acceptAuth(result);
+      await adoptDeviceUidIfNeeded(
+        tracked?.deviceUid ?? getOrCreateDeviceUid(),
+        accepted.deviceUid,
+        tracked?.account,
+      );
+      return accepted;
     },
 
     getRelease: () => requestJson<ClientRelease>('/api/v1/client/release?platform=web&clientVersion=2.8.0'),

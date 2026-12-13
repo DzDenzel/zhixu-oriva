@@ -28,42 +28,49 @@ class DeploymentAuthLimitTest {
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
     }
     @SuppressWarnings("unchecked")
-    private Map<String, Long> storage(StringRedisTemplate redis) {
-        Map<String, Long> counts = new java.util.concurrent.ConcurrentHashMap<>();
+    private Map<String, Object> storage(StringRedisTemplate redis) {
+        Map<String, Object> state = new java.util.concurrent.ConcurrentHashMap<>();
         long[] steps = {60L, 120L, 300L, 900L};
-        when(redis.execute(any(RedisScript.class), anyList())).thenAnswer(call -> {
+        when(redis.execute(any(RedisScript.class), anyList(), any(Object[].class))).thenAnswer(call -> {
             RedisScript<Long> script = call.getArgument(0); List<String> keys = call.getArgument(1);
-            synchronized (counts) {
-                if (script.getScriptAsString().contains("INCR")) {
-                    long maxWait = 0L;
-                    for (int i = 2; i <= 3; i++) maxWait = Math.max(maxWait, counts.getOrDefault(keys.get(i), 0L));
-                    if (maxWait > 0L) return -maxWait;
-                    for (int i = 0; i <= 1; i++) {
-                        if (counts.getOrDefault(keys.get(i), 0L) >= 5L) return -60L;
-                    }
-                    for (int i = 0; i <= 1; i++) {
-                        long count = counts.merge(keys.get(i), 1L, Long::sum);
-                        if (count >= 5L) {
-                            long tier = counts.merge(keys.get(i + 4), 1L, Long::sum);
-                            long cooldown = steps[(int) Math.min(tier, steps.length) - 1];
-                            counts.put(keys.get(i + 2), cooldown);
-                            counts.remove(keys.get(i));
-                        }
+            // Enforce single-principal hash tag invariant on every Redis Lua execution
+            String firstTag = keys.getFirst().substring(keys.getFirst().indexOf('{') + 1, keys.getFirst().indexOf('}'));
+            assertThat(firstTag).isNotBlank();
+            for (String k : keys) {
+                assertThat(k.substring(k.indexOf('{') + 1, k.indexOf('}'))).isEqualTo(firstTag);
+            }
+            String body = script.getScriptAsString();
+            synchronized (state) {
+                String failKey = keys.get(0);
+                String lockKey = keys.get(1);
+                Long lockSec = (Long) state.get(lockKey);
+                if (body.contains("ZADD")) {
+                    if (lockSec != null && lockSec > 0L) return -lockSec;
+                    Deque<Long> zset = (Deque<Long>) state.computeIfAbsent(failKey, k -> new ArrayDeque<Long>());
+                    zset.addLast(System.currentTimeMillis());
+                    if (zset.size() >= 5) {
+                        String tierKey = keys.get(2);
+                        long tier = ((Long) state.getOrDefault(tierKey, 0L)) + 1L;
+                        state.put(tierKey, tier);
+                        long cooldown = steps[(int) Math.min(tier, steps.length) - 1];
+                        state.put(lockKey, cooldown);
                     }
                     return 0L;
                 }
-                long maxWait = 0L; long maxCount = 0L;
-                for (int i = 0; i < keys.size(); i += 2) {
-                    maxCount = Math.max(maxCount, counts.getOrDefault(keys.get(i), 0L));
-                    maxWait = Math.max(maxWait, counts.getOrDefault(keys.get(i + 1), 0L));
+                if (body.contains("DEL")) {
+                    if (lockSec == null) {
+                        state.remove(failKey);
+                        state.remove(keys.get(2));
+                        state.remove(keys.get(3));
+                    }
+                    return 0L;
                 }
-                return maxWait > 0L ? -maxWait : maxCount;
+                if (lockSec != null && lockSec > 0L) return -lockSec;
+                Deque<Long> zset = (Deque<Long>) state.get(failKey);
+                return zset == null ? 0L : (long) zset.size();
             }
         });
-        when(redis.delete(anyCollection())).thenAnswer(call -> {
-            ((Collection<String>) call.getArgument(0)).forEach(counts::remove); return 1L;
-        });
-        return counts;
+        return state;
     }
     private LoginRequest login(String account, String password) {
         var req = new LoginRequest(); req.setAccount(account); req.setPassword(password);
@@ -148,22 +155,23 @@ class DeploymentAuthLimitTest {
             verify(ctx.getBean(UserMapper.class), never()).updateBackupPassword(any(), any(), any(), any());
         });
     }
-    @Test void successfulLoginClearsBothCounters() {
+    @Test void successfulLoginClearsBothCountersWhenUnlockedAndPreservesConcurrentLocks() {
         runner.run(ctx -> {
-            var counts = storage(ctx.getBean(StringRedisTemplate.class)); var service = ctx.getBean(AuthService.class);
+            var state = storage(ctx.getBean(StringRedisTemplate.class)); var service = ctx.getBean(AuthService.class);
             var owner = owner(ctx.getBean(PasswordEncoder.class));
             when(ctx.getBean(UserMapper.class).findByAccount(anyString())).thenReturn(owner);
             doAnswer(call -> { ((Device) call.getArgument(0)).setId(7L); return 1; }).when(ctx.getBean(DeviceMapper.class)).insert(any());
             source("192.0.2.1");
             assertThatThrownBy(() -> service.login(login("owner@example.org", "wrong"))).hasMessage("账号或密码错误");
-            assertThat(counts).isNotEmpty();
+            assertThat(state).isNotEmpty();
             assertThat(service.login(login("owner@example.org", "valid-password")).getUserId()).isEqualTo(42L);
-            assertThat(counts).isEmpty();
+            assertThat(state).isEmpty();
+            verify(ctx.getBean(StringRedisTemplate.class), never()).delete(anyCollection());
         });
     }
     @Test void redisFailureDoesNotFallBackToPasswordAuthentication() {
         runner.run(ctx -> {
-            when(ctx.getBean(StringRedisTemplate.class).execute(any(RedisScript.class), anyList()))
+            when(ctx.getBean(StringRedisTemplate.class).execute(any(RedisScript.class), anyList(), any(Object[].class)))
                     .thenThrow(new org.springframework.data.redis.RedisConnectionFailureException("unavailable"));
             source("192.0.2.1");
             assertThatThrownBy(() -> ctx.getBean(AuthService.class).login(login("owner@example.org", "valid-password")))

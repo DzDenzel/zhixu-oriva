@@ -1,7 +1,7 @@
 package com.oriva.account.service;
 
-import com.oriva.account.entity.DeviceLoginApproval;
 import com.oriva.account.mapper.DeviceLoginApprovalMapper;
+import com.oriva.account.mapper.UserMapper;
 import com.oriva.common.BusinessException;
 import com.oriva.common.ErrorCode;
 import com.oriva.common.SseEventPublisher;
@@ -10,20 +10,14 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Isolation;
-import org.springframework.transaction.annotation.Propagation;
-import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
-import java.time.LocalDateTime;
-import java.time.OffsetDateTime;
-import java.time.format.DateTimeFormatter;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -31,7 +25,7 @@ import java.util.Map;
 import java.util.function.LongSupplier;
 
 /**
- * 零外层行锁独立 {@code REQUIRES_NEW} 审批失败尝试记录器 + 跨单号 Redis 阶梯冷却（1m -> 2m -> 5m -> 15m）失败熔断预算（§2.3 不变量 4）。
+ * 零外层行锁独立 {@code REQUIRES_NEW} 审批失败尝试记录器 + 单槽 Hash-Tag 15 分钟滚动 ZSET 阶梯冷却（1m -> 2m -> 5m -> 15m）失败熔断预算（§2.3 不变量 4）。
  */
 @Service
 public class ApprovalAttemptRecorder {
@@ -43,94 +37,126 @@ public class ApprovalAttemptRecorder {
     private static final long[] COOLDOWN_STEPS_SECONDS = {60L, 120L, 300L, 900L};
     private static final Duration FAIL_WINDOW = Duration.ofMinutes(15);
     private static final Duration TIER_WINDOW = Duration.ofHours(1);
+    private static final long SYNTHETIC_EPOCH_BASE_MS = 1_700_000_000_000L;
 
-    private static final String FAIL_USER_PREFIX = "approval:fail:user:";
-    private static final String FAIL_IP_PREFIX = "approval:fail:ip:";
-    private static final String LOCK_USER_PREFIX = "approval:lock:user:";
-    private static final String LOCK_IP_PREFIX = "approval:lock:ip:";
-    private static final String TIER_USER_PREFIX = "approval:tier:user:";
-    private static final String TIER_IP_PREFIX = "approval:tier:ip:";
-
-    private static final RedisScript<Long> CHECK_COOLDOWN_SCRIPT = RedisScript.of("""
-            local remaining = 0
-            for i = 1, #KEYS, 2 do
-                local ttl = redis.call('PTTL', KEYS[i + 1])
-                if ttl < 0 and tonumber(redis.call('GET', KEYS[i]) or '0') >= tonumber(ARGV[1]) then
-                    ttl = redis.call('PTTL', KEYS[i])
-                end
-                remaining = math.max(remaining, ttl >= 0 and math.max(1, math.ceil(ttl / 1000)) or 0)
-            end
-            return remaining
-            """, Long.class);
-
-    private static final RedisScript<Long> RECORD_FAIL_SCRIPT = RedisScript.of("""
-            local remaining = 0
-            for i = 2, #KEYS, 3 do
-                local ttl = redis.call('PTTL', KEYS[i])
-                if ttl >= 0 then
-                    remaining = math.max(remaining, math.max(1, math.ceil(ttl / 1000)))
-                end
-            end
-            if remaining > 0 then
-                return remaining
-            end
-            for i = 1, #KEYS, 3 do
-                local count = redis.call('INCR', KEYS[i])
-                if count == 1 then
-                    redis.call('EXPIRE', KEYS[i], ARGV[2])
-                end
-                if count >= tonumber(ARGV[1]) then
-                    local tier = redis.call('INCR', KEYS[i + 2])
-                    redis.call('EXPIRE', KEYS[i + 2], ARGV[3])
-                    local cooldown = tonumber(ARGV[3 + math.max(1, math.min(tier, #ARGV - 3))])
-                    redis.call('SET', KEYS[i + 1], cooldown, 'EX', cooldown)
-                    redis.call('DEL', KEYS[i])
-                    remaining = math.max(remaining, cooldown)
-                end
-            end
-            return remaining
-            """, Long.class);
-
-    private static final RedisScript<Long> CLEAR_ON_SUCCESS_SCRIPT = RedisScript.of("""
-            for i = 1, #KEYS, 3 do
-                if redis.call('PTTL', KEYS[i + 1]) < 0 then
-                    redis.call('DEL', KEYS[i], KEYS[i + 2])
-                end
+    // Single-principal hash-tagged KEYS: [approval:{tag}:fail, approval:{tag}:lock]
+    private static final RedisScript<Long> CHECK_COOLDOWN_ONE = RedisScript.of("""
+            local pttl = redis.call('PTTL', KEYS[2])
+            if pttl >= 0 then
+                return math.max(1, math.ceil(pttl / 1000))
             end
             return 0
             """, Long.class);
 
-    private final DeviceLoginApprovalMapper approvalMapper;
+    // Single-principal hash-tagged KEYS: [approval:{tag}:fail, approval:{tag}:lock, approval:{tag}:tier, approval:{tag}:seq]
+    // ARGV: [overrideNowMs, limit, failWindowMs, tierWindowSec, 60, 120, 300, 900]
+    private static final RedisScript<Long> RECORD_FAIL_ONE = RedisScript.of("""
+            local pttl = redis.call('PTTL', KEYS[2])
+            if pttl >= 0 then
+                return math.max(1, math.ceil(pttl / 1000))
+            end
+            local nowMs = tonumber(ARGV[1])
+            if not nowMs or nowMs <= 0 then
+                local t = redis.call('TIME')
+                nowMs = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+            end
+            local limit = tonumber(ARGV[2])
+            local windowMs = tonumber(ARGV[3])
+            local tierWindowSec = tonumber(ARGV[4])
+            redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', string.format('%.0f', nowMs - windowMs))
+            local seq = redis.call('INCR', KEYS[4])
+            redis.call('PEXPIRE', KEYS[4], windowMs)
+            local score = string.format('%.0f', nowMs)
+            redis.call('ZADD', KEYS[1], score, score .. ':' .. tostring(seq))
+            redis.call('PEXPIRE', KEYS[1], windowMs)
+            local count = redis.call('ZCARD', KEYS[1])
+            if count >= limit then
+                local tier = redis.call('INCR', KEYS[3])
+                redis.call('EXPIRE', KEYS[3], tierWindowSec)
+                local idx = math.max(1, math.min(tier, #ARGV - 4))
+                local cooldown = tonumber(ARGV[4 + idx])
+                redis.call('SET', KEYS[2], tostring(cooldown), 'EX', cooldown)
+                return cooldown
+            end
+            return 0
+            """, Long.class);
+
+    // Single-principal hash-tagged KEYS: [approval:{tag}:fail, approval:{tag}:lock, approval:{tag}:tier, approval:{tag}:seq]
+    private static final RedisScript<Long> CLEAR_ON_SUCCESS_ONE = RedisScript.of("""
+            if redis.call('PTTL', KEYS[2]) < 0 then
+                redis.call('DEL', KEYS[1], KEYS[3], KEYS[4])
+            end
+            return 0
+            """, Long.class);
+
     private final StringRedisTemplate redis;
-    private final SseEventPublisher sseEventPublisher;
+    private final ApprovalAttemptTxService attemptTxService;
     private final LongSupplier nanoTime;
-    private final Map<String, LocalCounter> localCounters = new HashMap<>();
+    private final boolean customClock;
+
+    private final Object localMonitor = new Object();
+    private final Map<String, Deque<Long>> localFails = new HashMap<>();
+    private final Map<String, Long> localLocks = new HashMap<>();
+    private final Map<String, LocalTier> localTiers = new HashMap<>();
 
     @Value("${oriva.deployment.enabled:false}")
     private boolean deploymentEnabled;
+
+    public ApprovalAttemptRecorder(
+            DeviceLoginApprovalMapper approvalMapper,
+            StringRedisTemplate redis,
+            SseEventPublisher sseEventPublisher) {
+        this(approvalMapper, redis, sseEventPublisher, System::nanoTime, false, null, null);
+    }
 
     @Autowired
     public ApprovalAttemptRecorder(
             DeviceLoginApprovalMapper approvalMapper,
             @Autowired(required = false) StringRedisTemplate redis,
-            @Autowired(required = false) SseEventPublisher sseEventPublisher) {
-        this(approvalMapper, redis, sseEventPublisher, System::nanoTime);
+            @Autowired(required = false) SseEventPublisher sseEventPublisher,
+            @Autowired(required = false) UserMapper userMapper,
+            @Autowired(required = false) ApprovalAttemptTxService attemptTxService) {
+        this(approvalMapper, redis, sseEventPublisher, System::nanoTime, false, userMapper, attemptTxService);
     }
 
-    ApprovalAttemptRecorder(DeviceLoginApprovalMapper approvalMapper, StringRedisTemplate redis,
-                            SseEventPublisher sseEventPublisher, LongSupplier nanoTime) {
-        this.approvalMapper = approvalMapper;
+    ApprovalAttemptRecorder(
+            DeviceLoginApprovalMapper approvalMapper,
+            StringRedisTemplate redis,
+            SseEventPublisher sseEventPublisher,
+            LongSupplier nanoTime) {
+        this(approvalMapper, redis, sseEventPublisher, nanoTime, true, null, null);
+    }
+
+    ApprovalAttemptRecorder(
+            DeviceLoginApprovalMapper approvalMapper,
+            StringRedisTemplate redis,
+            SseEventPublisher sseEventPublisher,
+            LongSupplier nanoTime,
+            UserMapper userMapper,
+            ApprovalAttemptTxService attemptTxService) {
+        this(approvalMapper, redis, sseEventPublisher, nanoTime, true, userMapper, attemptTxService);
+    }
+
+    private ApprovalAttemptRecorder(
+            DeviceLoginApprovalMapper approvalMapper,
+            StringRedisTemplate redis,
+            SseEventPublisher sseEventPublisher,
+            LongSupplier nanoTime,
+            boolean customClock,
+            UserMapper userMapper,
+            ApprovalAttemptTxService attemptTxService) {
         this.redis = redis;
-        this.sseEventPublisher = sseEventPublisher;
-        this.nanoTime = nanoTime;
+        this.nanoTime = nanoTime != null ? nanoTime : System::nanoTime;
+        this.customClock = customClock && nanoTime != null;
+        this.attemptTxService = attemptTxService != null
+                ? attemptTxService
+                : new ApprovalAttemptTxService(approvalMapper, userMapper, sseEventPublisher);
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW, isolation = Isolation.READ_COMMITTED)
     public AttemptFailureResult recordDecisionFailure(String requestId, Long approverDeviceId, String clientIp) {
         return recordFailure(requestId, approverDeviceId, clientIp, true);
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW, isolation = Isolation.READ_COMMITTED)
     public AttemptFailureResult recordFallbackFailure(String requestId, String clientIp) {
         return recordFailure(requestId, null, clientIp, false);
     }
@@ -140,29 +166,43 @@ public class ApprovalAttemptRecorder {
     }
 
     public long remainingCooldownSeconds(Long userId, String clientIp) {
-        var keys = principalKeys(userId, clientIp, false);
+        List<String> tags = principalTags(userId, clientIp);
+        if (tags.isEmpty()) {
+            return 0L;
+        }
         if (redis != null) {
-            return executeLimiterScript(redis, CHECK_COOLDOWN_SCRIPT, keys, Integer.toString(GLOBAL_FAILURE_LIMIT));
+            long remaining = 0L;
+            for (String tag : tags) {
+                long ttlSec = executeLimiterScript(redis, CHECK_COOLDOWN_ONE, readKeys(tag));
+                remaining = Math.max(remaining, ttlSec);
+            }
+            return remaining;
         }
         requireLocalMode();
-        synchronized (localCounters) {
-            return localCooldown(keys, 2, discardExpiredCounters());
+        synchronized (localMonitor) {
+            long now = pruneLocalState();
+            return localCooldownForTags(tags, now);
         }
     }
 
     public void clearCooldown(Long userId, String clientIp) {
-        var keys = principalKeys(userId, clientIp, true);
+        List<String> tags = principalTags(userId, clientIp);
+        if (tags.isEmpty()) {
+            return;
+        }
         if (redis != null) {
-            executeLimiterScript(redis, CLEAR_ON_SUCCESS_SCRIPT, keys);
+            for (String tag : tags) {
+                executeLimiterScript(redis, CLEAR_ON_SUCCESS_ONE, slotKeys(tag));
+            }
             return;
         }
         requireLocalMode();
-        synchronized (localCounters) {
-            discardExpiredCounters();
-            for (int i = 0; i < keys.size(); i += 3) {
-                if (!localCounters.containsKey(keys.get(i + 1))) {
-                    localCounters.remove(keys.get(i));
-                    localCounters.remove(keys.get(i + 2));
+        synchronized (localMonitor) {
+            pruneLocalState();
+            for (String tag : tags) {
+                if (!localLocks.containsKey(tag)) {
+                    localFails.remove(tag);
+                    localTiers.remove(tag);
                 }
             }
         }
@@ -176,69 +216,66 @@ public class ApprovalAttemptRecorder {
     }
 
     private AttemptFailureResult recordFailure(String requestId, Long approverDeviceId, String clientIp, boolean decisionPath) {
-        DeviceLoginApproval row = approvalMapper.findByRequestIdForUpdate(requestId);
-        if (row == null || !"PENDING".equals(row.getStatus())
-                || (row.getExpiresAt() != null && !row.getExpiresAt().isAfter(LocalDateTime.now()))) {
-            throw new BusinessException(ErrorCode.APPROVAL_REJECTED_OR_EXPIRED);
-        }
-        int updated = decisionPath
-                ? approvalMapper.incrementDecisionAttemptsCas(row.getId())
-                : approvalMapper.incrementFallbackAttemptsCas(row.getId());
-        if (updated != 1) {
-            throw new BusinessException(ErrorCode.APPROVAL_REJECTED_OR_EXPIRED);
-        }
+        // Step 1: Commit durable SQL attempt increment in its own isolated REQUIRES_NEW transaction (ZERO Redis calls inside!).
+        ApprovalAttemptTxService.SqlAttemptOutcome sqlOutcome =
+                attemptTxService.recordSqlAttemptInNewTx(requestId, approverDeviceId, decisionPath);
 
-        int nextAttempts = (decisionPath
-                ? (row.getDecisionAttempts() == null ? 0 : row.getDecisionAttempts())
-                : (row.getFallbackAttempts() == null ? 0 : row.getFallbackAttempts())) + 1;
-        int threshold = decisionPath ? DECISION_FAILURE_LIMIT : FALLBACK_FAILURE_LIMIT;
-        boolean deniedNow = nextAttempts >= threshold;
-
-        long cooldownSeconds = incrementGlobalFailBudget(row.getUserId(), clientIp);
+        // Step 2: Outside any DB transaction, update rolling 15-min Redis/local global failure budget.
+        // If Redis throws or returns null, Step 1's SQL increment remains durably committed while 1429 fails closed.
+        long cooldownSeconds = incrementGlobalFailBudget(sqlOutcome.userId(), clientIp);
         boolean globalTripped = cooldownSeconds > 0L;
+
+        // Step 3: Only when global budget trips, expire all pending approvals in a fresh REQUIRES_NEW transaction
+        // obeying canonical lock order (users FOR UPDATE -> device_login_approvals).
         if (globalTripped) {
-            approvalMapper.expireAllPendingForUser(row.getUserId());
+            attemptTxService.expireAllPendingForUserInCanonicalOrder(sqlOutcome.userId());
         }
 
-        if (deniedNow && sseEventPublisher != null) {
-            final Long userId = row.getUserId();
-            final String reqId = row.getRequestId();
-            final String resolvedAt = OffsetDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
-            runAfterCommit(() -> sseEventPublisher.publishApprovalResolved(
-                    userId,
-                    new SseEventPublisher.ApprovalResolvedPayload(reqId, "DENIED", approverDeviceId, resolvedAt)
-            ));
-        }
-
-        return new AttemptFailureResult(deniedNow, globalTripped, cooldownSeconds);
+        return new AttemptFailureResult(sqlOutcome.deniedNow(), globalTripped, cooldownSeconds);
     }
 
     private long incrementGlobalFailBudget(Long userId, String clientIp) {
-        var keys = principalKeys(userId, clientIp, true);
+        List<String> tags = principalTags(userId, clientIp);
+        if (tags.isEmpty()) {
+            return 0L;
+        }
         if (redis != null) {
-            var args = new ArrayList<String>();
-            args.add(Integer.toString(GLOBAL_FAILURE_LIMIT));
-            args.add(Long.toString(FAIL_WINDOW.toSeconds()));
-            args.add(Long.toString(TIER_WINDOW.toSeconds()));
-            for (long cooldown : COOLDOWN_STEPS_SECONDS) {
-                args.add(Long.toString(cooldown));
+            long activeLock = 0L;
+            for (String tag : tags) {
+                activeLock = Math.max(activeLock, executeLimiterScript(redis, CHECK_COOLDOWN_ONE, readKeys(tag)));
             }
-            return executeLimiterScript(redis, RECORD_FAIL_SCRIPT, keys, args.toArray());
+            if (activeLock > 0L) {
+                return activeLock;
+            }
+            Object[] args = buildRecordFailArgs();
+            long remaining = 0L;
+            for (String tag : tags) {
+                long cooldown = executeLimiterScript(redis, RECORD_FAIL_ONE, slotKeys(tag), args);
+                remaining = Math.max(remaining, cooldown);
+            }
+            return remaining;
         }
         requireLocalMode();
-        synchronized (localCounters) {
-            long now = discardExpiredCounters();
-            long remaining = localCooldown(keys, 3, now);
-            if (remaining > 0) {
+        synchronized (localMonitor) {
+            long now = pruneLocalState();
+            long remaining = localCooldownForTags(tags, now);
+            if (remaining > 0L) {
                 return remaining;
             }
-            for (int i = 0; i < keys.size(); i += 3) {
-                String failKey = keys.get(i);
-                if (incrementLocalCounter(failKey, now, FAIL_WINDOW, false) >= GLOBAL_FAILURE_LIMIT) {
-                    int tier = incrementLocalCounter(keys.get(i + 2), now, TIER_WINDOW, true);
-                    long cooldown = COOLDOWN_STEPS_SECONDS[Math.min(tier, COOLDOWN_STEPS_SECONDS.length) - 1];
-                    localCounters.put(keys.get(i + 1), new LocalCounter(0, now + Duration.ofSeconds(cooldown).toNanos()));
-                    localCounters.remove(failKey);
+            long failWindowNanos = FAIL_WINDOW.toNanos();
+            long tierWindowNanos = TIER_WINDOW.toNanos();
+            for (String tag : tags) {
+                Deque<Long> window = localFails.computeIfAbsent(tag, k -> new ArrayDeque<>());
+                while (!window.isEmpty() && now - window.peekFirst() >= failWindowNanos) {
+                    window.pollFirst();
+                }
+                window.addLast(now);
+                if (window.size() >= GLOBAL_FAILURE_LIMIT) {
+                    LocalTier prev = localTiers.get(tag);
+                    int nextTier = (prev == null ? 0 : prev.tier()) + 1;
+                    localTiers.put(tag, new LocalTier(nextTier, now + tierWindowNanos));
+                    long cooldown = COOLDOWN_STEPS_SECONDS[Math.min(nextTier, COOLDOWN_STEPS_SECONDS.length) - 1];
+                    localLocks.put(tag, now + Duration.ofSeconds(cooldown).toNanos());
                     remaining = Math.max(remaining, cooldown);
                 }
             }
@@ -246,51 +283,71 @@ public class ApprovalAttemptRecorder {
         }
     }
 
-    private long discardExpiredCounters() {
+    private Object[] buildRecordFailArgs() {
+        String overrideNowMs = customClock
+                ? Long.toString(SYNTHETIC_EPOCH_BASE_MS + (nanoTime.getAsLong() / 1_000_000L))
+                : "0";
+        var args = new ArrayList<String>(4 + COOLDOWN_STEPS_SECONDS.length);
+        args.add(overrideNowMs);
+        args.add(Integer.toString(GLOBAL_FAILURE_LIMIT));
+        args.add(Long.toString(FAIL_WINDOW.toMillis()));
+        args.add(Long.toString(TIER_WINDOW.toSeconds()));
+        for (long cooldown : COOLDOWN_STEPS_SECONDS) {
+            args.add(Long.toString(cooldown));
+        }
+        return args.toArray();
+    }
+
+    private long pruneLocalState() {
         long now = nanoTime.getAsLong();
-        localCounters.values().removeIf(counter -> now - counter.expiresAt() >= 0);
+        long failWindowNanos = FAIL_WINDOW.toNanos();
+        localLocks.entrySet().removeIf(entry -> now - entry.getValue() >= 0L);
+        localTiers.entrySet().removeIf(entry -> now - entry.getValue().expiresAt() >= 0L);
+        var it = localFails.entrySet().iterator();
+        while (it.hasNext()) {
+            Deque<Long> q = it.next().getValue();
+            while (!q.isEmpty() && now - q.peekFirst() >= failWindowNanos) {
+                q.pollFirst();
+            }
+            if (q.isEmpty()) {
+                it.remove();
+            }
+        }
         return now;
     }
 
-    private long localCooldown(List<String> keys, int stride, long now) {
-        long remaining = 0;
-        for (int i = 1; i < keys.size(); i += stride) {
-            LocalCounter lock = localCounters.get(keys.get(i));
-            if (lock != null) {
-                remaining = Math.max(remaining, Math.ceilDiv(lock.expiresAt() - now, 1_000_000_000L));
+    private long localCooldownForTags(List<String> tags, long now) {
+        long remaining = 0L;
+        for (String tag : tags) {
+            Long expiresAt = localLocks.get(tag);
+            if (expiresAt != null && expiresAt - now > 0L) {
+                remaining = Math.max(remaining, Math.max(1L, Math.ceilDiv(expiresAt - now, 1_000_000_000L)));
             }
         }
         return remaining;
     }
 
-    private int incrementLocalCounter(String key, long now, Duration window, boolean refreshExpiry) {
-        LocalCounter previous = localCounters.get(key);
-        int count = previous == null ? 1 : previous.count() + 1;
-        long expiresAt = previous == null || refreshExpiry ? now + window.toNanos() : previous.expiresAt();
-        localCounters.put(key, new LocalCounter(count, expiresAt));
-        return count;
-    }
+    private record LocalTier(int tier, long expiresAt) {}
 
-    private record LocalCounter(int count, long expiresAt) {}
-
-    private static List<String> principalKeys(Long userId, String clientIp, boolean includeTier) {
-        var keys = new ArrayList<String>(6);
+    static List<String> principalTags(Long userId, String clientIp) {
+        var tags = new ArrayList<String>(2);
         if (userId != null) {
-            keys.add(FAIL_USER_PREFIX + userId);
-            keys.add(LOCK_USER_PREFIX + userId);
-            if (includeTier) {
-                keys.add(TIER_USER_PREFIX + userId);
-            }
+            tags.add("user:" + userId);
         }
         if (clientIp != null && !clientIp.isBlank()) {
-            String ipHash = sha256(clientIp);
-            keys.add(FAIL_IP_PREFIX + ipHash);
-            keys.add(LOCK_IP_PREFIX + ipHash);
-            if (includeTier) {
-                keys.add(TIER_IP_PREFIX + ipHash);
-            }
+            tags.add("ip:" + sha256(clientIp));
         }
-        return keys;
+        return tags;
+    }
+
+    static List<String> readKeys(String principalTag) {
+        String prefix = "approval:{" + principalTag + "}";
+        return List.of(prefix + ":fail", prefix + ":lock");
+    }
+
+    static List<String> slotKeys(String principalTag) {
+        String prefix = "approval:{" + principalTag + "}";
+        return List.of(prefix + ":fail", prefix + ":lock", prefix + ":tier", prefix + ":seq");
     }
 
     private void requireLocalMode() {
@@ -314,19 +371,6 @@ public class ApprovalAttemptRecorder {
 
     static BusinessException limiterUnavailable() {
         return new BusinessException(ErrorCode.TOO_MANY_REQUESTS, "审批限流服务暂不可用，请稍后再试");
-    }
-
-    private static void runAfterCommit(Runnable task) {
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    task.run();
-                }
-            });
-        } else {
-            task.run();
-        }
     }
 
     private static String sha256(String value) {

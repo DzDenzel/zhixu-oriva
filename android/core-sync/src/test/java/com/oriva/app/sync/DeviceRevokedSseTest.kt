@@ -170,4 +170,81 @@ class DeviceRevokedSseTest {
         assertEquals(20L, TokenStore.deviceId)
         assertFalse(TokenStore.state.value.signedOut)
     }
+
+    @Test
+    fun adoptedClaimedDeviceUidPersistsPerAccountAcrossSignOutIsolatesOtherAccountsAndClearsOnSelfRevoke() = withTempStore { store ->
+        val serverA = ConnectionConfig(
+            instanceLabel = "ServerA",
+            apiBaseUrl = "https://oriva-a.example.com/api/v1/",
+            pluginsCatalogUrl = "https://oriva-a.example.com/api/v1/plugins/catalog/",
+            lanAllowed = false,
+        )
+        val serverB = ConnectionConfig(
+            instanceLabel = "ServerB",
+            apiBaseUrl = "https://oriva-b.example.com/api/v1/",
+            pluginsCatalogUrl = "https://oriva-b.example.com/api/v1/plugins/catalog/",
+            lanAllowed = false,
+        )
+        TokenStore.restore(store)
+        TokenStore.changeConnection(store, serverA)
+
+        val claimedAlice = "claimed-0123456789abcdef0123456789abcdef"
+        val claimedBob = "claimed-fedcba9876543210fedcba9876543210"
+        val rawHwUid = "android-hw-id-001"
+
+        // Account A claims replacement deviceUid on Server A
+        TokenStore.save(
+            store,
+            AuthSession("tok-alice", userId = 101L, deviceId = 501L, signedIn = true, deviceUid = claimedAlice),
+        )
+        TokenStore.recordAdoptedDeviceUid(store, serverA.apiBaseUrl, "  Alice@Example.com ", 101L, claimedAlice)
+        TokenStore.recordAdoptedDeviceUid(store, serverA.apiBaseUrl, "bob@example.com", 202L, claimedBob)
+
+        assertEquals(claimedAlice, TokenStore.deviceUid)
+        assertEquals(
+            claimedAlice,
+            TokenStore.resolveAdoptedDeviceUid(store, serverA.apiBaseUrl, "alice@example.com", rawHwUid),
+        )
+        assertEquals(
+            claimedAlice,
+            TokenStore.resolveAdoptedDeviceUidByUser(store, serverA.apiBaseUrl, 101L, rawHwUid),
+        )
+        // Other accounts on the same phone and same account on a different server are isolated
+        assertEquals(
+            rawHwUid,
+            TokenStore.resolveAdoptedDeviceUid(store, serverA.apiBaseUrl, "charlie@example.com", rawHwUid),
+        )
+        assertEquals(
+            rawHwUid,
+            TokenStore.resolveAdoptedDeviceUid(store, serverB.apiBaseUrl, "alice@example.com", rawHwUid),
+        )
+
+        // Normal signOut preserves adopted claimed-* UID so repeat PoP login resolves claimed-*
+        TokenStore.signOut(store)
+        assertEquals(
+            claimedAlice,
+            TokenStore.resolveAdoptedDeviceUid(store, serverA.apiBaseUrl, "ALICE@example.com", rawHwUid),
+        )
+
+        // Self-revocation (device.revoked / signOutIfMatches) clears ONLY the revoked account's adopted UID
+        TokenStore.save(
+            store,
+            AuthSession("tok-alice-2", userId = 101L, deviceId = 501L, signedIn = true, deviceUid = claimedAlice),
+        )
+        val epoch = TokenStore.currentFenceEpoch()
+        assertTrue(TokenStore.signOutIfMatches(store, "tok-alice-2", 501L, epoch))
+        assertEquals(
+            rawHwUid,
+            TokenStore.resolveAdoptedDeviceUid(store, serverA.apiBaseUrl, "alice@example.com", rawHwUid),
+        )
+        assertEquals(
+            rawHwUid,
+            TokenStore.resolveAdoptedDeviceUidByUser(store, serverA.apiBaseUrl, 101L, rawHwUid),
+        )
+        // Bob's adopted UID on the same phone remains intact
+        assertEquals(
+            claimedBob,
+            TokenStore.resolveAdoptedDeviceUid(store, serverA.apiBaseUrl, "bob@example.com", rawHwUid),
+        )
+    }
 }

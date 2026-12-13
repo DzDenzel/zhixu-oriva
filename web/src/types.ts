@@ -24,6 +24,7 @@ export interface AuthResponse {
   token: string | null;
   userId: number;
   deviceId: number | null;
+  deviceUid?: string | null;
   guestUserId?: number | null;
   approvalStatus?: 'APPROVED' | 'PENDING_APPROVAL';
   approvalRequestId?: string | null;

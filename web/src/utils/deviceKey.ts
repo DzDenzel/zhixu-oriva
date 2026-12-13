@@ -60,6 +60,37 @@ function base64(bytes: ArrayBuffer): string {
   return btoa(String.fromCharCode(...new Uint8Array(bytes)));
 }
 
+/**
+ * 将现有设备密钥对（非导出 ECDSA P-256 CryptoKeyPair）通过 IndexedDB 结构化克隆复制至认领后的新 deviceUid，
+ * 同时完整保留原 fromDeviceUid 条目，确保同浏览器其他账号或游客会话绝不丢失原有密钥。
+ */
+export async function migrateDeviceKey(fromDeviceUid: string, toDeviceUid: string): Promise<boolean> {
+  if (!fromDeviceUid || !toDeviceUid || fromDeviceUid === toDeviceUid) return false;
+  if (!globalThis.crypto?.subtle || !globalThis.indexedDB) return false;
+  let db: IDBDatabase;
+  try {
+    db = await openKeystore();
+  } catch {
+    return false;
+  }
+  try {
+    const sourceKey = await readKey(db, fromDeviceUid);
+    if (!sourceKey) return false;
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(storeName, 'readwrite');
+      tx.objectStore(storeName).put(sourceKey, toDeviceUid);
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+      tx.onerror = () => reject(tx.error);
+    });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    db.close();
+  }
+}
+
 export async function createDeviceProof(
   deviceUid: string,
   fields: readonly string[],

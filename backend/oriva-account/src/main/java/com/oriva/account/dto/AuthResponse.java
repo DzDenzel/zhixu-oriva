@@ -19,6 +19,7 @@ public class AuthResponse {
     private String token;
     private Long userId;
     private Long deviceId;
+    private String deviceUid;
 
     /** 设备此前绑定的匿名用户 ID（登录/claim 场景，供客户端调用 /auth/merge；可空）。 */
     private Long guestUserId;

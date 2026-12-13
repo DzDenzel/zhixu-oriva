@@ -19,6 +19,8 @@ import com.oriva.common.CoarseLocationResolver;
 import com.oriva.common.ErrorCode;
 import com.oriva.common.SseEventPublisher;
 import com.oriva.common.auth.UserContext;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -37,6 +39,8 @@ import java.util.Objects;
  */
 @Service
 public class ApprovalService {
+
+    private static final Logger log = LoggerFactory.getLogger(ApprovalService.class);
 
     private final DeviceLoginApprovalMapper approvalMapper;
     private final UserMapper userMapper;
@@ -161,7 +165,7 @@ public class ApprovalService {
         ApprovalDecisionResult result = commitTxService.commitDecisionInStrictLockOrder(
                 userId, approverDeviceId, requestId, resolvedStatus, "TRUSTED_DEVICE");
         if ("APPROVED".equals(resolvedStatus)) {
-            attemptRecorder.clearCooldown(userId, clientIp);
+            clearCooldownBestEffort(userId, clientIp);
         }
         return result;
     }
@@ -252,7 +256,7 @@ public class ApprovalService {
         }
 
         ApprovalDecisionResult result = commitTxService.commitFallbackApprovalInTx(userId, requestId, req.getCode(), clientIp);
-        attemptRecorder.clearCooldown(userId, clientIp);
+        clearCooldownBestEffort(userId, clientIp);
         return result;
     }
 
@@ -284,7 +288,7 @@ public class ApprovalService {
         String resolvedStatus = "APPROVE".equals(decision) ? "APPROVED" : "DENIED";
         ApprovalDecisionResult result = commitTxService.commitAdminConsoleResolveInTx(requestId, resolvedStatus);
         if ("APPROVED".equals(resolvedStatus)) {
-            attemptRecorder.clearCooldown(snapshot.getUserId(), null);
+            clearCooldownBestEffort(snapshot.getUserId(), null);
         }
         return result;
     }
@@ -342,6 +346,14 @@ public class ApprovalService {
     @Scheduled(cron = "0 15 3 * * *")
     public void cleanupExpiredApprovals() {
         approvalMapper.cleanupExpiredOlderThan7Days();
+    }
+
+    private void clearCooldownBestEffort(Long userId, String clientIp) {
+        try {
+            attemptRecorder.clearCooldown(userId, clientIp);
+        } catch (RuntimeException ex) {
+            log.warn("Post-commit approval cooldown clear failed for userId={}: {}", userId, ex.getMessage());
+        }
     }
 
     private void enforceGlobalApprovalRateLimit(Long userId, String clientIp) {

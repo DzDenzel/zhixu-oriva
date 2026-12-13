@@ -794,7 +794,67 @@ class AuthServiceTest {
         AuthResponse touchRes = authService.deviceRegister(deviceReq("uid-dep-up", longModel, "android"));
         assertThat(depDevice.getDeviceName()).hasSize(80);
         assertThat(touchRes.getToken()).isEqualTo(validToken);
+        assertThat(touchRes.getDeviceUid()).isEqualTo("uid-dep-up");
         verify(deviceMapper).updateDeviceName(504L, 20L, "A".repeat(80));
+    }
+
+    @Test
+    void claimedReplacementDeviceReturnsClaimedDeviceUidAndAllowsDirectRepeatPopLogin() {
+        User user = new User();
+        user.setId(30L);
+        user.setEmail("reinstall@example.org");
+        user.setPasswordHash("encoded");
+        user.setInitialDeviceClaimed(true);
+        when(userMapper.findByAccount("reinstall@example.org")).thenReturn(user);
+        when(userMapper.findByIdForUpdate(30L)).thenReturn(user);
+        when(passwordEncoder.matches("pw", "encoded")).thenReturn(true);
+
+        var oldKp = generateP256KeyPair();
+        String oldPub = java.util.Base64.getEncoder().encodeToString(oldKp.getPublic().getEncoded());
+        Device oldDevice = device(901L, 30L, "android-hw-uid");
+        oldDevice.setDevicePublicKey(oldPub);
+        oldDevice.setIsPrimary(true);
+        when(deviceMapper.findByDeviceUid("android-hw-uid")).thenReturn(oldDevice);
+        when(deviceMapper.findByIdForUpdate(901L)).thenReturn(oldDevice);
+        when(deviceMapper.countByUserId(30L)).thenReturn(1);
+        doAnswer(inv -> {
+            ((Device) inv.getArgument(0)).setId(902L);
+            return 1;
+        }).when(deviceMapper).insert(any(Device.class));
+
+        var newKp = generateP256KeyPair();
+        String newPub = java.util.Base64.getEncoder().encodeToString(newKp.getPublic().getEncoded());
+
+        // Claiming replacement device for same userId allocates fresh claimed-* UID and returns it in AuthResponse
+        AuthService.BindDeviceResult claimed = authService.bindDeviceForClaim(
+                "android-hw-uid", "Pixel 9 · Android 15", "android",
+                30L, newPub, "198.51.100.1", "Local", 901L);
+        AuthResponse claimResp = authService.buildAuth(claimed.device(), claimed.transferredGuestUserId());
+
+        String adoptedUid = claimResp.getDeviceUid();
+        assertThat(adoptedUid).startsWith("claimed-").hasSize(40);
+        assertThat(claimResp.getDeviceId()).isEqualTo(902L);
+
+        // Subsequent PoP login adopting that claimed-* deviceUid + newKp succeeds directly (APPROVED, zero loop!)
+        LoginChallengeService challengeService = new LoginChallengeService();
+        ReflectionTestUtils.setField(authService, "loginChallengeService", challengeService);
+        when(deviceMapper.findByDeviceUid(adoptedUid)).thenReturn(claimed.device());
+        when(deviceMapper.findByIdForUpdate(902L)).thenReturn(claimed.device());
+        when(deviceMapper.updateOwned(any(Device.class))).thenReturn(1);
+
+        var chl = challengeService.issue(adoptedUid);
+        LoginRequest repeatLogin = loginReq("reinstall@example.org", "pw", null);
+        repeatLogin.setDeviceUid(adoptedUid);
+        repeatLogin.setDevicePublicKey(newPub);
+        repeatLogin.setChallengeId(chl.challengeId());
+        repeatLogin.setDeviceSignature(signP256(newKp.getPrivate(),
+                "ORIVA-LOGIN-POP-V1\nreinstall@example.org\n" + adoptedUid + "\n" + chl.challengeId() + "\n" + chl.challengeNonce()));
+
+        AuthResponse repeatResp = authService.login(repeatLogin);
+        assertThat(repeatResp.getApprovalStatus()).isEqualTo("APPROVED");
+        assertThat(repeatResp.getDeviceId()).isEqualTo(902L);
+        assertThat(repeatResp.getDeviceUid()).isEqualTo(adoptedUid);
+        assertThat(repeatResp.getToken()).isNotBlank();
     }
 
     private static java.security.KeyPair generateP256KeyPair() {
