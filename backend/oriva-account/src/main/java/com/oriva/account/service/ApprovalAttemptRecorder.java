@@ -172,9 +172,29 @@ public class ApprovalAttemptRecorder {
         }
         if (redis != null) {
             long remaining = 0L;
+            long userCooldown = 0L;
+            RuntimeException deferredError = null;
             for (String tag : tags) {
-                long ttlSec = executeLimiterScript(redis, CHECK_COOLDOWN_ONE, readKeys(tag));
-                remaining = Math.max(remaining, ttlSec);
+                try {
+                    long ttlSec = executeLimiterScript(redis, CHECK_COOLDOWN_ONE, readKeys(tag));
+                    remaining = Math.max(remaining, ttlSec);
+                    if (tag.startsWith("user:")) {
+                        userCooldown = ttlSec;
+                    }
+                } catch (RuntimeException ex) {
+                    if (deferredError == null) {
+                        deferredError = ex;
+                    }
+                }
+            }
+            if (userId != null && (userCooldown > 0L || (remaining > 0L && deferredError != null))) {
+                attemptTxService.expireAllPendingForUserInCanonicalOrder(userId);
+            }
+            if (deferredError != null) {
+                if (remaining > 0L) {
+                    throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS, formatCooldownMessage(remaining));
+                }
+                throw deferredError;
             }
             return remaining;
         }

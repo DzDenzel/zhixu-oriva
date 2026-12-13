@@ -22,6 +22,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -57,6 +59,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
@@ -584,6 +587,121 @@ class ApprovalAttemptRecorderTest {
                 .satisfies(ex -> assertThat(((BusinessException) ex).getCode())
                         .isEqualTo(ErrorCode.TOO_MANY_REQUESTS.getCode()))
                 .hasMessage("审批尝试过于频繁，请 5 分钟后重试");
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = IpCooldownRead.class, names = {"NULL_RESULT", "CONNECTION_FAILURE"})
+    void preflightExpiresPendingApprovalsAndPreservesUserCooldownWhenIpReadFails(IpCooldownRead ipRead) {
+        Long userId = 307L;
+        String clientIp = "198.51.100.81";
+        ApprovalAttemptTxService attemptTx = mock(ApprovalAttemptTxService.class);
+        var redisRecorder = stubRedisPreflight(userId, clientIp, ipRead, attemptTx);
+
+        assertPreflightCooldown(() -> redisRecorder.remainingCooldownSeconds(userId, clientIp), attemptTx, userId);
+    }
+
+    @Test
+    void preflightChecksIpAfterUserReadFailsAndExpiresPendingApprovalsForObservedCooldown() {
+        Long userId = 308L;
+        String clientIp = "198.51.100.82";
+        ApprovalAttemptTxService attemptTx = mock(ApprovalAttemptTxService.class);
+        var tags = ApprovalAttemptRecorder.principalTags(userId, clientIp);
+        when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(),
+                eq(ApprovalAttemptRecorder.readKeys(tags.getFirst())), any(Object[].class)))
+                .thenThrow(new RedisConnectionFailureException("Simulated user cooldown read failure"));
+        when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(),
+                eq(ApprovalAttemptRecorder.readKeys(tags.getLast())), any(Object[].class))).thenReturn(60L);
+        var redisRecorder = new ApprovalAttemptRecorder(approvalMapper, redis, sseEventPublisher, null, attemptTx);
+
+        assertPreflightCooldown(() -> redisRecorder.remainingCooldownSeconds(userId, clientIp), attemptTx, userId);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = IpCooldownRead.class, names = {"NULL_RESULT", "CONNECTION_FAILURE"})
+    void approvalServicePropagatesObservedCooldownWhenIpReadFails(IpCooldownRead ipRead) {
+        Long userId = 309L;
+        Long approverDeviceId = 41L;
+        String clientIp = "198.51.100.83";
+        ApprovalAttemptTxService attemptTx = mock(ApprovalAttemptTxService.class);
+        var redisRecorder = stubRedisPreflight(userId, clientIp, ipRead, attemptTx);
+        DeviceMapper deviceMapper = mock(DeviceMapper.class);
+        ClientIpResolver clientIpResolver = mock(ClientIpResolver.class);
+        ApprovalCommitTxService commitTxService = mock(ApprovalCommitTxService.class);
+        when(deviceMapper.existsOwnedDevice(userId, approverDeviceId)).thenReturn(true);
+        when(clientIpResolver.resolveCurrentIp()).thenReturn(clientIp);
+        var service = new ApprovalService(approvalMapper, mock(UserMapper.class), deviceMapper,
+                mock(AuthService.class), redisRecorder, mock(VerificationCodeService.class),
+                clientIpResolver, sseEventPublisher, commitTxService);
+
+        assertPreflightCooldown(() -> service.submitDecision(userId, approverDeviceId, "apr_preflight",
+                new ApprovalDecisionRequest()), attemptTx, userId);
+    }
+
+    @ParameterizedTest
+    @EnumSource(IpCooldownRead.class)
+    void authServicePropagatesObservedCooldownWhenReservationReleaseFails(IpCooldownRead ipRead) {
+        Long userId = 310L;
+        String clientIp = "198.51.100.84";
+        String account = "owner@example.com";
+        ApprovalAttemptTxService attemptTx = mock(ApprovalAttemptTxService.class);
+        var redisRecorder = stubRedisPreflight(userId, clientIp, ipRead, attemptTx);
+        var user = new User();
+        user.setId(userId);
+        user.setPasswordHash("hashed");
+        user.setInitialDeviceClaimed(true);
+        UserMapper userMapper = mock(UserMapper.class);
+        PasswordEncoder passwordEncoder = mock(PasswordEncoder.class);
+        ClientIpResolver clientIpResolver = mock(ClientIpResolver.class);
+        DeploymentAuthLimiter limiter = mock(DeploymentAuthLimiter.class);
+        var reservation = new DeploymentAuthLimiter.Reservation("source", "account", "source-entry", "account-entry");
+        var releaseFailure = ApprovalAttemptRecorder.limiterUnavailable();
+        when(userMapper.findByAccount(account)).thenReturn(user);
+        when(passwordEncoder.matches("secret", "hashed")).thenReturn(true);
+        when(clientIpResolver.resolveCurrentIp()).thenReturn(clientIp);
+        when(limiter.sourceKey()).thenReturn(reservation.source());
+        when(limiter.accountKey(userId, account)).thenReturn(reservation.account());
+        when(limiter.reserve(reservation.source(), reservation.account())).thenReturn(reservation);
+        doThrow(releaseFailure).when(limiter).releaseReservation(reservation);
+
+        var service = new AuthService(userMapper, mock(DeviceMapper.class), mock(MergeMapper.class),
+                mock(VerificationCodeService.class), passwordEncoder, mock(JwtUtil.class), limiter);
+        ReflectionTestUtils.setField(service, "deploymentEnabled", true);
+        ReflectionTestUtils.setField(service, "approvalAttemptRecorder", redisRecorder);
+        ReflectionTestUtils.setField(service, "clientIpResolver", clientIpResolver);
+        var request = new LoginRequest();
+        request.setAccount(account);
+        request.setPassword("secret");
+        request.setDeviceUid("new-uid");
+        request.setPlatform("android");
+
+        BusinessException error = assertPreflightCooldown(() -> service.login(request), attemptTx, userId);
+        assertThat(error.getSuppressed()).containsExactly(releaseFailure);
+    }
+
+    private enum IpCooldownRead { AVAILABLE, NULL_RESULT, CONNECTION_FAILURE }
+
+    private ApprovalAttemptRecorder stubRedisPreflight(Long userId, String clientIp, IpCooldownRead ipRead,
+                                                       ApprovalAttemptTxService attemptTx) {
+        var tags = ApprovalAttemptRecorder.principalTags(userId, clientIp);
+        when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(),
+                eq(ApprovalAttemptRecorder.readKeys(tags.getFirst())), any(Object[].class))).thenReturn(60L);
+        var ipCheck = when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(),
+                eq(ApprovalAttemptRecorder.readKeys(tags.getLast())), any(Object[].class)));
+        switch (ipRead) {
+            case AVAILABLE -> ipCheck.thenReturn(0L);
+            case NULL_RESULT -> ipCheck.thenReturn(null);
+            case CONNECTION_FAILURE -> ipCheck.thenThrow(new RedisConnectionFailureException("Simulated IP cooldown read failure"));
+        }
+        return new ApprovalAttemptRecorder(approvalMapper, redis, sseEventPublisher, null, attemptTx);
+    }
+
+    private static BusinessException assertPreflightCooldown(Runnable action, ApprovalAttemptTxService attemptTx,
+                                                              Long userId) {
+        BusinessException error = assertThrows(BusinessException.class, action::run);
+        verify(attemptTx).expireAllPendingForUserInCanonicalOrder(userId);
+        assertThat(error.getCode()).isEqualTo(ErrorCode.TOO_MANY_REQUESTS.getCode());
+        assertThat(error).hasMessage(ApprovalAttemptRecorder.formatCooldownMessage(60L));
+        return error;
     }
 
     @Test

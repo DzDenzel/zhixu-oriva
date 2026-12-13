@@ -564,6 +564,7 @@ public class AuthService {
         DeploymentAuthLimiter.Reservation reservation = deploymentAuthLimiter.reserve(source, account);
         boolean credentialRejected = false;
         boolean fullSucceeded = false;
+        BusinessException rateLimitFailure = null;
         try {
             credentialRejected = preReadUser == null || !hasText(req.getPassword())
                     || preReadUser.getPasswordHash() == null
@@ -574,8 +575,22 @@ public class AuthService {
             AuthResponse response = loginVerifiedAccount(req, preReadUser);
             fullSucceeded = response.getDeviceId() != null;
             return response;
+        } catch (BusinessException failure) {
+            if (failure.getCode() == ErrorCode.TOO_MANY_REQUESTS.getCode()) {
+                rateLimitFailure = failure;
+            }
+            throw failure;
         } finally {
-            finishAuthReservation(reservation, credentialRejected, fullSucceeded);
+            try {
+                finishAuthReservation(reservation, credentialRejected, fullSucceeded);
+            } catch (RuntimeException reservationFailure) {
+                if (rateLimitFailure == null) {
+                    throw reservationFailure;
+                }
+                if (rateLimitFailure != reservationFailure) {
+                    rateLimitFailure.addSuppressed(reservationFailure);
+                }
+            }
         }
     }
 
