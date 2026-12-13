@@ -32,13 +32,22 @@ import type { DeploymentInput, DeploymentRender, RelocationProof } from '../util
 import { getBrowserTimeZone } from '../utils/format';
 import {
   buildWebDeviceName,
+  clearAdoptedDeviceUid,
+  clearPendingDeviceUidMigration,
   clearSessionToken,
   DEVICE_UID_PATTERN,
   getDeviceUidForAccount,
   getOrCreateDeviceUid,
+  isPendingDeviceUidMigrationTarget,
   parseStrictJwtMetadata,
+  readPendingDeviceUidMigration,
+  readSessionAccount,
+  readSessionDeviceUid,
   readSessionToken,
   saveAdoptedDeviceUid,
+  savePendingDeviceUidMigration,
+  writeSessionAccount,
+  writeSessionDeviceUid,
   writeSessionTokenDetailed,
   type ClearSessionResult,
 } from '../utils/session';
@@ -94,6 +103,8 @@ export interface ApiClientOptions {
 export function createApiClient(options: ApiClientOptions = {}) {
   const fetchFn = options.fetchImpl ?? ((...args: Parameters<typeof fetch>) => window.fetch(...args));
   let memoryToken: string | null = readSessionToken();
+  let activeAccount = memoryToken ? readSessionAccount() : undefined;
+  let activeDeviceUid = memoryToken ? readSessionDeviceUid() : undefined;
   let syncSequence = 0;
   let sessionGeneration = 0;
   const sessionListeners = new Set<() => void>();
@@ -107,10 +118,21 @@ export function createApiClient(options: ApiClientOptions = {}) {
     account?: string,
   ): Promise<void> {
     if (!returnedDeviceUid || !DEVICE_UID_PATTERN.test(returnedDeviceUid)) return;
+    const pending = readPendingDeviceUidMigration(account);
+    if (pending && returnedDeviceUid === usedDeviceUid && usedDeviceUid === pending.fromDeviceUid) return;
     if (usedDeviceUid && usedDeviceUid !== returnedDeviceUid) {
-      await migrateDeviceKey(usedDeviceUid, returnedDeviceUid);
+      const generation = getSessionGeneration();
+      const status = await migrateDeviceKey(usedDeviceUid, returnedDeviceUid);
+      if (!isGenerationCurrent(generation)) return;
+      if (status === 'failed') {
+        savePendingDeviceUidMigration(usedDeviceUid, returnedDeviceUid, account);
+        return;
+      }
+      if (status === 'no-source-key' && pending?.toDeviceUid === returnedDeviceUid) return;
     }
-    saveAdoptedDeviceUid(returnedDeviceUid, account);
+    if (saveAdoptedDeviceUid(returnedDeviceUid, account)) {
+      clearPendingDeviceUidMigration(account);
+    }
   }
 
   function getSessionGeneration(): number {
@@ -154,7 +176,17 @@ export function createApiClient(options: ApiClientOptions = {}) {
       };
     }
     memoryToken = null;
+    activeAccount = undefined;
+    activeDeviceUid = undefined;
     return clearSessionToken(previousToken ?? undefined);
+  }
+
+  function clearSession(options?: { revoked?: boolean; revokedDeviceUid?: string }): ClearSessionResult {
+    const account = activeAccount ?? (memoryToken ? readSessionAccount() : undefined);
+    const revokedDeviceUid = options?.revokedDeviceUid ?? activeDeviceUid;
+    const result = setToken(null);
+    if (options?.revoked) clearAdoptedDeviceUid(account, revokedDeviceUid);
+    return result;
   }
 
   function assertGeneration(requestGen: number): void {
@@ -166,7 +198,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
   function handleUnauthorized(message: string, requestGen: number): never {
     // 若在途旧请求在登出/重新登录后才返回 401/1001，绝不可误清新会话！
     assertGeneration(requestGen);
-    setToken(null);
+    clearSession({ revoked: Boolean(getToken()) });
     options.onUnauthorized?.(message);
     throw new ApiError(ERROR_UNAUTHORIZED, message, 401);
   }
@@ -286,24 +318,44 @@ export function createApiClient(options: ApiClientOptions = {}) {
   }
 
   function deviceProof(deviceUid: string, fields: readonly string[]) {
+    if (isPendingDeviceUidMigrationTarget(deviceUid)) return Promise.resolve(undefined);
     return createDeviceProof(deviceUid, fields, () =>
       post<LoginChallenge>('/api/v1/auth/login/challenge', { deviceUid }, false));
   }
 
-  function acceptAuth(result: AuthResponse): AuthResponse {
+  function acceptAuth(result: AuthResponse, account?: string, usedDeviceUid?: string): AuthResponse {
     if (result.approvalStatus === 'PENDING_APPROVAL') return result;
     if (!result.token || result.deviceId == null) {
       throw new ApiError(ERROR_UNAUTHORIZED, '服务端未返回有效会话令牌', 401);
     }
     setToken(result.token);
     if (!getToken()) throw new ApiError(ERROR_UNAUTHORIZED, '服务端返回了无效会话令牌', 401);
+    activeAccount = account;
+    activeDeviceUid = result.deviceUid ?? usedDeviceUid;
+    writeSessionAccount(account);
+    writeSessionDeviceUid(activeDeviceUid);
     return result;
   }
 
   async function authenticate(mode: 'login' | 'register' | 'device', account?: string, password?: string, code?: string) {
     const generation = getSessionGeneration();
     const normalized = account?.trim().toLowerCase();
-    const deviceUid = mode === 'login' ? getDeviceUidForAccount(normalized) : getOrCreateDeviceUid();
+    let migrationSource: string | undefined;
+    if (mode === 'login') {
+      const pending = readPendingDeviceUidMigration(normalized);
+      if (pending) {
+        const status = await migrateDeviceKey(pending.fromDeviceUid, pending.toDeviceUid);
+        assertGeneration(generation);
+        if (status === 'migrated' && saveAdoptedDeviceUid(pending.toDeviceUid, normalized)) {
+          clearPendingDeviceUidMigration(normalized);
+        } else {
+          migrationSource = pending.fromDeviceUid;
+        }
+      }
+    }
+    const deviceUid = mode === 'login'
+      ? migrationSource ?? getDeviceUidForAccount(normalized)
+      : getOrCreateDeviceUid();
     const fields = mode === 'login'
       ? ['ORIVA-LOGIN-POP-V1', normalized!]
       : mode === 'register'
@@ -327,7 +379,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
       lastPendingClaim = pendingMeta;
       return acceptAuth(result);
     }
-    const accepted = acceptAuth(result);
+    const accepted = acceptAuth(result, normalized, deviceUid);
     if (mode === 'login') {
       await adoptDeviceUidIfNeeded(deviceUid, accepted.deviceUid, normalized);
     }
@@ -364,7 +416,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
     isGenerationCurrent,
     getToken,
     setToken,
-    clearSession: (): ClearSessionResult => setToken(null),
+    clearSession,
 
     /**
      * 登录：使用 ADR-022 D2 规定的 platform="web" 单次提交，不再回退 "windows"（B4）。
@@ -416,12 +468,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
       if (lastPendingClaim === tracked) {
         lastPendingClaim = undefined;
       }
-      const accepted = acceptAuth(result);
-      await adoptDeviceUidIfNeeded(
-        tracked?.deviceUid ?? getOrCreateDeviceUid(),
-        accepted.deviceUid,
-        tracked?.account,
-      );
+      const usedDeviceUid = tracked?.deviceUid ?? getOrCreateDeviceUid();
+      const accepted = acceptAuth(result, tracked?.account, usedDeviceUid);
+      await adoptDeviceUidIfNeeded(usedDeviceUid, accepted.deviceUid, tracked?.account);
       return accepted;
     },
 

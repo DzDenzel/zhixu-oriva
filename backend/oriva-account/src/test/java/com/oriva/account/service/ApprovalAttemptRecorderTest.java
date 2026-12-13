@@ -335,6 +335,40 @@ class ApprovalAttemptRecorderTest {
         }
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void expiresPendingApprovalsBeforePropagatingPartialRedisFailure(boolean trippedDuringCheck) {
+        long userId = 808L;
+        String requestId = "apr_partial_redis";
+        var attemptTx = mock(ApprovalAttemptTxService.class);
+        when(attemptTx.recordSqlAttemptInNewTx(requestId, null, false))
+                .thenReturn(new ApprovalAttemptTxService.SqlAttemptOutcome(userId, false));
+        var partialRecorder = new ApprovalAttemptRecorder(approvalMapper, redis, sseEventPublisher,
+                nanoTime::get, null, attemptTx);
+        List<String> events = new ArrayList<>();
+        when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), anyList(), any(Object[].class)))
+                .thenAnswer(inv -> {
+                    RedisScript<Long> script = inv.getArgument(0);
+                    List<String> keys = inv.getArgument(1);
+                    boolean isCheck = !script.getScriptAsString().contains("ZADD");
+                    if (isCheck && !trippedDuringCheck) return 0L;
+                    if (keys.getFirst().contains("{user:")) {
+                        events.add("user.tripped");
+                        return 60L;
+                    }
+                    events.add("ip.failed");
+                    if (trippedDuringCheck) return null;
+                    throw new RedisConnectionFailureException("Simulated IP write failure");
+                });
+        org.mockito.Mockito.doAnswer(inv -> {
+            events.add("sql.expired");
+            return null;
+        }).when(attemptTx).expireAllPendingForUserInCanonicalOrder(userId);
+
+        assertRateLimited(() -> partialRecorder.recordFallbackFailure(requestId, "198.51.100.77"));
+        assertThat(events).containsExactly("user.tripped", "ip.failed", "sql.expired");
+    }
+
     @Test
     void postCommitClearCooldownFailureNeverTurnsCommittedApprovedDecisionInto1429() {
         DeviceMapper deviceMapper = mock(DeviceMapper.class);

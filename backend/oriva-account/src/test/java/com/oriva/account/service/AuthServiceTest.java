@@ -318,12 +318,16 @@ class AuthServiceTest {
         when(deploymentAuthLimiter.sourceKey()).thenReturn("src-key");
         when(userMapper.findByAccount("owner@example.com")).thenReturn(owner);
         when(deploymentAuthLimiter.accountKey(1L, "owner@example.com")).thenReturn("acc-key");
+        var badReservation = new DeploymentAuthLimiter.Reservation("src-key", "acc-key", "r:1:1", "r:1:1");
+        var goodReservation = new DeploymentAuthLimiter.Reservation("src-key", "acc-key", "r:2:2", "r:2:2");
+        when(deploymentAuthLimiter.reserve("src-key", "acc-key")).thenReturn(badReservation, goodReservation);
 
         LoginRequest badPw = loginReq("owner@example.com", "wrong", null);
         when(passwordEncoder.matches("wrong", "encoded")).thenReturn(false);
         assertBusinessError(() -> authService.login(badPw), ErrorCode.INVALID_PARAM);
         verify(deploymentAuthLimiter).reserve("src-key", "acc-key");
-        verify(deploymentAuthLimiter, never()).succeeded(any(), any());
+        verify(deploymentAuthLimiter).confirmFailure(badReservation);
+        verify(deploymentAuthLimiter, never()).succeeded(any(DeploymentAuthLimiter.Reservation.class));
 
         LoginRequest okPw = loginReq("owner@example.com", "correct", null);
         when(passwordEncoder.matches("correct", "encoded")).thenReturn(true);
@@ -340,7 +344,7 @@ class AuthServiceTest {
 
         assertThat(res.getUserId()).isEqualTo(1L);
         assertThat(res.getDeviceId()).isEqualTo(66L);
-        verify(deploymentAuthLimiter).succeeded("src-key", "acc-key");
+        verify(deploymentAuthLimiter).succeeded(goodReservation);
     }
 
     @Test

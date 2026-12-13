@@ -220,47 +220,52 @@ public class ApprovalAttemptRecorder {
         ApprovalAttemptTxService.SqlAttemptOutcome sqlOutcome =
                 attemptTxService.recordSqlAttemptInNewTx(requestId, approverDeviceId, decisionPath);
 
-        // Step 2: Outside any DB transaction, update rolling 15-min Redis/local global failure budget.
-        // If Redis throws or returns null, Step 1's SQL increment remains durably committed while 1429 fails closed.
-        long cooldownSeconds = incrementGlobalFailBudget(sqlOutcome.userId(), clientIp);
-        boolean globalTripped = cooldownSeconds > 0L;
-
-        // Step 3: Only when global budget trips, expire all pending approvals in a fresh REQUIRES_NEW transaction
-        // obeying canonical lock order (users FOR UPDATE -> device_login_approvals).
+        // The SQL attempt is committed before accessing Redis. Keep any observed cooldown
+        // even if a later principal's Redis operation fails.
+        FailureBudget budget = incrementGlobalFailBudget(sqlOutcome.userId(), clientIp);
+        boolean globalTripped = budget.cooldownSeconds() > 0L;
         if (globalTripped) {
             attemptTxService.expireAllPendingForUserInCanonicalOrder(sqlOutcome.userId());
         }
-
-        return new AttemptFailureResult(sqlOutcome.deniedNow(), globalTripped, cooldownSeconds);
+        if (budget.deferredError() != null) {
+            throw budget.deferredError();
+        }
+        return new AttemptFailureResult(sqlOutcome.deniedNow(), globalTripped, budget.cooldownSeconds());
     }
 
-    private long incrementGlobalFailBudget(Long userId, String clientIp) {
+    private record FailureBudget(long cooldownSeconds, RuntimeException deferredError) {}
+
+    private FailureBudget incrementGlobalFailBudget(Long userId, String clientIp) {
         List<String> tags = principalTags(userId, clientIp);
         if (tags.isEmpty()) {
-            return 0L;
+            return new FailureBudget(0L, null);
         }
         if (redis != null) {
-            long activeLock = 0L;
-            for (String tag : tags) {
-                activeLock = Math.max(activeLock, executeLimiterScript(redis, CHECK_COOLDOWN_ONE, readKeys(tag)));
+            long maxCooldown = 0L;
+            RuntimeException deferredError = null;
+            try {
+                for (String tag : tags) {
+                    maxCooldown = Math.max(maxCooldown,
+                            executeLimiterScript(redis, CHECK_COOLDOWN_ONE, readKeys(tag)));
+                }
+                if (maxCooldown == 0L) {
+                    Object[] args = buildRecordFailArgs();
+                    for (String tag : tags) {
+                        maxCooldown = Math.max(maxCooldown,
+                                executeLimiterScript(redis, RECORD_FAIL_ONE, slotKeys(tag), args));
+                    }
+                }
+            } catch (RuntimeException failure) {
+                deferredError = failure;
             }
-            if (activeLock > 0L) {
-                return activeLock;
-            }
-            Object[] args = buildRecordFailArgs();
-            long remaining = 0L;
-            for (String tag : tags) {
-                long cooldown = executeLimiterScript(redis, RECORD_FAIL_ONE, slotKeys(tag), args);
-                remaining = Math.max(remaining, cooldown);
-            }
-            return remaining;
+            return new FailureBudget(maxCooldown, deferredError);
         }
         requireLocalMode();
         synchronized (localMonitor) {
             long now = pruneLocalState();
             long remaining = localCooldownForTags(tags, now);
             if (remaining > 0L) {
-                return remaining;
+                return new FailureBudget(remaining, null);
             }
             long failWindowNanos = FAIL_WINDOW.toNanos();
             long tierWindowNanos = TIER_WINDOW.toNanos();
@@ -279,7 +284,7 @@ public class ApprovalAttemptRecorder {
                     remaining = Math.max(remaining, cooldown);
                 }
             }
-            return remaining;
+            return new FailureBudget(remaining, null);
         }
     }
 

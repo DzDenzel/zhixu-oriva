@@ -540,16 +540,7 @@ public class AuthService {
             deploymentAuthLimiter.check(source);
         }
         User preReadUser = userMapper.findByAccount(req.getAccount());
-        String account = deploymentEnabled
-                ? deploymentAuthLimiter.accountKey(preReadUser == null ? null : preReadUser.getId(), req.getAccount())
-                : null;
-        if (deploymentEnabled) {
-            deploymentAuthLimiter.reserve(source, account);
-            if (preReadUser == null || !hasText(req.getPassword()) || preReadUser.getPasswordHash() == null
-                    || !passwordEncoder.matches(req.getPassword(), preReadUser.getPasswordHash())) {
-                throw new BusinessException(ErrorCode.INVALID_PARAM, "账号或密码错误");
-            }
-        } else {
+        if (!deploymentEnabled) {
             if (preReadUser == null) {
                 throw new BusinessException(ErrorCode.INVALID_PARAM, "账号或密码错误");
             }
@@ -565,8 +556,30 @@ public class AuthService {
             } else {
                 throw new BusinessException(ErrorCode.INVALID_PARAM, "请提供密码或验证码");
             }
+            return loginVerifiedAccount(req, preReadUser);
         }
 
+        String account = deploymentAuthLimiter.accountKey(
+                preReadUser == null ? null : preReadUser.getId(), req.getAccount());
+        DeploymentAuthLimiter.Reservation reservation = deploymentAuthLimiter.reserve(source, account);
+        boolean credentialRejected = false;
+        boolean fullSucceeded = false;
+        try {
+            credentialRejected = preReadUser == null || !hasText(req.getPassword())
+                    || preReadUser.getPasswordHash() == null
+                    || !passwordEncoder.matches(req.getPassword(), preReadUser.getPasswordHash());
+            if (credentialRejected) {
+                throw new BusinessException(ErrorCode.INVALID_PARAM, "账号或密码错误");
+            }
+            AuthResponse response = loginVerifiedAccount(req, preReadUser);
+            fullSucceeded = response.getDeviceId() != null;
+            return response;
+        } finally {
+            finishAuthReservation(reservation, credentialRejected, fullSucceeded);
+        }
+    }
+
+    private AuthResponse loginVerifiedAccount(LoginRequest req, User preReadUser) {
         final Long userId = preReadUser.getId();
         final String normalizedAccount = normalizeAccount(req.getAccount());
         final String normalizedReqPubKey = validateOptionalPublicKey(req.getDevicePublicKey());
@@ -685,9 +698,6 @@ public class AuthService {
         });
 
         if (phase1.authResponse() != null) {
-            if (deploymentEnabled) {
-                deploymentAuthLimiter.succeeded(source, account);
-            }
             return phase1.authResponse();
         }
 
@@ -708,7 +718,7 @@ public class AuthService {
         final String stashedPubKey = phase1.verifiedDevicePubKey();
         final Long stashedGuestUserId = phase1.verifiedGuestUserId();
 
-        AuthResponse pendingResp = executeInReadCommittedTx(() -> {
+        return executeInReadCommittedTx(() -> {
             userMapper.findByIdForUpdate(userId);
             approvalMapper.findPendingByUserIdForUpdate(userId);
             approvalMapper.expireTimedOutPendingForUser(userId);
@@ -787,11 +797,6 @@ public class AuthService {
                     .fallbackMethods(fallbackMethods)
                     .build();
         });
-
-        if (deploymentEnabled) {
-            deploymentAuthLimiter.succeeded(source, account);
-        }
-        return pendingResp;
     }
 
     @Transactional
@@ -857,14 +862,7 @@ public class AuthService {
             deploymentAuthLimiter.check(source);
         }
         User user = userMapper.findByAccount(req.getAccount());
-        String account = deploymentEnabled ? deploymentAuthLimiter.accountKey(user == null ? null : user.getId(), req.getAccount()) : null;
-        if (deploymentEnabled) {
-            deploymentAuthLimiter.reserve(source, account);
-            if (user == null || !hasText(req.getSecurityAnswer()) || user.getSecurityAnswerHash() == null
-                    || !passwordEncoder.matches(req.getSecurityAnswer(), user.getSecurityAnswerHash())) {
-                throw new BusinessException(ErrorCode.INVALID_PARAM, "账号或密码错误");
-            }
-        } else {
+        if (!deploymentEnabled) {
             if (user == null) {
                 throw new BusinessException(ErrorCode.NOT_FOUND, "账号不存在");
             }
@@ -880,13 +878,43 @@ public class AuthService {
             } else {
                 throw new BusinessException(ErrorCode.INVALID_PARAM, "请提供验证码或密保答案");
             }
+            updateBackupPassword(req, user);
+            return;
         }
-        userMapper.updateBackupPassword(user.getId(),
+
+        String account = deploymentAuthLimiter.accountKey(user == null ? null : user.getId(), req.getAccount());
+        DeploymentAuthLimiter.Reservation reservation = deploymentAuthLimiter.reserve(source, account);
+        boolean credentialRejected = false;
+        try {
+            credentialRejected = user == null || !hasText(req.getSecurityAnswer())
+                    || user.getSecurityAnswerHash() == null
+                    || !passwordEncoder.matches(req.getSecurityAnswer(), user.getSecurityAnswerHash());
+            if (credentialRejected) {
+                throw new BusinessException(ErrorCode.INVALID_PARAM, "账号或密码错误");
+            }
+            if (updateBackupPassword(req, user) > 0) {
+                runAfterCommit(() -> deploymentAuthLimiter.succeeded(reservation));
+            }
+        } finally {
+            finishAuthReservation(reservation, credentialRejected, false);
+        }
+    }
+
+    private int updateBackupPassword(BackupPasswordResetRequest req, User user) {
+        return userMapper.updateBackupPassword(user.getId(),
                 passwordEncoder.encode(req.getNewBackupPassword()),
                 user.getSecurityQuestion(),
                 user.getSecurityAnswerHash());
-        if (deploymentEnabled) {
-            deploymentAuthLimiter.succeeded(source, account);
+    }
+
+    private void finishAuthReservation(DeploymentAuthLimiter.Reservation reservation,
+                                       boolean credentialRejected, boolean fullSucceeded) {
+        if (credentialRejected) {
+            deploymentAuthLimiter.confirmFailure(reservation);
+        } else if (fullSucceeded) {
+            deploymentAuthLimiter.succeeded(reservation);
+        } else {
+            deploymentAuthLimiter.releaseReservation(reservation);
         }
     }
 

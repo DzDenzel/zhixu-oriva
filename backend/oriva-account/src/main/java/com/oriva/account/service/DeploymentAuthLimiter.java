@@ -6,6 +6,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Component;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
@@ -16,10 +17,12 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.function.BiConsumer;
 import java.util.function.LongSupplier;
 
 /** Deployment-only login and security-answer budget. Redis errors deliberately fail closed. */
@@ -31,13 +34,8 @@ public class DeploymentAuthLimiter {
     static final long TIER_WINDOW_SEC = Duration.ofHours(1).toSeconds();
     private static final long[] COOLDOWN_STEPS_SECONDS = {60L, 120L, 300L, 900L};
 
-    // Single-principal hash-tagged KEYS: [{principal}:fail, {principal}:lock]
-    // ARGV: [overrideNowMs, windowMs]
-    private static final DefaultRedisScript<Long> READ_ONE = new DefaultRedisScript<>("""
-            local pttl = redis.call('PTTL', KEYS[2])
-            if pttl >= 0 then
-                return -math.max(1, math.ceil(pttl / 1000))
-            end
+    // Every script operates on one Redis Cluster slot. Legacy unprefixed members are failures.
+    private static final String PRUNE_AND_COUNT = """
             local nowMs = tonumber(ARGV[1])
             if not nowMs or nowMs <= 0 then
                 local t = redis.call('TIME')
@@ -45,49 +43,84 @@ public class DeploymentAuthLimiter {
             end
             local windowMs = tonumber(ARGV[2])
             redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', string.format('%.0f', nowMs - windowMs))
-            return redis.call('ZCARD', KEYS[1])
+            local failures = 0
+            local members = redis.call('ZRANGE', KEYS[1], 0, -1)
+            for _, member in ipairs(members) do
+                if string.sub(member, 1, 2) ~= 'r:' then
+                    failures = failures + 1
+                end
+            end
+            """;
+
+    // After a lock expires, allow one verification even when five prior strikes still roll.
+    // Additional in-flight attempts remain blocked while that verification is pending.
+    private static final String CHECK_CAPACITY = PRUNE_AND_COUNT + """
+            local limit = tonumber(ARGV[3])
+            local reserved = #members - failures
+            local pttl = redis.call('PTTL', KEYS[2])
+            local wait = 0
+            if pttl >= 0 then
+                wait = math.max(1, math.ceil(pttl / 1000))
+            elseif reserved + math.min(failures, limit - 1) >= limit then
+                local tier = tonumber(redis.call('GET', KEYS[3])) or 0
+                local nextTier = math.min(tier + 1, #ARGV - 4)
+                wait = tonumber(ARGV[4 + nextTier])
+            end
+            """;
+
+    // KEYS: [fail, lock, tier]; ARGV: [nowMs, windowMs, limit, tierWindowSec, cooldowns...]
+    private static final DefaultRedisScript<Long> READ_ONE = new DefaultRedisScript<>(CHECK_CAPACITY + """
+            return -wait
             """, Long.class);
 
-    // Reserve before BCrypt on a single principal hash-tag slot so Redis Cluster never hits CROSSSLOT.
-    // Rolling 15-minute ZSET is preserved across locks (never DELeted on lock) so post-cooldown failures
-    // within the rolling 15-minute window immediately escalate strike tiers (1m -> 2m -> 5m -> 15m).
-    // KEYS: [{principal}:fail, {principal}:lock, {principal}:tier, {principal}:seq]
-    // ARGV: [overrideNowMs, windowMs, tierWindowSec, 60, 120, 300, 900]
-    private static final DefaultRedisScript<Long> RESERVE_ONE = new DefaultRedisScript<>("""
-            local pttl = redis.call('PTTL', KEYS[2])
-            if pttl >= 0 then
-                return -math.max(1, math.ceil(pttl / 1000))
+    // The first three keys and all arguments match READ_ONE; KEYS[4] is the reservation sequence.
+    private static final DefaultRedisScript<String> RESERVE_ONE = new DefaultRedisScript<>(CHECK_CAPACITY + """
+            if wait > 0 then
+                return tostring(-wait)
             end
-            local nowMs = tonumber(ARGV[1])
-            if not nowMs or nowMs <= 0 then
-                local t = redis.call('TIME')
-                nowMs = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
-            end
-            local windowMs = tonumber(ARGV[2])
-            local tierWindowSec = tonumber(ARGV[3])
-            redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', string.format('%.0f', nowMs - windowMs))
             local seq = redis.call('INCR', KEYS[4])
-            redis.call('PEXPIRE', KEYS[4], windowMs)
             local score = string.format('%.0f', nowMs)
-            redis.call('ZADD', KEYS[1], score, score .. ':' .. tostring(seq))
+            local member = 'r:' .. score .. ':' .. tostring(seq)
+            redis.call('ZADD', KEYS[1], score, member)
             redis.call('PEXPIRE', KEYS[1], windowMs)
-            local count = redis.call('ZCARD', KEYS[1])
-            if count >= 5 then
+            redis.call('PEXPIRE', KEYS[4], windowMs)
+            return member
+            """, String.class);
+
+    // Same arguments as READ_ONE plus the reservation member, appended after the four cooldowns.
+    private static final DefaultRedisScript<Long> CONFIRM_FAILURE_ONE = new DefaultRedisScript<>(PRUNE_AND_COUNT + """
+            local reservation = ARGV[#ARGV]
+            local score = redis.call('ZSCORE', KEYS[1], reservation)
+            if not score then
+                return 0
+            end
+            redis.call('ZADD', KEYS[1], score, 'f:' .. string.sub(reservation, 3))
+            redis.call('ZREM', KEYS[1], reservation)
+            if failures + 1 >= tonumber(ARGV[3]) and redis.call('PTTL', KEYS[2]) < 0 then
                 local tier = redis.call('INCR', KEYS[3])
-                redis.call('EXPIRE', KEYS[3], tierWindowSec)
-                local idx = math.max(1, math.min(tier, #ARGV - 3))
-                local cooldown = tonumber(ARGV[3 + idx])
+                redis.call('EXPIRE', KEYS[3], tonumber(ARGV[4]))
+                local cooldown = tonumber(ARGV[4 + math.min(tier, #ARGV - 5)])
                 redis.call('SET', KEYS[2], tostring(cooldown), 'EX', cooldown)
             end
             return 0
             """, Long.class);
 
-    // Concurrent-safe success reset: NEVER deletes KEYS[2] (:lock), and only clears rolling failure
-    // history + strike tier when no active lock is held on that principal.
-    // KEYS: [{principal}:fail, {principal}:lock, {principal}:tier, {principal}:seq]
+    private static final DefaultRedisScript<Long> RELEASE_ONE = new DefaultRedisScript<>("""
+            return redis.call('ZREM', KEYS[1], ARGV[1])
+            """, Long.class);
+
+    // Clear only confirmed strikes when unlocked. Other requests may still be verifying credentials.
     private static final DefaultRedisScript<Long> CLEAR_ONE = new DefaultRedisScript<>("""
+            if ARGV[1] then
+                redis.call('ZREM', KEYS[1], ARGV[1])
+            end
             if redis.call('PTTL', KEYS[2]) < 0 then
-                redis.call('DEL', KEYS[1], KEYS[3], KEYS[4])
+                for _, member in ipairs(redis.call('ZRANGE', KEYS[1], 0, -1)) do
+                    if string.sub(member, 1, 2) ~= 'r:' then
+                        redis.call('ZREM', KEYS[1], member)
+                    end
+                end
+                redis.call('DEL', KEYS[3])
             end
             return 0
             """, Long.class);
@@ -110,7 +143,7 @@ public class DeploymentAuthLimiter {
 
     static List<String> readKeys(String principal) {
         String tag = "{" + principal + "}";
-        return List.of(tag + ":fail", tag + ":lock");
+        return List.of(tag + ":fail", tag + ":lock", tag + ":tier");
     }
 
     static List<String> slotKeys(String principal) {
@@ -182,73 +215,121 @@ public class DeploymentAuthLimiter {
                 : "unknown:" + digest(account == null ? "" : account.strip().toLowerCase(Locale.ROOT)));
     }
 
+    public record Reservation(String source, String account, String sourceMember, String accountMember) {}
+
     public void check(String... keys) {
-        if (keys == null || keys.length == 0) {
-            return;
-        }
-        String nowArg = Long.toString(clockMillis.getAsLong());
-        String windowArg = Long.toString(FAIL_WINDOW_MS);
+        checkSlots(limiterArgs(), keys);
+    }
+
+    private void checkSlots(Object[] args, String... keys) {
         long maxWait = 0L;
         for (String key : keys) {
-            if (key == null) continue;
-            long val = executeScript(READ_ONE, readKeys(key), nowArg, windowArg);
-            if (val < 0) {
-                maxWait = Math.max(maxWait, -val);
+            if (key != null) {
+                maxWait = Math.max(maxWait, -executeScript(READ_ONE, readKeys(key), args));
             }
         }
         if (maxWait > 0L) {
-            throw new BusinessException(ErrorCode.INVALID_PARAM, formatLoginCooldownMessage(maxWait));
+            throw cooldown(maxWait);
         }
     }
 
-    public void reserve(String source, String account) {
-        String nowArg = Long.toString(clockMillis.getAsLong());
-        String windowArg = Long.toString(FAIL_WINDOW_MS);
-        long maxWait = 0L;
-        long srcState = executeScript(READ_ONE, readKeys(source), nowArg, windowArg);
-        if (srcState < 0) {
-            maxWait = Math.max(maxWait, -srcState);
+    public Reservation reserve(String source, String account) {
+        Object[] args = limiterArgs();
+        boolean same = Objects.equals(source, account);
+        checkSlots(args, source, same ? null : account);
+        String sourceMember = reserveOne(source, args);
+        try {
+            String accountMember = same ? sourceMember : reserveOne(account, args);
+            return new Reservation(source, account, sourceMember, accountMember);
+        } catch (RuntimeException failure) {
+            try {
+                releaseOne(source, sourceMember);
+            } catch (RuntimeException rollbackFailure) {
+                if (rollbackFailure != failure) {
+                    failure.addSuppressed(rollbackFailure);
+                }
+            }
+            throw failure;
         }
-        if (!Objects.equals(source, account)) {
-            long accState = executeScript(READ_ONE, readKeys(account), nowArg, windowArg);
-            if (accState < 0) {
-                maxWait = Math.max(maxWait, -accState);
+    }
+
+    private String reserveOne(String principal, Object[] args) {
+        String member = executeScript(RESERVE_ONE, slotKeys(principal), args);
+        if (member.startsWith("-")) {
+            throw cooldown(-Long.parseLong(member));
+        }
+        return member;
+    }
+
+    public void confirmFailure(Reservation reservation) {
+        Object[] args = limiterArgs();
+        forEachPrincipal(reservation, (principal, member) -> {
+            Object[] confirmArgs = Arrays.copyOf(args, args.length + 1);
+            confirmArgs[args.length] = member;
+            executeScript(CONFIRM_FAILURE_ONE, readKeys(principal), confirmArgs);
+        });
+    }
+
+    public void releaseReservation(Reservation reservation) {
+        forEachPrincipal(reservation, this::releaseOne);
+    }
+
+    private void releaseOne(String principal, String member) {
+        executeScript(RELEASE_ONE, List.of("{" + principal + "}:fail"), member);
+    }
+
+    public void succeeded(Reservation reservation) {
+        forEachPrincipal(reservation, (principal, member) ->
+                executeScript(CLEAR_ONE, readKeys(principal), member == null ? new Object[0] : new Object[]{member}));
+    }
+
+    public void succeeded(String source, String account) {
+        succeeded(new Reservation(source, account, null, null));
+    }
+
+    private void forEachPrincipal(Reservation reservation, BiConsumer<String, String> update) {
+        RuntimeException sourceFailure = null;
+        try {
+            update.accept(reservation.source(), reservation.sourceMember());
+        } catch (RuntimeException failure) {
+            sourceFailure = failure;
+        }
+        try {
+            if (!Objects.equals(reservation.source(), reservation.account())) {
+                update.accept(reservation.account(), reservation.accountMember());
+            }
+        } catch (RuntimeException failure) {
+            if (sourceFailure == null) {
+                throw failure;
+            }
+            if (sourceFailure != failure) {
+                sourceFailure.addSuppressed(failure);
             }
         }
-        if (maxWait > 0L) {
-            throw new BusinessException(ErrorCode.INVALID_PARAM, formatLoginCooldownMessage(maxWait));
+        if (sourceFailure != null) {
+            throw sourceFailure;
         }
+    }
 
-        Object[] reserveArgs = {
-                nowArg,
-                windowArg,
+    private Object[] limiterArgs() {
+        return new Object[]{
+                Long.toString(clockMillis.getAsLong()),
+                Long.toString(FAIL_WINDOW_MS),
+                Integer.toString(FAILURE_LIMIT),
                 Long.toString(TIER_WINDOW_SEC),
                 Long.toString(COOLDOWN_STEPS_SECONDS[0]),
                 Long.toString(COOLDOWN_STEPS_SECONDS[1]),
                 Long.toString(COOLDOWN_STEPS_SECONDS[2]),
                 Long.toString(COOLDOWN_STEPS_SECONDS[3])
         };
-        long srcRes = executeScript(RESERVE_ONE, slotKeys(source), reserveArgs);
-        if (srcRes < 0) {
-            throw new BusinessException(ErrorCode.INVALID_PARAM, formatLoginCooldownMessage(-srcRes));
-        }
-        if (!Objects.equals(source, account)) {
-            long accRes = executeScript(RESERVE_ONE, slotKeys(account), reserveArgs);
-            if (accRes < 0) {
-                throw new BusinessException(ErrorCode.INVALID_PARAM, formatLoginCooldownMessage(-accRes));
-            }
-        }
     }
 
-    public void succeeded(String source, String account) {
-        executeScript(CLEAR_ONE, slotKeys(source));
-        if (!Objects.equals(source, account)) {
-            executeScript(CLEAR_ONE, slotKeys(account));
-        }
+    private static BusinessException cooldown(long seconds) {
+        return new BusinessException(ErrorCode.INVALID_PARAM, formatLoginCooldownMessage(seconds));
     }
 
-    private long executeScript(DefaultRedisScript<Long> script, List<String> keys, Object... args) {
-        Long val = redis.execute(script, keys, args);
+    private <T> T executeScript(RedisScript<T> script, List<String> keys, Object... args) {
+        T val = redis.execute(script, keys, args);
         if (val == null) {
             throw new IllegalStateException("Authentication limit state unavailable");
         }

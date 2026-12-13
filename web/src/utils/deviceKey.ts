@@ -64,30 +64,50 @@ function base64(bytes: ArrayBuffer): string {
  * 将现有设备密钥对（非导出 ECDSA P-256 CryptoKeyPair）通过 IndexedDB 结构化克隆复制至认领后的新 deviceUid，
  * 同时完整保留原 fromDeviceUid 条目，确保同浏览器其他账号或游客会话绝不丢失原有密钥。
  */
-export async function migrateDeviceKey(fromDeviceUid: string, toDeviceUid: string): Promise<boolean> {
-  if (!fromDeviceUid || !toDeviceUid || fromDeviceUid === toDeviceUid) return false;
-  if (!globalThis.crypto?.subtle || !globalThis.indexedDB) return false;
-  let db: IDBDatabase;
+export async function migrateDeviceKey(
+  fromDeviceUid: string,
+  toDeviceUid: string,
+): Promise<'migrated' | 'no-source-key' | 'failed'> {
+  if (!fromDeviceUid || !toDeviceUid || fromDeviceUid === toDeviceUid) return 'migrated';
+  if (!globalThis.crypto?.subtle || !globalThis.indexedDB) return 'no-source-key';
+  let db: IDBDatabase | undefined;
   try {
-    db = await openKeystore();
-  } catch {
-    return false;
-  }
-  try {
-    const sourceKey = await readKey(db, fromDeviceUid);
-    if (!sourceKey) return false;
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(storeName, 'readwrite');
-      tx.objectStore(storeName).put(sourceKey, toDeviceUid);
-      tx.oncomplete = () => resolve();
+    const keystore = await openKeystore();
+    db = keystore;
+    // Check and copy in the same write transaction so another tab cannot overwrite the destination.
+    return await new Promise<'migrated' | 'no-source-key'>((resolve, reject) => {
+      const tx = keystore.transaction(storeName, 'readwrite');
+      const store = tx.objectStore(storeName);
+      let status: 'migrated' | 'no-source-key' = 'migrated';
+      tx.oncomplete = () => resolve(status);
       tx.onabort = () => reject(tx.error);
       tx.onerror = () => reject(tx.error);
+
+      const destination = store.get(toDeviceUid);
+      destination.onsuccess = () => {
+        if (destination.result) return;
+        try {
+          const source = store.get(fromDeviceUid);
+          source.onsuccess = () => {
+            if (!source.result) {
+              status = 'no-source-key';
+              return;
+            }
+            try {
+              store.put(source.result, toDeviceUid);
+            } catch (error) {
+              reject(error);
+            }
+          };
+        } catch (error) {
+          reject(error);
+        }
+      };
     });
-    return true;
   } catch {
-    return false;
+    return 'failed';
   } finally {
-    db.close();
+    db?.close();
   }
 }
 

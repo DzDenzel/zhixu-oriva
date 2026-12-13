@@ -17,7 +17,7 @@ export interface DevicesPageProps {
   api: ApiClient;
   me: MeResponse | null;
   onNotify: (text: string, tone?: 'ok' | 'warn' | 'error') => void;
-  onLogout: () => void;
+  onLogout: (reason?: 'user' | 'revoked') => void;
 }
 
 export function DevicesPage({ revision = 0, api, me, onNotify, onLogout }: DevicesPageProps) {
@@ -108,7 +108,7 @@ export function DevicesPage({ revision = 0, api, me, onNotify, onLogout }: Devic
       setConfirmUnbind(null);
       if (me?.deviceId && target.id === me.deviceId) {
         onNotify('已解绑当前浏览器，正在退出登录…', 'warn');
-        onLogout();
+        onLogout('revoked');
         return;
       }
       onNotify(`已解绑设备「${deviceName(target)}」`);

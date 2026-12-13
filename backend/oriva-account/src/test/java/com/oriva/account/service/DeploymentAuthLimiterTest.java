@@ -20,11 +20,7 @@ import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.time.Duration;
-import java.util.ArrayDeque;
-import java.util.Deque;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -133,7 +129,7 @@ class DeploymentAuthLimiterTest {
 
     @Test
     void checkUsesSinglePrincipalHashTaggedKeysBlocksActiveLocksAndFailsClosedOnNull() {
-        List<String> keys = List.of("{k1}:fail", "{k1}:lock");
+        List<String> keys = DeploymentAuthLimiter.readKeys("k1");
         assertSingleHashTag(keys);
 
         when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), eq(keys), any(Object[].class))).thenReturn(4L);
@@ -158,8 +154,8 @@ class DeploymentAuthLimiterTest {
 
     @Test
     void reserveRunsPerPrincipalWithoutCrossSlotAndDoesNotPolluteUnlockedPrincipalWhenOtherIsLocked() {
-        List<String> srcRead = List.of("{src}:fail", "{src}:lock");
-        List<String> accRead = List.of("{acc}:fail", "{acc}:lock");
+        List<String> srcRead = DeploymentAuthLimiter.readKeys("src");
+        List<String> accRead = DeploymentAuthLimiter.readKeys("acc");
         List<String> srcSlot = List.of("{src}:fail", "{src}:lock", "{src}:tier", "{src}:seq");
         List<String> accSlot = List.of("{acc}:fail", "{acc}:lock", "{acc}:tier", "{acc}:seq");
         assertSingleHashTag(srcRead);
@@ -170,9 +166,10 @@ class DeploymentAuthLimiterTest {
         // Both unlocked -> reserves on each slot individually
         when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), eq(srcRead), any(Object[].class))).thenReturn(0L);
         when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), eq(accRead), any(Object[].class))).thenReturn(0L);
-        when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), eq(srcSlot), any(Object[].class))).thenReturn(0L);
-        when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), eq(accSlot), any(Object[].class))).thenReturn(0L);
-        assertThatCode(() -> limiter.reserve("src", "acc")).doesNotThrowAnyException();
+        when(redis.execute(ArgumentMatchers.<RedisScript<String>>any(), eq(srcSlot), any(Object[].class))).thenReturn("r:1:src");
+        when(redis.execute(ArgumentMatchers.<RedisScript<String>>any(), eq(accSlot), any(Object[].class))).thenReturn("r:1:acc");
+        assertThat(limiter.reserve("src", "acc"))
+                .isEqualTo(new DeploymentAuthLimiter.Reservation("src", "acc", "r:1:src", "r:1:acc"));
 
         // Account locked (-300s), source unlocked -> blocks BEFORE executing RESERVE_ONE on source!
         org.mockito.Mockito.reset(redis);
@@ -194,9 +191,30 @@ class DeploymentAuthLimiterTest {
     }
 
     @Test
+    void rollsBackSourceReservationWhenAccountCapacityChangesAfterPreflight() {
+        var sourceSlot = DeploymentAuthLimiter.slotKeys("src");
+        var accountSlot = DeploymentAuthLimiter.slotKeys("acc");
+        var sourceFail = List.of("{src}:fail");
+        when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), eq(DeploymentAuthLimiter.readKeys("src")),
+                any(Object[].class))).thenReturn(0L);
+        when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), eq(DeploymentAuthLimiter.readKeys("acc")),
+                any(Object[].class))).thenReturn(0L);
+        when(redis.execute(ArgumentMatchers.<RedisScript<String>>any(), eq(sourceSlot), any(Object[].class)))
+                .thenReturn("r:1:src");
+        when(redis.execute(ArgumentMatchers.<RedisScript<String>>any(), eq(accountSlot), any(Object[].class)))
+                .thenReturn("-60");
+        when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), eq(sourceFail), eq("r:1:src"))).thenReturn(1L);
+
+        assertThatThrownBy(() -> limiter.reserve("src", "acc"))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("登录尝试过多，请 1 分钟后重试");
+        verify(redis).execute(ArgumentMatchers.<RedisScript<Long>>any(), eq(sourceFail), eq("r:1:src"));
+    }
+
+    @Test
     void succeededUsesSingleSlotConditionalClearLuaAndNeverCallsRawRedisDelete() {
-        List<String> srcSlot = List.of("{src}:fail", "{src}:lock", "{src}:tier", "{src}:seq");
-        List<String> accSlot = List.of("{acc}:fail", "{acc}:lock", "{acc}:tier", "{acc}:seq");
+        List<String> srcSlot = DeploymentAuthLimiter.readKeys("src");
+        List<String> accSlot = DeploymentAuthLimiter.readKeys("acc");
         when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), eq(srcSlot), any(Object[].class))).thenReturn(0L);
         when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), eq(accSlot), any(Object[].class))).thenReturn(0L);
 
@@ -221,87 +239,8 @@ class DeploymentAuthLimiterTest {
     }
 
     @Test
-    void rolling15MinuteZsetPreservesFailuresAcrossLocksEscalatesImmediatePostLockFailureAndProtectsActiveLockOnSucceeded() {
-        installRollingZsetRedisSimulator();
-
-        // 1. Sub-window sliding check: 4 attempts at t=0, jump 15m+1ms -> 4 attempts at t=15m+1ms stay at ZCARD=4 (unlocked)
-        for (int i = 0; i < 4; i++) {
-            limiter.reserve("slide-src", "slide-acc");
-        }
-        clockMillis.addAndGet(Duration.ofMinutes(15).toMillis() + 1L);
-        for (int i = 0; i < 4; i++) {
-            limiter.reserve("slide-src", "slide-acc");
-        }
-        assertThatCode(() -> limiter.check("slide-src", "slide-acc")).doesNotThrowAnyException();
-
-        // 2. Stepped escalation inside rolling 15-min window WITHOUT deleting rolling ZSET on lock:
-        //    First 5 failures -> tier 1 (1 min = 60s).
-        for (int i = 0; i < 5; i++) {
-            limiter.reserve("src", "acc");
-        }
-        assertThatThrownBy(() -> limiter.check("src"))
-                .isInstanceOf(BusinessException.class)
-                .hasMessage("登录尝试过多，请 1 分钟后重试");
-
-        // Sub-second PTTL retention: 500ms left before 60s lock expiry MUST STILL block (never reopen early at <1000ms)!
-        clockMillis.addAndGet(59_500L);
-        assertThatThrownBy(() -> limiter.check("src"))
-                .isInstanceOf(BusinessException.class)
-                .hasMessage("登录尝试过多，请 1 秒后重试");
-        assertThatThrownBy(() -> limiter.reserve("src", "acc"))
-                .isInstanceOf(BusinessException.class)
-                .hasMessage("登录尝试过多，请 1 秒后重试");
-
-        // Overlapping succeeded() while :lock is active MUST NOT clear active lock, fail ZSET, or tier!
-        limiter.succeeded("src", "acc");
-        assertThatThrownBy(() -> limiter.check("src"))
-                .isInstanceOf(BusinessException.class)
-                .hasMessage("登录尝试过多，请 1 秒后重试");
-
-        // Expire the 60s lock (t = +60s, still well inside 15-min rolling window):
-        // Because rolling ZSET was NOT deleted, ONE single failed attempt immediately escalates to 2m -> 5m -> 15m!
-        clockMillis.addAndGet(501L);
-        assertThatCode(() -> limiter.check("src")).doesNotThrowAnyException();
-
-        // 1st post-cooldown attempt -> immediately escalates to tier 2 (2m = 120s)
-        limiter.reserve("src", "acc");
-        assertThatThrownBy(() -> limiter.check("src"))
-                .isInstanceOf(BusinessException.class)
-                .hasMessage("登录尝试过多，请 2 分钟后重试");
-        assertThatThrownBy(() -> limiter.reserve("src", "acc"))
-                .isInstanceOf(BusinessException.class)
-                .hasMessage("登录尝试过多，请 2 分钟后重试");
-
-        // Expire 120s lock -> 1 attempt immediately escalates to tier 3 (5m = 300s)
-        clockMillis.addAndGet(120_001L);
-        limiter.reserve("src", "acc");
-        assertThatThrownBy(() -> limiter.check("src"))
-                .isInstanceOf(BusinessException.class)
-                .hasMessage("登录尝试过多，请 5 分钟后重试");
-
-        // Expire 300s lock -> 1 attempt immediately escalates to tier 4 (15m = 900s)
-        clockMillis.addAndGet(300_001L);
-        limiter.reserve("src", "acc");
-        assertThatThrownBy(() -> limiter.check("src"))
-                .isInstanceOf(BusinessException.class)
-                .hasMessage("登录尝试过多，请 15 分钟后重试");
-
-        // Expire 900s lock, then call succeeded() while unlocked -> clears fail ZSET and tier back to tier 1 (1m)
-        clockMillis.addAndGet(900_001L);
-        limiter.succeeded("src", "acc");
-        for (int i = 0; i < 4; i++) {
-            limiter.reserve("src", "acc");
-        }
-        assertThatCode(() -> limiter.check("src")).doesNotThrowAnyException();
-        limiter.reserve("src", "acc");
-        assertThatThrownBy(() -> limiter.check("src"))
-                .isInstanceOf(BusinessException.class)
-                .hasMessage("登录尝试过多，请 1 分钟后重试");
-    }
-
-    @Test
     @EnabledIfEnvironmentVariable(named = "F37_ENABLED", matches = "true")
-    void realRedisLuaEnforcesSubSecondPttlRollingZsetAndPreservesActiveLockOnSucceeded() {
+    void realRedisSeparatesReservationsFromStrikesAndPreservesRollingCooldowns() {
         String host = System.getenv().getOrDefault("F37_REDIS_HOST", "127.0.0.1");
         int port = Integer.parseInt(System.getenv().getOrDefault("F37_REDIS_PORT", "6379"));
         var config = new RedisStandaloneConfiguration(host, port);
@@ -313,113 +252,77 @@ class DeploymentAuthLimiterTest {
         var realLimiter = new DeploymentAuthLimiter(template, realClock::get);
         String src = "deployment:auth:source:f37testsrc";
         String acc = "deployment:auth:account:id:992817";
+        String otherSource = "deployment:auth:source:f37other";
+        String otherAccount = "deployment:auth:account:id:992818";
+        String failKey = "{" + src + "}:fail";
+        String lockKey = "{" + src + "}:lock";
+        String accountLock = "{" + acc + "}:lock";
+        String tierKey = "{" + src + "}:tier";
         try {
-            template.delete(DeploymentAuthLimiter.slotKeys(src));
-            template.delete(DeploymentAuthLimiter.slotKeys(acc));
-
-            for (int i = 0; i < 5; i++) {
-                realLimiter.reserve(src, acc);
+            for (int i = 0; i < 4; i++) {
+                realLimiter.confirmFailure(realLimiter.reserve(src, acc));
             }
-            // Rolling ZSET MUST NOT be deleted on lock!
-            assertThat(template.opsForZSet().zCard("{" + src + "}:fail")).isEqualTo(5L);
-            assertThat(template.opsForZSet().zCard("{" + acc + "}:fail")).isEqualTo(5L);
+            var fifth = realLimiter.reserve(src, acc);
+            assertThat(template.opsForZSet().zCard(failKey)).isEqualTo(5L);
+            assertThat(template.hasKey(lockKey)).isFalse();
+            assertThat(template.hasKey(tierKey)).isFalse();
+            assertThatThrownBy(() -> realLimiter.reserve(src, acc))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessage("登录尝试过多，请 1 分钟后重试");
+            realLimiter.releaseReservation(fifth);
+            for (int i = 0; i < 3; i++) {
+                realLimiter.releaseReservation(realLimiter.reserve(src, acc));
+            }
+            assertThat(template.opsForZSet().zCard(failKey)).isEqualTo(4L);
+            assertThat(template.hasKey(lockKey)).isFalse();
+            assertThat(template.hasKey(tierKey)).isFalse();
 
-            // Shrink lock TTL to 450ms (where Redis integer TTL == 0 while PTTL > 0)
-            template.expire("{" + src + "}:lock", 450L, TimeUnit.MILLISECONDS);
-            template.expire("{" + acc + "}:lock", 450L, TimeUnit.MILLISECONDS);
+            fifth = realLimiter.reserve(src, acc);
+            realLimiter.confirmFailure(fifth);
+            realLimiter.confirmFailure(fifth);
+            assertThat(template.opsForZSet().zCard(failKey)).isEqualTo(5L);
+            assertThat(template.opsForValue().get(lockKey)).isEqualTo("60");
+            // A verified request or success cleanup leaves a concurrently installed lock intact.
+            var overlapping = realLimiter.reserve(otherSource, otherAccount);
+            template.opsForValue().set("{" + otherSource + "}:lock", "60", Duration.ofMinutes(1));
+            realLimiter.releaseReservation(overlapping);
+            realLimiter.succeeded(src, acc);
+            assertThat(template.hasKey("{" + otherSource + "}:lock")).isTrue();
+            assertThat(template.hasKey(lockKey)).isTrue();
+            assertThat(template.opsForValue().get(tierKey)).isEqualTo("1");
+            assertThat(template.opsForZSet().zCard(failKey)).isEqualTo(5L);
+
+            template.expire(lockKey, 900L, TimeUnit.MILLISECONDS);
             assertThatThrownBy(() -> realLimiter.check(src))
                     .isInstanceOf(BusinessException.class)
                     .hasMessage("登录尝试过多，请 1 秒后重试");
 
-            // Concurrent succeeded() while lock is active MUST NOT clear :lock or :tier or :fail
-            realLimiter.succeeded(src, acc);
-            assertThat(template.hasKey("{" + src + "}:lock")).isTrue();
-            assertThat(template.opsForValue().get("{" + src + "}:tier")).isEqualTo("1");
+            for (long cooldown : List.of(120L, 300L, 900L)) {
+                template.delete(List.of(lockKey, accountLock));
+                realClock.addAndGet(60_000L);
+                var retry = realLimiter.reserve(src, acc);
+                assertThat(template.hasKey(lockKey)).isFalse();
+                assertThatThrownBy(() -> realLimiter.reserve(src, acc)).isInstanceOf(BusinessException.class);
+                realLimiter.confirmFailure(retry);
+                assertThat(template.opsForValue().get(lockKey)).isEqualTo(Long.toString(cooldown));
+            }
 
-            // Remove lock to simulate 60s expiry while rolling 15-min ZSET still holds 5 entries -> 1 attempt hits tier 2 (120s)
-            template.delete(List.of("{" + src + "}:lock", "{" + acc + "}:lock"));
-            realClock.addAndGet(61_000L);
-            realLimiter.reserve(src, acc);
-            assertThatThrownBy(() -> realLimiter.check(src))
-                    .isInstanceOf(BusinessException.class)
-                    .hasMessage("登录尝试过多，请 2 分钟后重试");
-            assertThat(template.opsForValue().get("{" + src + "}:tier")).isEqualTo("2");
+            template.delete(List.of(lockKey, accountLock));
+            realClock.addAndGet(Duration.ofMinutes(15).toMillis() + 1L);
+            var inFlight = realLimiter.reserve(src, acc);
+            realLimiter.succeeded(realLimiter.reserve(src, acc));
+            realLimiter.confirmFailure(inFlight);
+            assertThat(template.opsForZSet().zCard(failKey)).isEqualTo(1L);
+            assertThat(template.hasKey(tierKey)).isFalse();
         } finally {
             try {
-                template.delete(DeploymentAuthLimiter.slotKeys(src));
-                template.delete(DeploymentAuthLimiter.slotKeys(acc));
+                for (String principal : List.of(src, acc, otherSource, otherAccount)) {
+                    template.delete(DeploymentAuthLimiter.slotKeys(principal));
+                }
             } finally {
                 factory.destroy();
             }
         }
-    }
-
-    private void installRollingZsetRedisSimulator() {
-        Map<String, Deque<Long>> zsets = new ConcurrentHashMap<>();
-        Map<String, Long> lockExpiresAtMs = new ConcurrentHashMap<>();
-        Map<String, Long> tiers = new ConcurrentHashMap<>();
-        long[] steps = {60L, 120L, 300L, 900L};
-
-        when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), ArgumentMatchers.anyList(), any(Object[].class)))
-                .thenAnswer(inv -> {
-                    RedisScript<Long> script = inv.getArgument(0);
-                    List<String> keys = inv.getArgument(1);
-                    String body = script.getScriptAsString();
-
-                    assertSingleHashTag(keys);
-                    assertThat(body)
-                            .doesNotContain(".. ':lock'")
-                            .doesNotContain(".. ':tier'")
-                            .doesNotContain("'TTL'");
-
-                    long nowMs = clockMillis.get();
-                    String failKey = keys.get(0);
-                    String lockKey = keys.get(1);
-                    Long lockExp = lockExpiresAtMs.get(lockKey);
-                    if (lockExp != null && nowMs >= lockExp) {
-                        lockExpiresAtMs.remove(lockKey);
-                        lockExp = null;
-                    }
-                    long pttl = lockExp == null ? -2L : (lockExp - nowMs);
-
-                    if (body.contains("ZADD")) {
-                        if (pttl >= 0L) {
-                            return -Math.max(1L, (pttl + 999L) / 1000L);
-                        }
-                        long windowMs = Long.parseLong(inv.getArgument(3).toString());
-                        Deque<Long> q = zsets.computeIfAbsent(failKey, k -> new ArrayDeque<>());
-                        while (!q.isEmpty() && q.peekFirst() <= nowMs - windowMs) {
-                            q.pollFirst();
-                        }
-                        q.addLast(nowMs);
-                        if (q.size() >= 5) {
-                            String tierKey = keys.get(2);
-                            long tier = tiers.merge(tierKey, 1L, Long::sum);
-                            long cooldownSec = steps[(int) Math.min(tier, steps.length) - 1];
-                            lockExpiresAtMs.put(lockKey, nowMs + cooldownSec * 1000L);
-                        }
-                        return 0L;
-                    }
-                    if (body.contains("DEL")) {
-                        if (pttl < 0L) {
-                            zsets.remove(failKey);
-                            tiers.remove(keys.get(2));
-                        }
-                        return 0L;
-                    }
-                    if (pttl >= 0L) {
-                        return -Math.max(1L, (pttl + 999L) / 1000L);
-                    }
-                    long windowMs = Long.parseLong(inv.getArgument(3).toString());
-                    Deque<Long> q = zsets.get(failKey);
-                    if (q == null) {
-                        return 0L;
-                    }
-                    while (!q.isEmpty() && q.peekFirst() <= nowMs - windowMs) {
-                        q.pollFirst();
-                    }
-                    return (long) q.size();
-                });
     }
 
     private static void assertSingleHashTag(List<String> keys) {

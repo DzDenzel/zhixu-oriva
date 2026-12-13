@@ -11,12 +11,15 @@
  */
 
 export const TOKEN_SESSION_KEY = 'oriva.web.session.token';
+export const SESSION_ACCOUNT_KEY = 'oriva.web.session.account';
+const SESSION_DEVICE_UID_KEY = 'oriva.web.session.deviceUid';
 export const REVOKED_KEY_PREFIX = 'oriva_web_revoked_v1:';
 export const LEASE_KEY_PREFIX = 'oriva_web_lease_v1:';
 export const WINDOW_NAME_REVOKED_PREFIX = '__ORIVA_REVOKED_V1__:';
 export const REVOKED_TOKEN_SENTINEL = '__ORIVA_REVOKED__';
 export const DEVICE_UID_KEY = 'oriva.web.deviceUid';
 export const ADOPTED_DEVICE_UIDS_KEY = 'oriva.web.adoptedDeviceUids.v1';
+export const PENDING_DEVICE_MIGRATION_KEY = 'oriva.web.pendingDeviceUidMigration';
 export const THEME_KEY = 'oriva.web.theme';
 
 const EXPIRY_SKEW_SEC = 60;
@@ -339,7 +342,7 @@ function readAdoptedDeviceUidMap(): Record<string, string> {
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const clean: Record<string, string> = {};
+    const clean: Record<string, string> = Object.create(null);
     for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
       if (key && typeof value === 'string' && DEVICE_UID_PATTERN.test(value)) {
         clean[key] = value;
@@ -378,6 +381,123 @@ export function saveAdoptedDeviceUid(deviceUid: string, account?: string): boole
     return true;
   } catch {
     return false;
+  }
+}
+
+type PendingDeviceUidMigration = { fromDeviceUid: string; toDeviceUid: string };
+
+function readPendingDeviceUidMigrationMap(): Record<string, PendingDeviceUidMigration> {
+  const migrations: Record<string, PendingDeviceUidMigration> = Object.create(null);
+  try {
+    const raw = window.localStorage.getItem(PENDING_DEVICE_MIGRATION_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return migrations;
+    for (const [account, value] of Object.entries(parsed)) {
+      if (!value || typeof value !== 'object') continue;
+      const { fromDeviceUid, toDeviceUid } = value as Partial<PendingDeviceUidMigration>;
+      if (typeof fromDeviceUid === 'string' && DEVICE_UID_PATTERN.test(fromDeviceUid) &&
+          typeof toDeviceUid === 'string' && DEVICE_UID_PATTERN.test(toDeviceUid)) {
+        migrations[account] = { fromDeviceUid, toDeviceUid };
+      }
+    }
+  } catch {
+    // Storage may be unavailable.
+  }
+  return migrations;
+}
+
+export function readPendingDeviceUidMigration(account?: string): PendingDeviceUidMigration | undefined {
+  return readPendingDeviceUidMigrationMap()[normalizeAccountForDeviceUid(account)];
+}
+
+export function savePendingDeviceUidMigration(fromDeviceUid: string, toDeviceUid: string, account?: string): void {
+  if (!DEVICE_UID_PATTERN.test(fromDeviceUid) || !DEVICE_UID_PATTERN.test(toDeviceUid)) return;
+  const migrations = readPendingDeviceUidMigrationMap();
+  migrations[normalizeAccountForDeviceUid(account)] = { fromDeviceUid, toDeviceUid };
+  try {
+    window.localStorage.setItem(PENDING_DEVICE_MIGRATION_KEY, JSON.stringify(migrations));
+  } catch {
+    // Storage may be unavailable.
+  }
+}
+
+export function clearPendingDeviceUidMigration(account?: string): void {
+  const migrations = readPendingDeviceUidMigrationMap();
+  const normalized = normalizeAccountForDeviceUid(account);
+  if (!migrations[normalized]) return;
+  delete migrations[normalized];
+  try {
+    if (Object.keys(migrations).length === 0) {
+      window.localStorage.removeItem(PENDING_DEVICE_MIGRATION_KEY);
+    } else {
+      window.localStorage.setItem(PENDING_DEVICE_MIGRATION_KEY, JSON.stringify(migrations));
+    }
+  } catch {
+    // Storage may be unavailable.
+  }
+}
+
+export function isPendingDeviceUidMigrationTarget(deviceUid: string): boolean {
+  return Object.values(readPendingDeviceUidMigrationMap()).some((migration) => migration.toDeviceUid === deviceUid);
+}
+
+export function clearAdoptedDeviceUid(account?: string, fallbackRevokedDeviceUid?: string): void {
+  const normalized = normalizeAccountForDeviceUid(account);
+  const map = readAdoptedDeviceUidMap();
+  const revokedUid = fallbackRevokedDeviceUid ?? (normalized
+    ? readPendingDeviceUidMigration(normalized)?.toDeviceUid ?? map[normalized]
+    : undefined);
+
+  try {
+    if (normalized && map[normalized]) {
+      delete map[normalized];
+      window.localStorage.setItem(ADOPTED_DEVICE_UIDS_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // Storage may be unavailable.
+  }
+  if (normalized || (revokedUid && revokedUid === readPendingDeviceUidMigration()?.toDeviceUid)) {
+    clearPendingDeviceUidMigration(normalized);
+  }
+  try {
+    if (revokedUid?.startsWith('claimed-') && window.localStorage.getItem(DEVICE_UID_KEY) === revokedUid) {
+      window.localStorage.removeItem(DEVICE_UID_KEY);
+    }
+  } catch {
+    // Storage may be unavailable.
+  }
+}
+
+export function readSessionAccount(): string | undefined {
+  try {
+    return normalizeAccountForDeviceUid(window.sessionStorage.getItem(SESSION_ACCOUNT_KEY) ?? undefined) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function writeSessionAccount(account?: string): void {
+  try {
+    window.sessionStorage.setItem(SESSION_ACCOUNT_KEY, normalizeAccountForDeviceUid(account));
+  } catch {
+    // Storage may be unavailable.
+  }
+}
+
+export function readSessionDeviceUid(): string | undefined {
+  try {
+    const deviceUid = window.sessionStorage.getItem(SESSION_DEVICE_UID_KEY);
+    return deviceUid && DEVICE_UID_PATTERN.test(deviceUid) ? deviceUid : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function writeSessionDeviceUid(deviceUid?: string): void {
+  try {
+    window.sessionStorage.setItem(SESSION_DEVICE_UID_KEY, deviceUid ?? '');
+  } catch {
+    // Storage may be unavailable.
   }
 }
 
@@ -553,6 +673,13 @@ export function clearSessionToken(fallbackToken?: string): ClearSessionResult {
     rejectedStaleTokens.add(tok);
   }
   sessionInvalidated = true;
+  for (const key of [SESSION_ACCOUNT_KEY, SESSION_DEVICE_UID_KEY]) {
+    try {
+      window.sessionStorage.removeItem(key);
+    } catch {
+      // Token invalidation still proceeds.
+    }
+  }
 
   let cleared = false;
   try {

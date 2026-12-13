@@ -1,10 +1,17 @@
+import { h, render } from 'preact';
+import { act } from 'preact/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApiClient } from '../src/api/client';
+import { Shell } from '../src/components/Shell';
 import {
   DEVICE_UID_KEY,
   getDeviceUidForAccount,
   getOrCreateDeviceUid,
+  readPendingDeviceUidMigration,
+  readSessionAccount,
   resetSessionGuardForTest,
+  saveAdoptedDeviceUid,
+  savePendingDeviceUidMigration,
   TOKEN_SESSION_KEY,
 } from '../src/utils/session';
 
@@ -201,13 +208,14 @@ describe('v2.8 WebCrypto non-exportable P-256 deviceKey contract', () => {
     }
   });
 
-  it('migrates IndexedDB P-256 keypair and adopts claimed-* deviceUid per account for direct repeat PoP login', async () => {
+  it.each([false, true])('preserves the original P-256 keypair across approval claim and repeat login (migration abort: %s)', async (abortMigration) => {
     resetSessionGuardForTest();
     window.localStorage.clear();
     window.sessionStorage.clear();
 
     // Minimal compliant in-memory IDBFactory shim for jsdom so real WebCrypto CryptoKeyPair objects are persisted & cloned
     const stores = new Map<string, Map<string, unknown>>();
+    let failWrites = abortMigration;
     const prevIndexedDb = globalThis.indexedDB;
     const fakeIndexedDb = {
       open(dbName: string) {
@@ -221,6 +229,15 @@ describe('v2.8 WebCrypto non-exportable P-256 deviceKey contract', () => {
           createObjectStore: () => ({}),
           close: () => {},
           transaction: (_storeName: string, _mode?: string) => {
+            let pendingRequests = 0;
+            const enqueue = (operation: () => void) => {
+              pendingRequests += 1;
+              queueMicrotask(() => {
+                operation();
+                pendingRequests -= 1;
+                if (pendingRequests === 0 && !tx.error) (tx.oncomplete as (() => void) | null)?.();
+              });
+            };
             const tx: Record<string, unknown> = {
               oncomplete: null as (() => void) | null,
               onabort: null as (() => void) | null,
@@ -229,29 +246,31 @@ describe('v2.8 WebCrypto non-exportable P-256 deviceKey contract', () => {
               objectStore: () => ({
                 get(key: string) {
                   const req: Record<string, unknown> = { result: undefined, onsuccess: null, onerror: null };
-                  queueMicrotask(() => {
+                  enqueue(() => {
                     req.result = store!.get(key);
                     (req.onsuccess as (() => void) | null)?.();
-                    (tx.oncomplete as (() => void) | null)?.();
                   });
                   return req;
                 },
                 add(val: unknown, key: string) {
-                  queueMicrotask(() => {
+                  enqueue(() => {
                     if (store!.has(key)) {
                       tx.error = new Error('Key already exists');
                       (tx.onabort as (() => void) | null)?.();
                     } else {
                       store!.set(key, val);
-                      (tx.oncomplete as (() => void) | null)?.();
                     }
                   });
                   return {};
                 },
                 put(val: unknown, key: string) {
-                  queueMicrotask(() => {
-                    store!.set(key, val);
-                    (tx.oncomplete as (() => void) | null)?.();
+                  enqueue(() => {
+                    if (failWrites) {
+                      tx.error = new Error('Simulated migration transaction abort');
+                      (tx.onabort as (() => void) | null)?.();
+                    } else {
+                      store!.set(key, val);
+                    }
                   });
                   return {};
                 },
@@ -309,7 +328,7 @@ describe('v2.8 WebCrypto non-exportable P-256 deviceKey contract', () => {
           }
           if (url === '/api/v1/auth/login') {
             loginBodies.push(body);
-            if (body.account === 'Alice@Example.com' && body.deviceUid === initialWebUid) {
+            if (body.account?.toString().toLowerCase() === 'alice@example.com' && body.deviceUid === initialWebUid) {
               return new Response(
                 JSON.stringify({
                   code: 0,
@@ -390,23 +409,43 @@ describe('v2.8 WebCrypto non-exportable P-256 deviceKey contract', () => {
       expect(typeof firstPubKeyB64).toBe('string');
       expect(firstPubKeyB64.length).toBeGreaterThan(40);
 
-      // 2) Claiming approval migrates IndexedDB keypair to claimed-* UID and records adopted UID for Alice
+      if (abortMigration) saveAdoptedDeviceUid(initialWebUid, 'alice@example.com');
       const claimedRes = await api.claimApproval(approvalReqId, pendingToken);
       expect(claimedRes.approvalStatus).toBe('APPROVED');
       expect(claimedRes.deviceUid).toBe(claimedUid);
-      expect(getDeviceUidForAccount('ALICE@example.com')).toBe(claimedUid);
-      // Base browser web-* UID remains untouched for guest / other accounts
+      expect(readSessionAccount()).toBe('alice@example.com');
+      expect(getDeviceUidForAccount('ALICE@example.com')).toBe(abortMigration ? initialWebUid : claimedUid);
+      if (abortMigration) {
+        expect(readPendingDeviceUidMigration('ALICE@example.com')).toEqual({
+          fromDeviceUid: initialWebUid,
+          toDeviceUid: claimedUid,
+        });
+        expect([...stores.values()][0]?.has(claimedUid)).toBe(false);
+      }
+      // Base browser web-* UID remains available to guest / other accounts.
       expect(window.localStorage.getItem(DEVICE_UID_KEY)).toBe(initialWebUid);
       expect(getDeviceUidForAccount('bob@example.com')).toBe(initialWebUid);
 
       // 3) Logout and repeat PoP login as Alice uses claimed-* UID + exact same P-256 keypair (verified cryptographically!)
       api.clearSession();
+      expect(readSessionAccount()).toBeUndefined();
+      if (abortMigration) {
+        const stillPending = await api.login('alice@example.com', 'secret');
+        expect(stillPending.approvalStatus).toBe('PENDING_APPROVAL');
+        expect(loginBodies[1]?.deviceUid).toBe(initialWebUid);
+        expect(loginBodies[1]?.devicePublicKey).toBe(firstPubKeyB64);
+        expect([...stores.values()][0]?.has(claimedUid)).toBe(false);
+        failWrites = false;
+      }
+      const repeatIndex = loginBodies.length;
       const repeatRes = await api.login('alice@example.com', 'secret');
+      expect(getDeviceUidForAccount('alice@example.com')).toBe(claimedUid);
+      expect(readPendingDeviceUidMigration('alice@example.com')).toBeUndefined();
       expect(repeatRes.approvalStatus).toBe('APPROVED');
       expect(repeatRes.token).toBe(repeatFullJwt);
-      expect(challengeBodies[1]?.deviceUid).toBe(claimedUid);
-      expect(loginBodies[1]?.deviceUid).toBe(claimedUid);
-      expect(loginBodies[1]?.devicePublicKey).toBe(firstPubKeyB64);
+      expect(challengeBodies[repeatIndex]?.deviceUid).toBe(claimedUid);
+      expect(loginBodies[repeatIndex]?.deviceUid).toBe(claimedUid);
+      expect(loginBodies[repeatIndex]?.devicePublicKey).toBe(firstPubKeyB64);
 
       const spkiBytes = Uint8Array.from(atob(firstPubKeyB64), (c) => c.charCodeAt(0));
       const importedPub = await crypto.subtle.importKey(
@@ -416,12 +455,12 @@ describe('v2.8 WebCrypto non-exportable P-256 deviceKey contract', () => {
         true,
         ['verify'],
       );
-      const sigB64Url = String(loginBodies[1]?.deviceSignature);
+      const sigB64Url = String(loginBodies[repeatIndex]?.deviceSignature);
       const sigB64 = sigB64Url.replace(/-/g, '+').replace(/_/g, '/');
       const sigPadded = sigB64 + '='.repeat((4 - (sigB64.length % 4)) % 4);
       const sigBytes = Uint8Array.from(atob(sigPadded), (c) => c.charCodeAt(0));
       const signedPayload = new TextEncoder().encode(
-        `ORIVA-LOGIN-POP-V1\nalice@example.com\n${claimedUid}\nchl-2\nnonce-2`,
+        `ORIVA-LOGIN-POP-V1\nalice@example.com\n${claimedUid}\nchl-${repeatIndex + 1}\nnonce-${repeatIndex + 1}`,
       );
       const verified = await crypto.subtle.verify(
         { name: 'ECDSA', hash: 'SHA-256' },
@@ -435,11 +474,108 @@ describe('v2.8 WebCrypto non-exportable P-256 deviceKey contract', () => {
       api.clearSession();
       const bobRes = await api.login('bob@example.com', 'secret');
       expect(bobRes.approvalStatus).toBe('APPROVED');
-      expect(loginBodies[2]?.deviceUid).toBe(initialWebUid);
-      expect(loginBodies[2]?.devicePublicKey).toBe(firstPubKeyB64);
+      expect(loginBodies[repeatIndex + 1]?.deviceUid).toBe(initialWebUid);
+      expect(loginBodies[repeatIndex + 1]?.devicePublicKey).toBe(firstPubKeyB64);
     } finally {
       Object.defineProperty(globalThis, 'indexedDB', { value: prevIndexedDb, configurable: true, writable: true });
       resetSessionGuardForTest();
     }
   });
+});
+
+describe('account-scoped device UID revocation', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    resetSessionGuardForTest();
+  });
+
+  it.each(['device.revoked', 'sse-401', 'sse-1001', 'http-401', 'business-1001'])(
+    'clears only the revoked account on %s, including a matching legacy fallback',
+    async (revocation) => {
+      const alice = 'alice@example.com';
+      const bob = 'bob@example.com';
+      const revokedUid = 'claimed-1111111111111111';
+      const bobUid = 'claimed-2222222222222222';
+      saveAdoptedDeviceUid(revokedUid, alice);
+      saveAdoptedDeviceUid(bobUid, bob);
+      window.localStorage.setItem(DEVICE_UID_KEY, revokedUid);
+      const exp = Math.floor(Date.now() / 1000) + 3600;
+      const loginUids: string[] = [];
+      const denial = () => revocation.endsWith('401')
+        ? new Response(null, { status: 401 })
+        : Response.json({ code: 1001, message: 'revoked' });
+
+      const fetchImpl: typeof fetch = async (input, init) => {
+        switch (input) {
+          case '/api/v1/auth/login': {
+            const body = JSON.parse(String(init?.body)) as { deviceUid: string };
+            loginUids.push(body.deviceUid);
+            const token = buildDynamicTestJwt({ uid: 42, did: 7, scope: 'full', exp: exp + loginUids.length });
+            return Response.json({ code: 0, data: { token, deviceId: 7, deviceUid: body.deviceUid } });
+          }
+          case '/api/v1/auth/login/challenge':
+            return new Response(null, { status: 404 });
+          case '/api/v1/client/release?platform=web&clientVersion=2.8.0':
+            return Response.json({ code: 0, data: {} });
+          case '/api/v1/events': {
+            if (revocation !== 'device.revoked') return denial();
+            const data = JSON.stringify({
+              type: 'device.revoked', userId: 42, payload: { revokedDeviceId: 7, reason: 'UNBOUND_BY_USER' },
+            });
+            return new Response(`event: device.revoked
+data: ${data}
+
+`, {
+              headers: { 'Content-Type': 'text/event-stream' },
+            });
+          }
+          case '/api/v1/me':
+            return denial();
+          default:
+            throw new Error(`Unexpected URL: ${String(input)}`);
+        }
+      };
+      await createApiClient({ fetchImpl }).login(' Alice@Example.com ', 'secret');
+      const api = createApiClient({ fetchImpl });
+      expect(readSessionAccount()).toBe(alice);
+      expect(loginUids).toEqual([revokedUid]);
+      savePendingDeviceUidMigration(revokedUid, 'claimed-3333333333333333', alice);
+      savePendingDeviceUidMigration(bobUid, 'claimed-4444444444444444', bob);
+
+      const container = document.createElement('div');
+      try {
+        if (revocation === 'http-401' || revocation === 'business-1001') {
+          await expect(api.getMe()).rejects.toMatchObject({ code: 1001 });
+        } else {
+          const onLogout = vi.fn((reason?: 'user' | 'revoked') => api.clearSession({ revoked: reason === 'revoked' }));
+          await act(() => render(h(Shell, {
+            api,
+            currentPath: '/today',
+            me: {
+              userId: 42, deviceId: 7, accountMasked: 'a***', userType: 'registered', guest: false,
+              deviceName: null, devicePlatform: 'web', instanceLabel: null, deploymentEnabled: true, version: '2.8.0',
+            },
+            theme: 'light',
+            toast: null,
+            onDismissToast: () => {},
+            onToggleTheme: () => {},
+            onLogout,
+            children: null,
+          }), container));
+          await vi.waitFor(() => expect(onLogout).toHaveBeenCalledWith('revoked'));
+        }
+        expect(api.getToken()).toBeNull();
+        expect(readSessionAccount()).toBeUndefined();
+        expect(window.localStorage.getItem(DEVICE_UID_KEY)).toBeNull();
+        expect(readPendingDeviceUidMigration(alice)).toBeUndefined();
+        expect(getDeviceUidForAccount(bob)).toBe(bobUid);
+        expect(readPendingDeviceUidMigration(bob)?.fromDeviceUid).toBe(bobUid);
+        await api.login(alice, 'secret');
+        expect(loginUids[1]).toMatch(/^web-/);
+      } finally {
+        act(() => render(null, container));
+      }
+    },
+  );
 });

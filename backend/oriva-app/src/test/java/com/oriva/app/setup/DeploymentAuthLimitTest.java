@@ -11,6 +11,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.context.request.*;
 import java.util.*;
 import static org.assertj.core.api.Assertions.*;
@@ -31,9 +32,11 @@ class DeploymentAuthLimitTest {
     private Map<String, Object> storage(StringRedisTemplate redis) {
         Map<String, Object> state = new java.util.concurrent.ConcurrentHashMap<>();
         long[] steps = {60L, 120L, 300L, 900L};
+        var sequence = new java.util.concurrent.atomic.AtomicLong();
         when(redis.execute(any(RedisScript.class), anyList(), any(Object[].class))).thenAnswer(call -> {
-            RedisScript<Long> script = call.getArgument(0); List<String> keys = call.getArgument(1);
-            // Enforce single-principal hash tag invariant on every Redis Lua execution
+            RedisScript<?> script = call.getArgument(0); List<String> keys = call.getArgument(1);
+            if (keys.size() == 1 && !keys.getFirst().startsWith("{")) return 1L;
+            // Every limiter script stays within one Redis Cluster slot.
             String firstTag = keys.getFirst().substring(keys.getFirst().indexOf('{') + 1, keys.getFirst().indexOf('}'));
             assertThat(firstTag).isNotBlank();
             for (String k : keys) {
@@ -41,33 +44,50 @@ class DeploymentAuthLimitTest {
             }
             String body = script.getScriptAsString();
             synchronized (state) {
-                String failKey = keys.get(0);
+                String failKey = keys.getFirst();
+                Map<String, Boolean> members = (Map<String, Boolean>) state.get(failKey);
+                if (keys.size() == 1) {
+                    if (members != null) {
+                        members.remove(call.getArgument(2, String.class));
+                        if (members.isEmpty()) state.remove(failKey);
+                    }
+                    return 0L;
+                }
                 String lockKey = keys.get(1);
+                String tierKey = keys.get(2);
                 Long lockSec = (Long) state.get(lockKey);
-                if (body.contains("ZADD")) {
-                    if (lockSec != null && lockSec > 0L) return -lockSec;
-                    Deque<Long> zset = (Deque<Long>) state.computeIfAbsent(failKey, k -> new ArrayDeque<Long>());
-                    zset.addLast(System.currentTimeMillis());
-                    if (zset.size() >= 5) {
-                        String tierKey = keys.get(2);
-                        long tier = ((Long) state.getOrDefault(tierKey, 0L)) + 1L;
-                        state.put(tierKey, tier);
-                        long cooldown = steps[(int) Math.min(tier, steps.length) - 1];
-                        state.put(lockKey, cooldown);
+                long tier = (Long) state.getOrDefault(tierKey, 0L);
+                if (body.contains("'ZSCORE'")) {
+                    Object[] args = (Object[]) call.getRawArguments()[2];
+                    if (members != null && members.replace((String) args[args.length - 1], false, true)
+                            && members.values().stream().filter(Boolean::booleanValue).count() >= 5
+                            && lockSec == null) {
+                        state.put(tierKey, tier + 1);
+                        state.put(lockKey, steps[(int) Math.min(tier, steps.length - 1)]);
                     }
                     return 0L;
                 }
-                if (body.contains("DEL")) {
-                    if (lockSec == null) {
-                        state.remove(failKey);
-                        state.remove(keys.get(2));
-                        state.remove(keys.get(3));
+                if (body.contains("'DEL'")) {
+                    Object[] args = (Object[]) call.getRawArguments()[2];
+                    if (members != null) {
+                        if (args.length > 0) members.remove(args[0]);
+                        if (lockSec == null) members.values().removeIf(Boolean::booleanValue);
+                        if (members.isEmpty()) state.remove(failKey);
                     }
+                    if (lockSec == null) state.remove(tierKey);
                     return 0L;
                 }
-                if (lockSec != null && lockSec > 0L) return -lockSec;
-                Deque<Long> zset = (Deque<Long>) state.get(failKey);
-                return zset == null ? 0L : (long) zset.size();
+                long confirmed = members == null ? 0 : members.values().stream().filter(Boolean::booleanValue).count();
+                long slots = members == null ? 0 : members.size() - confirmed + Math.min(confirmed, 4);
+                long wait = lockSec != null ? lockSec : slots >= 5 ? steps[(int) Math.min(tier, steps.length - 1)] : 0L;
+                if (script.getResultType() == String.class) {
+                    if (wait > 0) return Long.toString(-wait);
+                    String member = "r:" + sequence.incrementAndGet();
+                    ((Map<String, Boolean>) state.computeIfAbsent(failKey, key -> new HashMap<String, Boolean>()))
+                            .put(member, false);
+                    return member;
+                }
+                return -wait;
             }
         });
         return state;
@@ -155,20 +175,72 @@ class DeploymentAuthLimitTest {
             verify(ctx.getBean(UserMapper.class), never()).updateBackupPassword(any(), any(), any(), any());
         });
     }
-    @Test void successfulLoginClearsBothCountersWhenUnlockedAndPreservesConcurrentLocks() {
+    @Test void successfulFifthLoginClearsBothCountersWhenUnlocked() {
         runner.run(ctx -> {
             var state = storage(ctx.getBean(StringRedisTemplate.class)); var service = ctx.getBean(AuthService.class);
             var owner = owner(ctx.getBean(PasswordEncoder.class));
             when(ctx.getBean(UserMapper.class).findByAccount(anyString())).thenReturn(owner);
             doAnswer(call -> { ((Device) call.getArgument(0)).setId(7L); return 1; }).when(ctx.getBean(DeviceMapper.class)).insert(any());
             source("192.0.2.1");
-            assertThatThrownBy(() -> service.login(login("owner@example.org", "wrong"))).hasMessage("账号或密码错误");
+            for (int i = 0; i < 4; i++) {
+                assertThatThrownBy(() -> service.login(login("owner@example.org", "wrong")))
+                        .hasMessage("账号或密码错误");
+            }
             assertThat(state).isNotEmpty();
             assertThat(service.login(login("owner@example.org", "valid-password")).getUserId()).isEqualTo(42L);
             assertThat(state).isEmpty();
             verify(ctx.getBean(StringRedisTemplate.class), never()).delete(anyCollection());
         });
     }
+    @Test void validPendingApprovalRetriesReleaseOnlyTheirOwnReservations() {
+        runner.run(ctx -> {
+            var state = storage(ctx.getBean(StringRedisTemplate.class));
+            var service = ctx.getBean(AuthService.class);
+            var owner = owner(ctx.getBean(PasswordEncoder.class));
+            owner.setInitialDeviceClaimed(true);
+            when(ctx.getBean(UserMapper.class).findByAccount(anyString())).thenReturn(owner);
+            ReflectionTestUtils.setField(service, "approvalMapper", mock(DeviceLoginApprovalMapper.class));
+            source("192.0.2.1");
+            for (int i = 0; i < 4; i++) {
+                assertThatThrownBy(() -> service.login(login("owner@example.org", "wrong")))
+                        .hasMessage("账号或密码错误");
+            }
+            for (int i = 0; i < 2; i++) {
+                assertThat(service.login(login("owner@example.org", "valid-password")).getApprovalStatus())
+                        .isEqualTo("PENDING_APPROVAL");
+                assertThat(state.keySet()).allMatch(key -> key.endsWith(":fail"));
+                assertThat(state.values()).allSatisfy(value -> assertThat((Map<?, ?>) value).hasSize(4));
+            }
+            assertThatThrownBy(() -> service.login(login("owner@example.org", "wrong")))
+                    .hasMessage("账号或密码错误");
+            assertThat(state).containsEntry("{deployment:auth:account:id:42}:lock", 60L)
+                    .containsEntry("{deployment:auth:account:id:42}:tier", 1L);
+            assertThatThrownBy(() -> service.login(login("owner@example.org", "wrong"))).hasMessageContaining("1 分钟");
+            verify(ctx.getBean(PasswordEncoder.class), times(5)).matches(eq("wrong"), anyString());
+        });
+    }
+
+    @Test void successfulBackupResetClearsBothCounters() {
+        runner.run(ctx -> {
+            var state = storage(ctx.getBean(StringRedisTemplate.class));
+            var service = ctx.getBean(AuthService.class);
+            var users = ctx.getBean(UserMapper.class);
+            var owner = owner(ctx.getBean(PasswordEncoder.class));
+            when(users.findByAccount(anyString())).thenReturn(owner);
+            when(users.updateBackupPassword(eq(42L), anyString(), isNull(), eq(owner.getSecurityAnswerHash())))
+                    .thenReturn(1);
+            source("192.0.2.1");
+            assertThatThrownBy(() -> service.login(login("owner@example.org", "wrong"))).hasMessage("账号或密码错误");
+
+            var req = new BackupPasswordResetRequest();
+            req.setAccount("owner@example.org");
+            req.setSecurityAnswer("valid-answer");
+            req.setNewBackupPassword("new-backup-password");
+            service.resetBackupPassword(req);
+            assertThat(state).isEmpty();
+        });
+    }
+
     @Test void redisFailureDoesNotFallBackToPasswordAuthentication() {
         runner.run(ctx -> {
             when(ctx.getBean(StringRedisTemplate.class).execute(any(RedisScript.class), anyList(), any(Object[].class)))
@@ -182,7 +254,7 @@ class DeploymentAuthLimitTest {
 
     @Test void concurrentBurstCannotCompareMoreThanFivePasswords() {
         runner.run(ctx -> {
-            storage(ctx.getBean(StringRedisTemplate.class));
+            var state = storage(ctx.getBean(StringRedisTemplate.class));
             var encoder = ctx.getBean(PasswordEncoder.class);
             var owner = owner(encoder);
             when(ctx.getBean(UserMapper.class).findByAccount(anyString())).thenReturn(owner);
@@ -206,6 +278,9 @@ class DeploymentAuthLimitTest {
                 for (var future : futures) future.get(10, java.util.concurrent.TimeUnit.SECONDS);
             }
             assertThat(compared.get()).isEqualTo(5);
+            assertThat(state).containsEntry("{deployment:auth:account:id:42}:lock", 60L);
+            assertThat(state.entrySet().stream().filter(entry -> entry.getKey().endsWith(":tier"))
+                    .map(Map.Entry::getValue)).containsExactlyInAnyOrder(1L, 1L);
         });
     }
 }

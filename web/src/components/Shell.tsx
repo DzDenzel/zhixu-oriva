@@ -38,7 +38,7 @@ export interface ShellProps {
   pluginUpdateCount?: number;
   onDismissToast: () => void;
   onToggleTheme: () => void;
-  onLogout: () => void;
+  onLogout: (reason?: 'user' | 'revoked') => void;
   children: ComponentChildren;
 }
 
@@ -122,7 +122,7 @@ export function Shell({
             setApprovals((items) => items.filter((item) => item.requestId !== event.payload.requestId));
             break;
           case 'device.revoked':
-            if (event.payload.revokedDeviceId === deviceId) callbacks.current.onLogout();
+            if (event.payload.revokedDeviceId === deviceId) callbacks.current.onLogout('revoked');
             else refresh(['devices']);
             break;
           case 'release.updated':
@@ -131,7 +131,7 @@ export function Shell({
         }
       },
       onTerminal: (status, code) => {
-        if (status === 401 || code === 1001) callbacks.current.onLogout();
+        if (status === 401 || code === 1001) callbacks.current.onLogout('revoked');
       },
     });
     return () => {
@@ -243,7 +243,7 @@ export function Shell({
             >
               {theme === 'dark' ? '宣纸浅色' : '夜墨深色'}
             </button>
-            <button type="button" class="btn btn-sm btn-ghost" onClick={onLogout}>
+            <button type="button" class="btn btn-sm btn-ghost" onClick={() => onLogout('user')}>
               退出登录
             </button>
           </div>

@@ -172,8 +172,8 @@ export function App({ apiClient, initialPath }: AppProps) {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }
 
-  function handleLogout() {
-    const result = api.clearSession();
+  function handleLogout(reason: 'user' | 'revoked' = 'user') {
+    const result = api.clearSession(reason === 'revoked' ? { revoked: true } : undefined);
     setSyncStatus('idle');
     setMe(null);
     setLoginNotice(
