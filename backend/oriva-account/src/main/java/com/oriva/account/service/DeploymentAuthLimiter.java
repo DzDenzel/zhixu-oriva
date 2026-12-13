@@ -15,6 +15,7 @@ import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -26,22 +27,47 @@ public class DeploymentAuthLimiter {
     private final StringRedisTemplate redis;
     @Value("${oriva.deployment.trusted-proxies:}")
     private String trustedProxies = "";
+    private static final long[] COOLDOWN_STEPS_SECONDS = {60L, 120L, 300L, 900L};
+
     private static final DefaultRedisScript<Long> READ = new DefaultRedisScript<>("""
-            local maximum = 0
-            for _, key in ipairs(KEYS) do
-                maximum = math.max(maximum, tonumber(redis.call('GET', key) or '0'))
+            local maxWait = 0
+            local maxCount = 0
+            for i = 1, #KEYS, 2 do
+                local count = tonumber(redis.call('GET', KEYS[i]) or '0')
+                if count > maxCount then maxCount = count end
+                local lockTtl = tonumber(redis.call('TTL', KEYS[i + 1]) or '-2')
+                if lockTtl > maxWait then maxWait = lockTtl end
             end
-            return maximum
+            if maxWait > 0 then return -maxWait end
+            return maxCount
             """, Long.class);
     // Reserve before BCrypt. A burst must not pass separate reads before failures are recorded.
-    // Failed/in-flight attempts consume slots; successful authentication clears its two budgets.
+    // Failed/in-flight attempts consume slots; successful authentication clears counters, locks, and strike tiers.
+    // KEYS: [source, account, source:lock, account:lock, source:tier, account:tier]
     private static final DefaultRedisScript<Long> RESERVE = new DefaultRedisScript<>("""
-            for _, key in ipairs(KEYS) do
-                if tonumber(redis.call('GET', key) or '0') >= 5 then return -1 end
+            local cooldowns = {60, 120, 300, 900}
+            local maxWait = 0
+            for i = 3, 4 do
+                local lockTtl = tonumber(redis.call('TTL', KEYS[i]) or '-2')
+                if lockTtl > maxWait then maxWait = lockTtl end
             end
-            for _, key in ipairs(KEYS) do
-                local count = redis.call('INCR', key)
-                if count == 1 then redis.call('EXPIRE', key, 900) end
+            if maxWait > 0 then return -maxWait end
+            for i = 1, 2 do
+                if tonumber(redis.call('GET', KEYS[i]) or '0') >= 5 then return -60 end
+            end
+            for i = 1, 2 do
+                local count = redis.call('INCR', KEYS[i])
+                if count == 1 then redis.call('EXPIRE', KEYS[i], 900) end
+                if count >= 5 then
+                    local tier = redis.call('INCR', KEYS[i + 4])
+                    redis.call('EXPIRE', KEYS[i + 4], 3600)
+                    local idx = tier
+                    if idx < 1 then idx = 1 end
+                    if idx > 4 then idx = 4 end
+                    local cooldown = cooldowns[idx]
+                    redis.call('SET', KEYS[i + 2], tostring(cooldown), 'EX', cooldown)
+                    redis.call('DEL', KEYS[i])
+                end
             end
             return 0
             """, Long.class);
@@ -111,23 +137,49 @@ public class DeploymentAuthLimiter {
     }
 
     public void check(String... keys) {
-        Long count = redis.execute(READ, List.of(keys));
-        if (count == null) throw new IllegalStateException("Authentication limit state unavailable");
-        if (count >= 5) {
-            throw new BusinessException(ErrorCode.INVALID_PARAM, "登录尝试过多，请 15 分钟后重试");
+        if (keys == null || keys.length == 0) {
+            return;
+        }
+        List<String> scriptKeys = new ArrayList<>(keys.length * 2);
+        for (String key : keys) {
+            scriptKeys.add(key);
+            scriptKeys.add(key + ":lock");
+        }
+        Long val = redis.execute(READ, scriptKeys);
+        if (val == null) throw new IllegalStateException("Authentication limit state unavailable");
+        if (val < 0) {
+            throw new BusinessException(ErrorCode.INVALID_PARAM, formatLoginCooldownMessage(-val));
+        }
+        if (val >= 5) {
+            throw new BusinessException(ErrorCode.INVALID_PARAM, formatLoginCooldownMessage(COOLDOWN_STEPS_SECONDS[0]));
         }
     }
 
     public void reserve(String source, String account) {
-        Long result = redis.execute(RESERVE, List.of(source, account));
+        Long result = redis.execute(RESERVE, List.of(
+                source, account,
+                source + ":lock", account + ":lock",
+                source + ":tier", account + ":tier"
+        ));
         if (result == null) throw new IllegalStateException("Authentication limit state unavailable");
         if (result < 0) {
-            throw new BusinessException(ErrorCode.INVALID_PARAM, "登录尝试过多，请 15 分钟后重试");
+            throw new BusinessException(ErrorCode.INVALID_PARAM, formatLoginCooldownMessage(-result));
         }
     }
 
     public void succeeded(String source, String account) {
-        redis.delete(List.of(source, account));
+        redis.delete(List.of(
+                source, account,
+                source + ":lock", account + ":lock",
+                source + ":tier", account + ":tier"
+        ));
+    }
+
+    public static String formatLoginCooldownMessage(long waitSec) {
+        if (waitSec >= 60L) {
+            return "登录尝试过多，请 " + ((waitSec + 59L) / 60L) + " 分钟后重试";
+        }
+        return "登录尝试过多，请 " + Math.max(1L, waitSec) + " 秒后重试";
     }
 
     private static String digest(String value) {

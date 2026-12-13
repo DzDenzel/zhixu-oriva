@@ -347,7 +347,7 @@ class AuthServiceTest {
     void loginDeploymentModePropagatesRateLimitBlockBeforeCheckingPassword() {
         ReflectionTestUtils.setField(authService, "deploymentEnabled", true);
         when(deploymentAuthLimiter.sourceKey()).thenReturn("src-blocked");
-        doThrow(new BusinessException(ErrorCode.INVALID_PARAM, "登录尝试过多，请 15 分钟后重试"))
+        doThrow(new BusinessException(ErrorCode.INVALID_PARAM, "登录尝试过多，请 1 分钟后重试"))
                 .when(deploymentAuthLimiter).check("src-blocked");
 
         assertBusinessError(() -> authService.login(loginReq("owner@example.com", "pw", null)), ErrorCode.INVALID_PARAM);

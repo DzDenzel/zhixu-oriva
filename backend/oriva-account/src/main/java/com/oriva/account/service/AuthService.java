@@ -686,8 +686,13 @@ public class AuthService {
         }
 
         // Phase 2 (tx2): 全新独立事务，严格按 users FOR UPDATE -> device_login_approvals FOR UPDATE 加锁（零 devices 锁!）
-        if (approvalAttemptRecorder != null && approvalAttemptRecorder.isGloballyRateLimited(userId, loginIp)) {
-            throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS, "审批尝试过于频繁，请 15 分钟后再试");
+        if (approvalAttemptRecorder != null) {
+            long waitSec = approvalAttemptRecorder.remainingCooldownSeconds(userId, loginIp);
+            if (waitSec > 0L || approvalAttemptRecorder.isGloballyRateLimited(userId, loginIp)) {
+                throw new BusinessException(
+                        ErrorCode.TOO_MANY_REQUESTS,
+                        ApprovalAttemptRecorder.formatCooldownMessage(waitSec > 0L ? waitSec : 60L));
+            }
         }
         enforceApprovalCreationRateLimit(userId);
         if (approvalMapper == null) {

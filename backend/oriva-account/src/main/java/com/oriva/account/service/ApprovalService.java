@@ -124,9 +124,7 @@ public class ApprovalService {
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }
         String clientIp = clientIpResolver != null ? clientIpResolver.resolveCurrentIp() : null;
-        if (attemptRecorder.isGloballyRateLimited(userId, clientIp)) {
-            throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS);
-        }
+        enforceGlobalApprovalRateLimit(userId, clientIp);
 
         // 阶段一：无任何数据库排他行锁只读预检与秘密比对
         DeviceLoginApproval snapshot = approvalMapper.findByRequestId(requestId);
@@ -150,7 +148,7 @@ public class ApprovalService {
         if (!nonceMatched || !codeMatched) {
             var fail = attemptRecorder.recordDecisionFailure(requestId, approverDeviceId, clientIp);
             if (fail.globalTripped()) {
-                throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS, "验证失败次数过多，请 15 分钟后再试");
+                throwApprovalRateLimited(fail.cooldownSeconds());
             }
             if (fail.deniedNow()) {
                 throw new BusinessException(ErrorCode.APPROVAL_REJECTED_OR_EXPIRED);
@@ -160,7 +158,12 @@ public class ApprovalService {
 
         // 阶段二：通过独立 Spring Bean 开启短事务，严格按全局单向锁序 users FOR UPDATE -> device_login_approvals FOR UPDATE -> devices FOR UPDATE
         String resolvedStatus = "APPROVE".equals(req.getDecision()) ? "APPROVED" : "DENIED";
-        return commitTxService.commitDecisionInStrictLockOrder(userId, approverDeviceId, requestId, resolvedStatus, "TRUSTED_DEVICE");
+        ApprovalDecisionResult result = commitTxService.commitDecisionInStrictLockOrder(
+                userId, approverDeviceId, requestId, resolvedStatus, "TRUSTED_DEVICE");
+        if ("APPROVED".equals(resolvedStatus)) {
+            attemptRecorder.clearCooldown(userId, clientIp);
+        }
+        return result;
     }
 
     public ApprovalDecisionResult commitDecisionInStrictLockOrder(
@@ -229,9 +232,7 @@ public class ApprovalService {
             throw new BusinessException(ErrorCode.INVALID_PARAM, "当前实例未配置验证码投递通道");
         }
         String clientIp = clientIpResolver != null ? clientIpResolver.resolveCurrentIp() : null;
-        if (attemptRecorder.isGloballyRateLimited(userId, clientIp)) {
-            throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS);
-        }
+        enforceGlobalApprovalRateLimit(userId, clientIp);
 
         DeviceLoginApproval snapshot = approvalMapper.findByRequestId(requestId);
         if (snapshot == null || !userId.equals(snapshot.getUserId())
@@ -242,7 +243,7 @@ public class ApprovalService {
         if (!verificationCodeService.matchesForApproval(requestId, req.getCode())) {
             var fail = attemptRecorder.recordFallbackFailure(requestId, clientIp);
             if (fail.globalTripped()) {
-                throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS, "验证失败次数过多，请 15 分钟后再试");
+                throwApprovalRateLimited(fail.cooldownSeconds());
             }
             if (fail.deniedNow()) {
                 throw new BusinessException(ErrorCode.APPROVAL_REJECTED_OR_EXPIRED);
@@ -250,7 +251,9 @@ public class ApprovalService {
             throw new BusinessException(ErrorCode.INVALID_PARAM, "验证码错误或已过期");
         }
 
-        return commitTxService.commitFallbackApprovalInTx(userId, requestId, req.getCode(), clientIp);
+        ApprovalDecisionResult result = commitTxService.commitFallbackApprovalInTx(userId, requestId, req.getCode(), clientIp);
+        attemptRecorder.clearCooldown(userId, clientIp);
+        return result;
     }
 
     public ApprovalDecisionResult commitFallbackApprovalInTx(Long userId, String requestId, String code, String clientIp) {
@@ -265,15 +268,13 @@ public class ApprovalService {
         if (snapshot == null || !"PENDING".equals(snapshot.getStatus()) || isExpired(snapshot)) {
             throw new BusinessException(ErrorCode.APPROVAL_REJECTED_OR_EXPIRED);
         }
-        if (attemptRecorder.isGloballyRateLimited(snapshot.getUserId(), null)) {
-            throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS);
-        }
+        enforceGlobalApprovalRateLimit(snapshot.getUserId(), null);
         if (verificationCode == null || !constantTimeEquals(
                 snapshot.getVerificationCodeHash(),
                 AuthService.hashVerificationCode(requestId, verificationCode))) {
             var fail = attemptRecorder.recordFallbackFailure(requestId, null);
             if (fail.globalTripped()) {
-                throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS);
+                throwApprovalRateLimited(fail.cooldownSeconds());
             }
             if (fail.deniedNow()) {
                 throw new BusinessException(ErrorCode.APPROVAL_REJECTED_OR_EXPIRED);
@@ -281,7 +282,11 @@ public class ApprovalService {
             throw new BusinessException(ErrorCode.INVALID_PARAM, "核对码不匹配");
         }
         String resolvedStatus = "APPROVE".equals(decision) ? "APPROVED" : "DENIED";
-        return commitTxService.commitAdminConsoleResolveInTx(requestId, resolvedStatus);
+        ApprovalDecisionResult result = commitTxService.commitAdminConsoleResolveInTx(requestId, resolvedStatus);
+        if ("APPROVED".equals(resolvedStatus)) {
+            attemptRecorder.clearCooldown(snapshot.getUserId(), null);
+        }
+        return result;
     }
 
     public ApprovalDecisionResult commitAdminConsoleResolveInTx(String requestId, String resolvedStatus) {
@@ -330,6 +335,20 @@ public class ApprovalService {
     @Scheduled(cron = "0 15 3 * * *")
     public void cleanupExpiredApprovals() {
         approvalMapper.cleanupExpiredOlderThan7Days();
+    }
+
+    private void enforceGlobalApprovalRateLimit(Long userId, String clientIp) {
+        long waitSec = attemptRecorder.remainingCooldownSeconds(userId, clientIp);
+        if (waitSec > 0L || attemptRecorder.isGloballyRateLimited(userId, clientIp)) {
+            throwApprovalRateLimited(waitSec);
+        }
+    }
+
+    private static void throwApprovalRateLimited(long waitSec) {
+        long effectiveWait = waitSec > 0L ? waitSec : 60L;
+        throw new BusinessException(
+                ErrorCode.TOO_MANY_REQUESTS,
+                ApprovalAttemptRecorder.formatCooldownMessage(effectiveWait));
     }
 
     private static boolean isExpired(DeviceLoginApproval row) {

@@ -30,15 +30,34 @@ class DeploymentAuthLimitTest {
     @SuppressWarnings("unchecked")
     private Map<String, Long> storage(StringRedisTemplate redis) {
         Map<String, Long> counts = new java.util.concurrent.ConcurrentHashMap<>();
+        long[] steps = {60L, 120L, 300L, 900L};
         when(redis.execute(any(RedisScript.class), anyList())).thenAnswer(call -> {
             RedisScript<Long> script = call.getArgument(0); List<String> keys = call.getArgument(1);
             synchronized (counts) {
                 if (script.getScriptAsString().contains("INCR")) {
-                    if (script.getScriptAsString().contains("return -1") && keys.stream().anyMatch(key -> counts.getOrDefault(key, 0L) >= 5)) return -1L;
-                    keys.forEach(key -> counts.merge(key, 1L, Long::sum));
-                    if (script.getScriptAsString().contains("return -1")) return 0L;
+                    long maxWait = 0L;
+                    for (int i = 2; i <= 3; i++) maxWait = Math.max(maxWait, counts.getOrDefault(keys.get(i), 0L));
+                    if (maxWait > 0L) return -maxWait;
+                    for (int i = 0; i <= 1; i++) {
+                        if (counts.getOrDefault(keys.get(i), 0L) >= 5L) return -60L;
+                    }
+                    for (int i = 0; i <= 1; i++) {
+                        long count = counts.merge(keys.get(i), 1L, Long::sum);
+                        if (count >= 5L) {
+                            long tier = counts.merge(keys.get(i + 4), 1L, Long::sum);
+                            long cooldown = steps[(int) Math.min(tier, steps.length) - 1];
+                            counts.put(keys.get(i + 2), cooldown);
+                            counts.remove(keys.get(i));
+                        }
+                    }
+                    return 0L;
                 }
-                return keys.stream().mapToLong(key -> counts.getOrDefault(key, 0L)).max().orElse(0);
+                long maxWait = 0L; long maxCount = 0L;
+                for (int i = 0; i < keys.size(); i += 2) {
+                    maxCount = Math.max(maxCount, counts.getOrDefault(keys.get(i), 0L));
+                    maxWait = Math.max(maxWait, counts.getOrDefault(keys.get(i + 1), 0L));
+                }
+                return maxWait > 0L ? -maxWait : maxCount;
             }
         });
         when(redis.delete(anyCollection())).thenAnswer(call -> {
@@ -98,7 +117,7 @@ class DeploymentAuthLimitTest {
             }
             source("192.0.2.100");
             assertThatThrownBy(() -> service.login(login("OWNER@example.org ", "valid-password")))
-                    .isInstanceOf(BusinessException.class).hasMessageContaining("15 分钟");
+                    .isInstanceOf(BusinessException.class).hasMessageContaining("1 分钟");
             verify(ctx.getBean(PasswordEncoder.class), never()).matches(eq("valid-password"), anyString());
             verifyNoInteractions(ctx.getBean(DeviceMapper.class));
         });
@@ -111,7 +130,7 @@ class DeploymentAuthLimitTest {
                 assertThatThrownBy(() -> service.login(login("unknown" + index, "wrong"))).hasMessage("账号或密码错误");
             }
             clearInvocations(ctx.getBean(UserMapper.class)); source("192.0.2.1");
-            assertThatThrownBy(() -> service.login(login("another", "wrong"))).hasMessageContaining("15 分钟");
+            assertThatThrownBy(() -> service.login(login("another", "wrong"))).hasMessageContaining("1 分钟");
             verifyNoInteractions(ctx.getBean(UserMapper.class));
         });
     }
@@ -125,7 +144,7 @@ class DeploymentAuthLimitTest {
                 var req = new BackupPasswordResetRequest(); req.setAccount("owner@example.org"); req.setSecurityAnswer("wrong");
                 assertThatThrownBy(() -> service.resetBackupPassword(req)).hasMessage("账号或密码错误");
             }
-            assertThatThrownBy(() -> service.login(login("owner@example.org", "valid-password"))).hasMessageContaining("15 分钟");
+            assertThatThrownBy(() -> service.login(login("owner@example.org", "valid-password"))).hasMessageContaining("1 分钟");
             verify(ctx.getBean(UserMapper.class), never()).updateBackupPassword(any(), any(), any(), any());
         });
     }

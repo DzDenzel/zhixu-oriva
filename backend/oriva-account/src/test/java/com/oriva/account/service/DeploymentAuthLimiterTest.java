@@ -16,17 +16,22 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * DeploymentAuthLimiter 单元测试（覆盖可信代理链解析、账号键归一化、限流阈值与 fail-closed）。
+ * DeploymentAuthLimiter 单元测试（覆盖可信代理链解析、账号键归一化、阶梯冷却、限流阈值与 fail-closed）。
  */
 @ExtendWith(MockitoExtension.class)
 class DeploymentAuthLimiterTest {
@@ -118,33 +123,52 @@ class DeploymentAuthLimiterTest {
     }
 
     @Test
-    void checkAllowsBelowLimitBlocksAtFiveAndFailsClosedOnNull() {
-        when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), eq(List.of("k1")))).thenReturn(4L);
+    void checkAllowsBelowLimitBlocksAtFiveOrActiveLockAndFailsClosedOnNull() {
+        List<String> keys = List.of("k1", "k1:lock");
+
+        when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), eq(keys))).thenReturn(4L);
         assertThatCode(() -> limiter.check("k1")).doesNotThrowAnyException();
 
-        when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), eq(List.of("k1")))).thenReturn(5L);
+        when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), eq(keys))).thenReturn(5L);
         assertThatThrownBy(() -> limiter.check("k1"))
                 .isInstanceOf(BusinessException.class)
                 .satisfies(ex -> assertThat(((BusinessException) ex).getCode())
-                        .isEqualTo(ErrorCode.INVALID_PARAM.getCode()));
+                        .isEqualTo(ErrorCode.INVALID_PARAM.getCode()))
+                .hasMessage("登录尝试过多，请 1 分钟后重试");
 
-        when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), eq(List.of("k1")))).thenReturn(null);
+        when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), eq(keys))).thenReturn(-120L);
+        assertThatThrownBy(() -> limiter.check("k1"))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("登录尝试过多，请 2 分钟后重试");
+
+        when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), eq(keys))).thenReturn(-45L);
+        assertThatThrownBy(() -> limiter.check("k1"))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("登录尝试过多，请 45 秒后重试");
+
+        when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), eq(keys))).thenReturn(null);
         assertThatThrownBy(() -> limiter.check("k1"))
                 .isInstanceOf(IllegalStateException.class);
     }
 
     @Test
-    void reserveAllowsZeroBlocksNegativeAndFailsClosedOnNull() {
-        List<String> keys = List.of("src", "acc");
+    void reserveAllowsZeroBlocksNegativeWithDynamicCooldownAndFailsClosedOnNull() {
+        List<String> keys = List.of("src", "acc", "src:lock", "acc:lock", "src:tier", "acc:tier");
 
         when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), eq(keys))).thenReturn(0L);
         assertThatCode(() -> limiter.reserve("src", "acc")).doesNotThrowAnyException();
 
-        when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), eq(keys))).thenReturn(-1L);
+        when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), eq(keys))).thenReturn(-300L);
         assertThatThrownBy(() -> limiter.reserve("src", "acc"))
                 .isInstanceOf(BusinessException.class)
                 .satisfies(ex -> assertThat(((BusinessException) ex).getCode())
-                        .isEqualTo(ErrorCode.INVALID_PARAM.getCode()));
+                        .isEqualTo(ErrorCode.INVALID_PARAM.getCode()))
+                .hasMessage("登录尝试过多，请 5 分钟后重试");
+
+        when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), eq(keys))).thenReturn(-900L);
+        assertThatThrownBy(() -> limiter.reserve("src", "acc"))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("登录尝试过多，请 15 分钟后重试");
 
         when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), eq(keys))).thenReturn(null);
         assertThatThrownBy(() -> limiter.reserve("src", "acc"))
@@ -152,9 +176,99 @@ class DeploymentAuthLimiterTest {
     }
 
     @Test
-    void succeededClearsBothBudgets() {
+    void succeededClearsCountersLocksAndStrikeTiers() {
         limiter.succeeded("src", "acc");
 
-        verify(redis).delete(List.of("src", "acc"));
+        verify(redis).delete(List.of("src", "acc", "src:lock", "acc:lock", "src:tier", "acc:tier"));
+    }
+
+    @Test
+    void formatLoginCooldownMessageFormatsMinutesAndSecondsCleanly() {
+        assertThat(DeploymentAuthLimiter.formatLoginCooldownMessage(60)).isEqualTo("登录尝试过多，请 1 分钟后重试");
+        assertThat(DeploymentAuthLimiter.formatLoginCooldownMessage(61)).isEqualTo("登录尝试过多，请 2 分钟后重试");
+        assertThat(DeploymentAuthLimiter.formatLoginCooldownMessage(120)).isEqualTo("登录尝试过多，请 2 分钟后重试");
+        assertThat(DeploymentAuthLimiter.formatLoginCooldownMessage(300)).isEqualTo("登录尝试过多，请 5 分钟后重试");
+        assertThat(DeploymentAuthLimiter.formatLoginCooldownMessage(900)).isEqualTo("登录尝试过多，请 15 分钟后重试");
+        assertThat(DeploymentAuthLimiter.formatLoginCooldownMessage(59)).isEqualTo("登录尝试过多，请 59 秒后重试");
+        assertThat(DeploymentAuthLimiter.formatLoginCooldownMessage(1)).isEqualTo("登录尝试过多，请 1 秒后重试");
+        assertThat(DeploymentAuthLimiter.formatLoginCooldownMessage(0)).isEqualTo("登录尝试过多，请 1 秒后重试");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void steppedCooldownEscalatesAndResetsOnSucceeded() {
+        Map<String, Long> counts = new ConcurrentHashMap<>();
+        Map<String, Long> locks = new ConcurrentHashMap<>();
+        long[] steps = {60L, 120L, 300L, 900L};
+
+        when(redis.execute(ArgumentMatchers.<RedisScript<Long>>any(), ArgumentMatchers.anyList()))
+                .thenAnswer(inv -> {
+                    RedisScript<Long> script = inv.getArgument(0);
+                    List<String> keys = inv.getArgument(1);
+                    String body = script.getScriptAsString();
+                    // Assert strictly declared-KEYS Lua scripts (no string concatenation key synthesis)
+                    assertThat(body).doesNotContain(".. ':lock'").doesNotContain(".. ':tier'");
+                    if (body.contains("INCR")) {
+                        long maxWait = 0L;
+                        for (int i = 2; i <= 3; i++) {
+                            maxWait = Math.max(maxWait, locks.getOrDefault(keys.get(i), 0L));
+                        }
+                        if (maxWait > 0L) return -maxWait;
+                        for (int i = 0; i <= 1; i++) {
+                            long c = counts.merge(keys.get(i), 1L, Long::sum);
+                            if (c >= 5L) {
+                                long tier = counts.merge(keys.get(i + 4), 1L, Long::sum);
+                                long cooldown = steps[(int) Math.min(tier, steps.length) - 1];
+                                locks.put(keys.get(i + 2), cooldown);
+                                counts.remove(keys.get(i));
+                            }
+                        }
+                        return 0L;
+                    }
+                    long maxWait = 0L;
+                    long maxCount = 0L;
+                    for (int i = 0; i < keys.size(); i += 2) {
+                        maxCount = Math.max(maxCount, counts.getOrDefault(keys.get(i), 0L));
+                        maxWait = Math.max(maxWait, locks.getOrDefault(keys.get(i + 1), 0L));
+                    }
+                    return maxWait > 0L ? -maxWait : maxCount;
+                });
+        doAnswer(inv -> {
+            for (String key : (Collection<String>) inv.getArgument(0)) {
+                counts.remove(key);
+                locks.remove(key);
+            }
+            return 6L;
+        }).when(redis).delete(anyCollection());
+
+        String[] expectedMessages = {
+                "登录尝试过多，请 1 分钟后重试",
+                "登录尝试过多，请 2 分钟后重试",
+                "登录尝试过多，请 5 分钟后重试",
+                "登录尝试过多，请 15 分钟后重试",
+                "登录尝试过多，请 15 分钟后重试"
+        };
+        for (String expected : expectedMessages) {
+            for (int i = 0; i < 5; i++) {
+                limiter.reserve("src", "acc");
+            }
+            assertThatThrownBy(() -> limiter.check("src"))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessage(expected);
+            assertThatThrownBy(() -> limiter.reserve("src", "acc"))
+                    .isInstanceOf(BusinessException.class)
+                    .hasMessage(expected);
+            // Simulate cooldown lock TTL expiring before next round
+            locks.clear();
+        }
+
+        // Successful login clears counters, locks, and strike tiers back to tier 1 (1 minute)
+        limiter.succeeded("src", "acc");
+        for (int i = 0; i < 5; i++) {
+            limiter.reserve("src", "acc");
+        }
+        assertThatThrownBy(() -> limiter.check("src"))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("登录尝试过多，请 1 分钟后重试");
     }
 }
